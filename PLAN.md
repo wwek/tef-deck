@@ -126,7 +126,9 @@ Work rules for each nightly slot:
       in `tef-console-ui.cfg`.
 
 ## Phase 4 — Desktop packaging & CI
-- [ ] `scripts/build_desktop.sh` for macOS/Linux; Windows notes/CMake preset.
+- [x] `scripts/build_desktop.sh` for macOS/Linux (build dir/options/env,
+      configure errors hints, ctest, binary check); `CMakePresets.json`
+      (release/debug/core-only) + Windows vcpkg/SDL2 notes in README.
 - [ ] macOS `.app` bundle (Info.plist, icon, ad-hoc sign hint) and Linux
       archive/AppImage notes; optional CI smoke.
 - [ ] `--headless` / CLI mode using core (tune, scan, decoder stdout) for

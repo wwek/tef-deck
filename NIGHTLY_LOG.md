@@ -144,5 +144,10 @@
   (F1/F2/F5/F6/M/[/]/Ctrl+L/Ctrl+G), About/credits modal with shortcuts and
   dependency credits; UI preferences persist in `tef-console-ui.cfg`.
   Verified desktop build + ctest (270 checks).
-- Next: Phase 4 desktop packaging/CI (`scripts/build_desktop.sh`, `.app`
-  bundle, headless CLI, fuzz/hardening); Android parity; hardware validation.
+- 2026-12-30 slot 22: desktop build tooling: expanded
+  `scripts/build_desktop.sh` (build-dir/--debug/--release/--clean/--no-tests,
+  dependency hints, ctest, binary check), added `CMakePresets.json`
+  (release/debug/core-only), documented macOS/Linux/Windows (vcpkg SDL2)
+  build paths. Verified script build.
+- Next: Phase 4 `.app` bundle / Linux archive notes, `--headless` CLI,
+  fuzz/hardening; Android parity; hardware validation.

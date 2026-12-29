@@ -31,6 +31,15 @@ Architecture follows the same layout habits as OnAir and DTV Viewer:
 
 Requirements: CMake 3.16+, C++17 compiler, SDL2, OpenGL.
 
+macOS / Linux one-shot script (configure + build + ctest):
+
+```bash
+host/tef-console/scripts/build_desktop.sh /tmp/tef-console-build
+# options: --debug, --no-tests, --clean, --build-dir DIR
+```
+
+Manual CMake:
+
 ```bash
 cmake -S host/tef-console -B /tmp/tef-console-build -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/tef-console-build -j
@@ -38,7 +47,32 @@ ctest --test-dir /tmp/tef-console-build --output-on-failure
 /tmp/tef-console-build/tef_console
 ```
 
-On macOS with Homebrew: `brew install cmake sdl2-compat pkg-config`.
+CMake presets are also provided (`CMakePresets.json`, Ninja): `cmake --preset release`,
+`cmake --build --preset release`, `ctest --preset release`; `core-only` builds
+the GUI-agnostic core + tests without SDL2/OpenGL.
+
+Dependencies:
+- macOS (Homebrew): `brew install cmake sdl2-compat pkg-config`
+- Debian/Ubuntu: `sudo apt install cmake build-essential libsdl2-dev libgl1-mesa-dev pkg-config`
+
+### Windows notes
+
+Windows is supported by the same CMake project (MSVC 2022, CMake 3.16+).
+Use vcpkg for SDL2 (OpenGL comes from the Windows SDK):
+
+```powershell
+vcpkg install sdl2[core]
+cmake -S host/tef-console -B build -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The core links `ole32 uuid winmm` on Windows; use the x64 Native Tools Command
+Prompt (or a MSYS2/MinGW shell with SDL2 + OpenGL headers). Prebuilt Windows
+packaging is not yet scripted; `--headless` CLI and packaging notes follow in
+`PLAN.md` Phase 4.
 
 ## Android build
 

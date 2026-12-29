@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include "tefconsole/audio/audio_prefs.h"
+#include "tefconsole/engine/callsign_lookup.h"
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
@@ -205,20 +206,94 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
     }
     if (!highlight) {
         ImGui::TextUnformatted(text.c_str());
-    } else {
-        size_t start = 0;
-        while (start <= text.size()) {
-            size_t end = text.find('\n', start);
-            if (end == std::string::npos) {
-                end = text.size();
-            }
-            const std::string line = text.substr(start, end - start);
-            ImGui::TextColored(decodeLineColor(line), "%s", line.c_str());
-            if (end == text.size()) {
-                break;
-            }
-            start = end + 1;
+        if (auto_scroll) {
+            ImGui::SetScrollHereY(1.0f);
         }
+        return;
+    }
+    struct Span {
+        std::string text_;
+        bool is_call = false;
+        std::string info;
+    };
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string line = text.substr(start, end - start);
+        const ImVec4 base_color = decodeLineColor(line);
+        std::vector<Span> spans;
+        size_t pos = 0;
+        while (pos < line.size()) {
+            const unsigned char c = static_cast<unsigned char>(line[pos]);
+            if (std::isalnum(c) || line[pos] == '/') {
+                size_t tok_end = pos;
+                bool has_digit = false;
+                bool has_alpha = false;
+                while (tok_end < line.size()) {
+                    const unsigned char tc = static_cast<unsigned char>(line[tok_end]);
+                    if (!std::isalnum(tc) && line[tok_end] != '/') {
+                        break;
+                    }
+                    if (std::isdigit(tc)) {
+                        has_digit = true;
+                    } else if (std::isalpha(tc)) {
+                        has_alpha = true;
+                    }
+                    ++tok_end;
+                }
+                const std::string token = line.substr(pos, tok_end - pos);
+                engine::CallsignInfo info;
+                if (has_digit && has_alpha && token.size() >= 3 &&
+                    engine::lookupCallsign(token, &info)) {
+                    if (!spans.empty() && !spans.back().is_call &&
+                        spans.back().text_.empty()) {
+                        spans.pop_back();
+                    }
+                    spans.push_back({token, true, info.text});
+                } else {
+                    spans.push_back({token, false, {}});
+                }
+                pos = tok_end;
+            } else {
+                if (!spans.empty() && !spans.back().is_call &&
+                    spans.back().text_.empty()) {
+                    spans.back().text_.push_back(line[pos]);
+                } else {
+                    spans.push_back({std::string(1, line[pos]), false, {}});
+                }
+                ++pos;
+            }
+        }
+        // Merge adjacent non-call spans to reduce draw calls.
+        std::vector<Span> merged;
+        for (Span& span : spans) {
+            if (!span.is_call && !merged.empty() && !merged.back().is_call) {
+                merged.back().text_ += span.text_;
+            } else {
+                merged.push_back(std::move(span));
+            }
+        }
+        if (merged.empty()) {
+            ImGui::TextColored(base_color, "%s", "");
+        }
+        for (size_t i = 0; i < merged.size(); ++i) {
+            if (i > 0) {
+                ImGui::SameLine(0.0f, 0.0f);
+            }
+            const ImVec4 color = merged[i].is_call ? ImVec4(0.35f, 0.90f, 0.72f, 1.0f)
+                                                   : base_color;
+            ImGui::TextColored(color, "%s", merged[i].text_.c_str());
+            if (merged[i].is_call && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s\n%s", merged[i].text_.c_str(), merged[i].info.c_str());
+            }
+        }
+        if (end == text.size()) {
+            break;
+        }
+        start = end + 1;
     }
     if (auto_scroll) {
         ImGui::SetScrollHereY(1.0f);
@@ -2081,6 +2156,22 @@ void DesktopApp::drawLogPanel()
     ImGui::SameLine();
     if (!status_message_.empty()) {
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f), "%s", status_message_.c_str());
+    }
+    ImGui::SetNextItemWidth(130);
+    ImGui::InputText("Call", call_query_, sizeof(call_query_));
+    ImGui::SameLine();
+    if (ImGui::Button("Lookup call")) {
+        engine::CallsignInfo info;
+        if (engine::lookupCallsign(call_query_, &info)) {
+            call_result_ = info.call + "  |  " + info.text + "  |  prefix " + info.matched +
+                           (info.exact ? " (exact)" : "");
+        } else {
+            call_result_ = "No prefix match";
+        }
+    }
+    if (!call_result_.empty()) {
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", call_result_.c_str());
     }
     ImGui::BeginChild("log_child", ImVec2(0, 170), ImGuiChildFlags_Border);
     auto logs = engine_.radio().logs();

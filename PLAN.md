@@ -105,8 +105,11 @@ Work rules for each nightly slot:
       fields, duplicate/category handling, JSON load/save fallback) and
       desktop Favorites panel (add current, category/filter, tune, delete);
       tests.
-- [ ] Callsign/DXCC lookup: convert `callsign-data.js` to compact native data,
-      highlight in decode text, show country/CQ/ITU/continent.
+- [x] Callsign/DXCC lookup: `scripts/convert_callsign_data.py` generates
+      compact native include (346 entities, 4821 prefixes, 2820 exact calls);
+      core `lookupCallsign` with exact/prefix/suffix matching + country/CQ/ITU/
+      continent; desktop highlights callsign tokens in decode text with hover
+      info and adds a lookup box in the log panel; tests.
 - [ ] Scan chart interactions: zoom/pan, max-hold merge across rounds, click
       peak tune, status progress, tune-step rounding.
 - [ ] Band/mode context UI: per-mode default scan ranges and bandwidth lists,

@@ -118,5 +118,10 @@
   duplicate handling, JSON persistence/fallback; desktop Favorites panel with
   add-current, category/filter, tune/band selection and delete. Tests added
   (248 checks). Verified desktop build + ctest.
-- Next: Phase 3 callsign/DXCC lookup, scan chart interactions, band/mode
-  context, RDS history, UI polish; Android parity.
+- 2026-12-30 slot 17: callsign/DXCC offline lookup: added converter script +
+  compact generated callsign data (346 entities, 4821 prefixes, 2820 exact
+  calls), core `lookupCallsign` (exact/prefix/suffix, CQ/ITU/continent),
+  decode-text callsign token highlighting with hover tooltip and log-panel
+  lookup box. Tests added (255 checks). Verified desktop build + ctest.
+- Next: Phase 3 scan chart interactions, band/mode context UI, RDS history,
+  UI polish; Android parity.

@@ -93,6 +93,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   APRS/SSTV/WEFAX/DRM30); selecting a data preset routes the firmware signal
   path automatically (`@MODE,cw|rtty|psk|usb|nfm` or `@IQ,lowif12,12` for
   DRM30). DRM30 is marked as IQ/IF stereo; DRM+ requires an external SDR.
+- Callsign/DXCC offline lookup (compact embedded prefix/exact table, suffix
+  handling) with decode-text callsign highlighting and hover country/CQ/ITU/
+  continent info.
 - Desktop UI: connection toolbar, tuner controls, frequency favorites with
   categories (JSON persistence), signal/RDS charts, spectral
   scan, audio capture/monitor/record, GL-texture spectrum waterfall with zoom,

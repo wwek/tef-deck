@@ -3,6 +3,7 @@
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
+#include "tefconsole/engine/callsign_lookup.h"
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
@@ -1564,6 +1565,35 @@ void testDecoderEngineConfig()
           "DecoderEngine image accessors empty before reception");
 }
 
+void testCallsignLookup()
+{
+    using namespace engine;
+    CallsignInfo info;
+    check(lookupCallsign("K1ABC", &info) && info.entity == "United States" &&
+              info.cq == 5 && info.itu == 8 && info.continent == "NA" &&
+              info.continent_name == "North America" && info.matched == "K" &&
+              !info.exact && info.text.find("United States") != std::string::npos,
+          "callsign lookup K1ABC prefix", info.entity + " " + info.matched);
+    check(lookupCallsign("k1abc/p", &info) && info.entity == "United States" &&
+              info.suffix.find("Portable /P") != std::string::npos,
+          "callsign lookup /P suffix", info.suffix);
+    check(lookupCallsign("BA1ABC", &info) && info.entity == "China" &&
+              info.cq == 24 && info.itu == 44 && info.continent == "AS" &&
+              info.continent_name == "Asia",
+          "callsign lookup BA1ABC");
+    check(lookupCallsign("3D2CCC", &info) && info.entity == "Conway Reef" &&
+              info.exact && info.matched == "3D2CCC" && info.continent == "OC",
+          "callsign lookup exact override", info.entity + " " + info.matched);
+    check(lookupCallsign("DL1ABC", &info) && info.entity == "Fed. Rep. of Germany" &&
+              info.continent == "EU" && info.cq == 14 && info.itu == 28,
+          "callsign lookup DL1ABC");
+    check(!lookupCallsign("", &info) && !lookupCallsign("///", &info),
+          "callsign lookup rejects empty");
+    check(callsignInfoText("VR2ABC").find("Hong Kong") != std::string::npos &&
+              callsignInfoText("VR2ABC").find("CQ 24") != std::string::npos,
+          "callsign info text VR2ABC", callsignInfoText("VR2ABC"));
+}
+
 void testFavoritesStore()
 {
     const std::string path = "/tmp/tef_console_favorites_test.json";
@@ -2059,6 +2089,7 @@ int main()
     testFt8Decoder();
     testDrmStereoFrontEnd();
     testDecoderEngineConfig();
+    testCallsignLookup();
     testFavoritesStore();
     testOperatingModePresets();
     testWavRecorder();

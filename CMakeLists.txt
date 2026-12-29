@@ -34,6 +34,7 @@ add_library(tef_console_core STATIC
     core/src/io/queue_transport.cpp
     core/src/engine/controller.cpp
     core/src/engine/console_engine.cpp
+    core/src/engine/callsign_lookup.cpp
     core/src/engine/favorites.cpp
     core/src/engine/operating_mode.cpp
     core/src/dsp/spectrum.cpp

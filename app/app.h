@@ -119,6 +119,8 @@ private:
     float rec_gate_hold_sec_ = 0.5f;
     std::string audio_error_;
 
+    char call_query_[64] = {};
+    std::string call_result_;
     bool decoder_auto_scroll_ = true;
     bool decoder_highlight_ = true;
     bool decoder_auto_save_ = false;

@@ -48,7 +48,7 @@ Rules:
 | `android/app/src/main/cpp/` | JNI bridge and Android native CMake |
 | `tests/` | host regression tests (CTest) |
 | `third_party/` | Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT) |
-| `scripts/` | build helpers and future packaging |
+| `scripts/` | build helpers, `convert_callsign_data.py` (reference callsign-data.js → compact `callsign_data.inc`) |
 
 ## Threading model
 

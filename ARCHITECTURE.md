@@ -58,6 +58,10 @@ Rules:
 - `AudioEngine`: miniaudio capture callback pushes interleaved stereo f32 to
   bounded queues; `takeCapturedFrames()` swaps the queue for the core/UI
   polling thread. Playback callback applies local monitor gain.
+- `audio_prefs`: versioned `key=value` file for desktop input/output device
+  ids, monitor enable/volume; missing or malformed entries fall back safely.
+  Desktop polls device lists every 3 s, preserves selection by id and stops
+  capture if the active input disappears.
 - `WavRecorder`: streaming PCM16 writer with optional mute-pause gate;
   block level is smoothed with a 150 ms exponential filter against the dBFS
   threshold, hold time is tracked on the audio clock, and paused blocks are

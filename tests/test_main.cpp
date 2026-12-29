@@ -1,3 +1,4 @@
+#include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
@@ -1715,6 +1716,41 @@ void testRecorderGate()
     std::remove(path.c_str());
 }
 
+void testAudioPrefs()
+{
+    const std::string path = "/tmp/tef_console_audio_test.cfg";
+    std::remove(path.c_str());
+    audio::AudioPreferences prefs;
+    check(!audio::loadAudioPreferences(path, &prefs) && prefs.input_id.empty() &&
+              prefs.output_id.empty() && prefs.monitor_enabled &&
+              std::fabs(prefs.monitor_volume - 0.8f) < 1e-6,
+          "audio prefs missing file defaults");
+    prefs.input_id = "MacBook Mic (Built-in)";
+    prefs.output_id = "External USB DAC";
+    prefs.monitor_enabled = false;
+    prefs.monitor_volume = 1.25f;
+    check(audio::saveAudioPreferences(path, prefs), "audio prefs save");
+    audio::AudioPreferences loaded;
+    check(audio::loadAudioPreferences(path, &loaded) &&
+              loaded.input_id == prefs.input_id &&
+              loaded.output_id == prefs.output_id && !loaded.monitor_enabled &&
+              std::fabs(loaded.monitor_volume - 1.25f) < 0.01f,
+          "audio prefs roundtrip",
+          loaded.input_id + " / " + loaded.output_id);
+
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "version=1\ninput=Dev=One\noutput=\nmonitor_enabled=maybe\n"
+               "monitor_volume=9.5\n";
+    }
+    check(audio::loadAudioPreferences(path, &loaded) && loaded.input_id == "Dev=One" &&
+              loaded.output_id.empty() && loaded.monitor_enabled &&
+              std::fabs(loaded.monitor_volume - 2.0f) < 0.01f,
+          "audio prefs malformed values fallback/clamp",
+          loaded.input_id + " vol=" + std::to_string(loaded.monitor_volume));
+    std::remove(path.c_str());
+}
+
 void testControllerLoopback()
 {
     auto transport = std::make_unique<LoopbackTransport>();
@@ -1853,6 +1889,7 @@ int main()
     testOperatingModePresets();
     testWavRecorder();
     testRecorderGate();
+    testAudioPrefs();
     testControllerLoopback();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks

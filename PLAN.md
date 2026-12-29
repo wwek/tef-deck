@@ -83,7 +83,9 @@ Work rules for each nightly slot:
       threshold dBFS, hold ms, skipped-frame counter, audio-clock timer); desktop
       gate controls, MM:SS.t timer and recording/paused/low-level status; tests.
 - [ ] MP3 export via vendored encoder (LAME/lamejs native) or keep WAV + flag.
-- [ ] Audio device hot-plug refresh and persisted input/output selection.
+- [x] Audio device hot-plug refresh (3 s poll, selection preserved by device
+      id, running-input removal detection) and persisted input/output/monitor
+      selection (`tef-console-audio.cfg` via `audio_prefs`); tests.
 - [ ] Waterfall as GL texture / ImGui image (avoid per-cell rects) and
       click-to-tune / zoom / marker overlays; FT8/WSPR slot markers.
 - [ ] Decoder audio input independent of monitor playback; mute/monitor test.

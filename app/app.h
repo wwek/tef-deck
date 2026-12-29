@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/console_engine.h"
 
 #include <SDL.h>
@@ -34,7 +35,8 @@ private:
     void drawDecoderImages(decode::DecoderMode mode);
     void exportDecoderText(int format);
     void drawLogPanel();
-    void refreshDevices();
+    bool refreshDevices();
+    void persistAudioPrefs();
     void applyHandshakeDefaults();
     void drawLevelLine(const std::deque<float>& values, float min_v, float max_v,
                        const char* id, float height, unsigned int color);
@@ -103,6 +105,8 @@ private:
     std::vector<audio::AudioDeviceInfo> outputs_;
     int input_index_ = 0;
     int output_index_ = 0;
+    audio::AudioPreferences audio_prefs_;
+    uint64_t last_device_check_ms_ = 0;
     float monitor_volume_ = 0.8f;
     bool monitor_enabled_ = true;
     char record_path_[512] = "tef-console-recording.wav";

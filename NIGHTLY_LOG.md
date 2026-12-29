@@ -90,5 +90,11 @@
   desktop audio panel now exposes gate enable/threshold/hold, MM:SS.t recorded
   timer and recording/paused status. Added 11 gate checks (224 total).
   Verified desktop build + ctest.
-- Next: Phase 2/3 desktop parity (device hot-plug, waterfall texture/slot
-  markers, favorites/history), Android Compose parity.
+- 2026-12-30 slot 12: device hot-plug refresh + persisted audio selection:
+  added core `audio_prefs` (input/output device, monitor enable/volume
+  key=value config with safe fallback/clamp), desktop loads/saves
+  `tef-console-audio.cfg`, polls device list every 3 s preserving selection,
+  detects removed running input and restarts capture on device switch; tests
+  added (228 checks). Verified desktop build + ctest + Android assembleDebug.
+- Next: MP3 export / WAV-only flag decision; waterfall texture + slot markers;
+  favorites/history; Android parity.

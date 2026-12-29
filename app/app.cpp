@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
@@ -295,6 +296,11 @@ bool DesktopApp::init(const char* title, int width, int height)
     ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_);
     ImGui_ImplOpenGL3_Init("#version 150");
 
+    audio::loadAudioPreferences("tef-console-audio.cfg", &audio_prefs_);
+    monitor_enabled_ = audio_prefs_.monitor_enabled;
+    monitor_volume_ = audio_prefs_.monitor_volume;
+    engine_.audio().setMonitorEnabled(monitor_enabled_);
+    engine_.audio().setMonitorVolume(monitor_volume_);
     refreshDevices();
     ports_ = io::listSerialPorts();
     if (!ports_.empty()) {
@@ -346,12 +352,62 @@ void DesktopApp::shutdown()
     }
 }
 
-void DesktopApp::refreshDevices()
+bool DesktopApp::refreshDevices()
 {
-    inputs_ = engine_.audio().listInputDevices();
-    outputs_ = engine_.audio().listOutputDevices();
-    input_index_ = std::clamp(input_index_, 0, static_cast<int>(inputs_.size()) - 1);
-    output_index_ = std::clamp(output_index_, 0, static_cast<int>(outputs_.size()) - 1);
+    auto new_inputs = engine_.audio().listInputDevices();
+    auto new_outputs = engine_.audio().listOutputDevices();
+    bool changed = new_inputs.size() != inputs_.size() ||
+                   new_outputs.size() != outputs_.size();
+    if (!changed) {
+        for (size_t i = 0; i < new_inputs.size(); ++i) {
+            if (new_inputs[i].id != inputs_[i].id || new_inputs[i].name != inputs_[i].name) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) {
+        for (size_t i = 0; i < new_outputs.size(); ++i) {
+            if (new_outputs[i].id != outputs_[i].id || new_outputs[i].name != outputs_[i].name) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    inputs_ = std::move(new_inputs);
+    outputs_ = std::move(new_outputs);
+    auto resolve = [](const std::vector<audio::AudioDeviceInfo>& list,
+                      const std::string& wanted) {
+        if (wanted.empty()) {
+            return 0;
+        }
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].id == wanted || list[i].name == wanted) {
+                return static_cast<int>(i);
+            }
+        }
+        return 0;
+    };
+    input_index_ = resolve(inputs_, audio_prefs_.input_id);
+    output_index_ = resolve(outputs_, audio_prefs_.output_id);
+    if (inputs_.empty()) {
+        input_index_ = 0;
+    } else if (audio_prefs_.input_id.empty()) {
+        audio_prefs_.input_id = inputs_[static_cast<size_t>(input_index_)].id;
+    }
+    if (outputs_.empty()) {
+        output_index_ = 0;
+    } else if (audio_prefs_.output_id.empty()) {
+        audio_prefs_.output_id = outputs_[static_cast<size_t>(output_index_)].id;
+    }
+    return changed;
+}
+
+void DesktopApp::persistAudioPrefs()
+{
+    if (!audio::saveAudioPreferences("tef-console-audio.cfg", audio_prefs_)) {
+        audio_error_ = "Failed to save tef-console-audio.cfg";
+    }
 }
 
 void DesktopApp::applyHandshakeDefaults()
@@ -373,6 +429,32 @@ void DesktopApp::pollEngine()
 {
     engine_.poll();
     radio_ = engine_.radio().snapshot();
+    const uint64_t now = nowMs();
+    if (last_device_check_ms_ == 0) {
+        last_device_check_ms_ = now;
+    } else if (now - last_device_check_ms_ >= 3000U) {
+        last_device_check_ms_ = now;
+        const bool changed = refreshDevices();
+        if (changed) {
+            const auto snap = engine_.audio().snapshot();
+            if (snap.running) {
+                bool input_found = false;
+                for (const auto& dev : inputs_) {
+                    if (dev.id == snap.input_name || dev.name == snap.input_name) {
+                        input_found = true;
+                        break;
+                    }
+                }
+                if (!input_found) {
+                    engine_.stopAudio();
+                    audio_error_ = "Audio input disconnected: " + snap.input_name;
+                }
+            }
+            status_message_ = "Audio devices changed (" +
+                              std::to_string(inputs_.size()) + " in / " +
+                              std::to_string(outputs_.size()) + " out)";
+        }
+    }
 
     decode::SstvImage sstv_done;
     if (engine_.decoders().takeCompletedSstvImage(&sstv_done)) {
@@ -997,15 +1079,38 @@ void DesktopApp::drawAudioPanel()
     ImGui::Text("Capture: %s   Monitor: %s", snap.running ? "running" : "stopped",
                 snap.monitor_available ? (snap.monitor_enabled ? "on" : "muted") : "unavailable");
 
+    auto applyDeviceSelection = [&]() {
+        if (snap.running && !engine_.isRecording()) {
+            engine_.stopAudio();
+            const std::string in_id =
+                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+            const std::string out_id =
+                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+            if (!engine_.startAudio(in_id, out_id)) {
+                audio_error_ = engine_.audio().lastError();
+            } else {
+                audio_error_.clear();
+            }
+        }
+    };
     if (ImGui::Button("Refresh Audio")) {
-        refreshDevices();
+        if (refreshDevices()) {
+            status_message_ = "Audio devices refreshed (" +
+                              std::to_string(inputs_.size()) + " in / " +
+                              std::to_string(outputs_.size()) + " out)";
+        }
     }
     ImGui::SameLine();
     if (!snap.running) {
         if (ImGui::Button("Start Audio")) {
-            std::string in_id = inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
-            std::string out_id = outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
-            if (!engine_.startAudio(in_id, out_id)) {
+            audio_prefs_.input_id =
+                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+            audio_prefs_.output_id =
+                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+            audio_prefs_.monitor_enabled = monitor_enabled_;
+            audio_prefs_.monitor_volume = monitor_volume_;
+            persistAudioPrefs();
+            if (!engine_.startAudio(audio_prefs_.input_id, audio_prefs_.output_id)) {
                 audio_error_ = engine_.audio().lastError();
             } else {
                 audio_error_.clear();
@@ -1018,31 +1123,48 @@ void DesktopApp::drawAudioPanel()
     }
     ImGui::SameLine();
     if (ImGui::Button(snap.running ? "Stop Monitor" : "Start Monitor")) {
-        engine_.audio().setMonitorEnabled(!snap.monitor_enabled);
+        monitor_enabled_ = !snap.monitor_enabled;
+        engine_.audio().setMonitorEnabled(monitor_enabled_);
         engine_.audio().setMonitorVolume(monitor_volume_);
+        audio_prefs_.monitor_enabled = monitor_enabled_;
+        persistAudioPrefs();
     }
 
     if (!inputs_.empty()) {
-        ImGui::Combo("Input", &input_index_, [](void* data, int idx) {
-            auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
-            return idx >= 0 && idx < static_cast<int>(list->size())
-                       ? (*list)[static_cast<size_t>(idx)].name.c_str()
-                       : "";
-        }, &inputs_, static_cast<int>(inputs_.size()));
+        if (ImGui::Combo("Input", &input_index_, [](void* data, int idx) {
+                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                return idx >= 0 && idx < static_cast<int>(list->size())
+                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                           : "";
+            }, &inputs_, static_cast<int>(inputs_.size()))) {
+            audio_prefs_.input_id = inputs_[static_cast<size_t>(input_index_)].id;
+            persistAudioPrefs();
+            applyDeviceSelection();
+        }
     }
     if (!outputs_.empty()) {
-        ImGui::Combo("Output", &output_index_, [](void* data, int idx) {
-            auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
-            return idx >= 0 && idx < static_cast<int>(list->size())
-                       ? (*list)[static_cast<size_t>(idx)].name.c_str()
-                       : "";
-        }, &outputs_, static_cast<int>(outputs_.size()));
+        if (ImGui::Combo("Output", &output_index_, [](void* data, int idx) {
+                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                return idx >= 0 && idx < static_cast<int>(list->size())
+                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                           : "";
+            }, &outputs_, static_cast<int>(outputs_.size()))) {
+            audio_prefs_.output_id = outputs_[static_cast<size_t>(output_index_)].id;
+            persistAudioPrefs();
+            applyDeviceSelection();
+        }
     }
     if (ImGui::SliderFloat("Monitor Volume", &monitor_volume_, 0.0f, 1.5f, "%.2f")) {
         engine_.audio().setMonitorVolume(monitor_volume_);
+        audio_prefs_.monitor_volume = monitor_volume_;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        persistAudioPrefs();
     }
     if (ImGui::Checkbox("Monitor enabled", &monitor_enabled_)) {
         engine_.audio().setMonitorEnabled(monitor_enabled_);
+        audio_prefs_.monitor_enabled = monitor_enabled_;
+        persistAudioPrefs();
     }
 
     ImGui::Text("Audio %.1f dBFS   Captured frames: %llu",

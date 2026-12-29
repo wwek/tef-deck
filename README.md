@@ -82,7 +82,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   in-band SNR/peak analysis; OFDM FAC/SDC/MSC decoding is the next stage).
 - WAV recorder (PCM16 stereo) with mute-pause level gate (threshold dBFS,
   hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame
-  counters.
+  counters. Audio input/output/monitor preferences persist in
+  `tef-console-audio.cfg`; device lists refresh every 3 s and running input
+  loss is detected/reported.
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/
   APRS/SSTV/WEFAX/DRM30); selecting a data preset routes the firmware signal

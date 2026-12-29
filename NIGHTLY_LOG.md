@@ -135,4 +135,9 @@
   bandwidth list + hints, W200 narrow-pitch suggestion button, AIR 8.33 kHz
   `@STEP 8330` button, quick tune preset buttons and scan Defaults action.
   Tests added (267 checks). Verified desktop build + ctest.
-- Next: Phase 3 RDS history, UI polish; Android parity.
+- 2026-12-30 slot 20: RDS history + click AF: `RdsState.history` records
+  PI/PS/RT/PTY/TP/TA/MS/AF changes (deduped capped log); desktop signal panel
+  shows scrollable RDS history and clickable AF buttons tuning FM. Tests added
+  (270 checks). Verified desktop build + ctest + Android assembleDebug.
+- Next: Phase 3 UI polish (language/theme/scale/shortcuts/About); Android
+  parity; Phase 4 desktop packaging/CI.

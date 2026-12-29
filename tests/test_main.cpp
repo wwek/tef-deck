@@ -2007,6 +2007,40 @@ void testAudioPrefs()
     std::remove(path.c_str());
 }
 
+void testRdsHistory()
+{
+    auto transport = std::make_unique<LoopbackTransport>();
+    LoopbackTransport* raw = transport.get();
+    engine::RadioController controller(std::move(transport));
+    check(controller.connect("loop", 115200), "RDS history connects");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    raw->queueRx("OK");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    raw->takeTx();
+    raw->queueRx("P1A2B");
+    raw->queueRx("R05400101544500");
+    raw->queueRx("R05410101535400");
+    raw->queueRx("R05420101202000");
+    raw->queueRx("R05430101202000");
+    raw->queueRx("R25404849212000");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const auto snap = controller.snapshot();
+    auto has_line = [&snap](const std::string& line) {
+        return std::find(snap.rds.history.begin(), snap.rds.history.end(), line) !=
+               snap.rds.history.end();
+    };
+    check(snap.rds.pi == 0x1A2B && snap.rds.ps == "TEST" && snap.rds.rt == "HI!" &&
+              snap.rds.pty == 10 && snap.rds.tp && !snap.rds.ta && !snap.rds.ms &&
+              snap.rds.af.size() == 1 && snap.rds.af[0] == 1,
+          "RDS history snapshot state");
+    check(has_line("PI 1A2B") && has_line("PTY 10 Pop Music") &&
+              has_line("PS TEST") && has_line("RT HI!") &&
+              has_line("TP=1 TA=0 MS=0") && has_line("AF 87.5 MHz"),
+          "RDS history tracks PI/PS/RT/PTY/flags/AF",
+          snap.rds.history.empty() ? "empty" : snap.rds.history.back());
+    controller.disconnect();
+}
+
 void testScanInteractions()
 {
     using namespace engine;
@@ -2224,6 +2258,7 @@ int main()
     testRecorderGate();
     testAudioPipelineIsolation();
     testAudioPrefs();
+    testRdsHistory();
     testScanInteractions();
     testControllerLoopback();
 

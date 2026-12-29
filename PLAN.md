@@ -118,7 +118,8 @@ Work rules for each nightly slot:
       per-demod bandwidth option lists, W200 narrow-pitch helper, AIR 8.33 kHz
       (`@STEP 8330`) handling, per-band quick tune presets; desktop wiring and
       tests.
-- [ ] RDS: PI/PS/RT/PTY/TP/TA/MS/AF history, click AF to tune.
+- [x] RDS: PI/PS/RT/PTY/TP/TA/MS/AF change history in `RdsState`, scrollable
+      history UI, clickable AF frequency buttons tuning FM; tests.
 - [ ] UI polish: Chinese/English toggle, dark/light theme, layout scaling,
       keyboard shortcuts, About/credits.
 

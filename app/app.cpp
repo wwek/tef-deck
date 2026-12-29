@@ -1140,18 +1140,47 @@ void DesktopApp::drawSignalPanel()
     ImGui::Text("TP:%s TA:%s MS:%s", radio_.rds.tp ? "on" : "off",
                 radio_.rds.ta ? "on" : "off", radio_.rds.ms ? "on" : "off");
     if (!radio_.rds.af.empty()) {
-        std::string af;
-        for (uint8_t code : radio_.rds.af) {
-            int khz = protocol::RdsDecoder::afToFreqKhz(code);
-            char buf[32];
+        ImGui::TextUnformatted("AF (click to tune):");
+        for (size_t i = 0; i < radio_.rds.af.size(); ++i) {
+            const uint8_t code = radio_.rds.af[i];
+            const int khz = protocol::RdsDecoder::afToFreqKhz(code);
+            char label[32];
             if (khz > 0) {
-                std::snprintf(buf, sizeof(buf), "%.1f ", static_cast<double>(khz) / 1000.0);
+                std::snprintf(label, sizeof(label), "%.1f", static_cast<double>(khz) / 1000.0);
             } else {
-                std::snprintf(buf, sizeof(buf), "AF%u ", static_cast<unsigned>(code));
+                std::snprintf(label, sizeof(label), "AF%u", static_cast<unsigned>(code));
             }
-            af += buf;
+            if (i > 0) {
+                ImGui::SameLine();
+            }
+            ImGui::PushID(static_cast<int>(code));
+            if (ImGui::SmallButton(label) && khz > 0) {
+                if (radio_.band != protocol::Band::FM) {
+                    engine_.radio().setExtBand(protocol::Band::FM);
+                    band_index_ = 0;
+                }
+                engine_.radio().setExtTuneHz(static_cast<uint32_t>(khz) * 1000U);
+                freq_khz_ = khz;
+                last_snapshot_freq_ = khz;
+                has_last_snapshot_freq_ = true;
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "AF tune %.1f MHz",
+                              static_cast<double>(khz) / 1000.0);
+                status_message_ = msg;
+            }
+            ImGui::PopID();
         }
-        ImGui::TextWrapped("AF: %s", af.c_str());
+    }
+    if (!radio_.rds.history.empty()) {
+        ImGui::TextDisabled("RDS history:");
+        ImGui::BeginChild("rds_history", ImVec2(0, 84), ImGuiChildFlags_Border);
+        const auto& hist = radio_.rds.history;
+        const size_t start = hist.size() > 30 ? hist.size() - 30 : 0;
+        for (size_t i = start; i < hist.size(); ++i) {
+            ImGui::TextUnformatted(hist[i].c_str());
+        }
+        ImGui::SetScrollHereY(1.0f);
+        ImGui::EndChild();
     }
 }
 

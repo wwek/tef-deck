@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace tefconsole::engine {
 namespace {
@@ -242,17 +243,70 @@ bool RadioController::sendRaw(const std::string& line)
 
 void RadioController::syncRdsLocked()
 {
-    state_.rds.pi = rds_decoder_.pi();
-    state_.rds.pty = rds_decoder_.pty();
-    state_.rds.tp = rds_decoder_.tp();
-    state_.rds.ta = rds_decoder_.ta();
-    state_.rds.ms = rds_decoder_.ms();
-    state_.rds.ps_ready = rds_decoder_.psReady();
-    state_.rds.rt_ready = rds_decoder_.rtReady();
-    state_.rds.ps = rds_decoder_.ps();
-    state_.rds.rt = rds_decoder_.rt();
-    state_.rds.pty_label = rds_decoder_.ptyLabel();
-    state_.rds.af = rds_decoder_.afCodes();
+    RdsState& rds = state_.rds;
+    const int old_pi = rds.pi;
+    const int old_pty = rds.pty;
+    const bool old_tp = rds.tp;
+    const bool old_ta = rds.ta;
+    const bool old_ms = rds.ms;
+    const std::string old_ps = rds.ps;
+    const std::string old_rt = rds.rt;
+    const std::string old_pty_label = rds.pty_label;
+    const std::vector<uint8_t> old_af = rds.af;
+
+    rds.pi = rds_decoder_.pi();
+    rds.pty = rds_decoder_.pty();
+    rds.tp = rds_decoder_.tp();
+    rds.ta = rds_decoder_.ta();
+    rds.ms = rds_decoder_.ms();
+    rds.ps_ready = rds_decoder_.psReady();
+    rds.rt_ready = rds_decoder_.rtReady();
+    rds.ps = rds_decoder_.ps();
+    rds.rt = rds_decoder_.rt();
+    rds.pty_label = rds_decoder_.ptyLabel();
+    rds.af = rds_decoder_.afCodes();
+
+    auto pushHistory = [&rds](std::string line) {
+        if (!rds.history.empty() && rds.history.back() == line) {
+            return;
+        }
+        rds.history.push_back(std::move(line));
+        if (rds.history.size() > 100) {
+            rds.history.erase(rds.history.begin());
+        }
+    };
+    if (rds.pi != old_pi && rds.pi >= 0) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "PI %04X", static_cast<unsigned>(rds.pi & 0xFFFF));
+        pushHistory(buf);
+    }
+    if (rds.pty != old_pty && rds.pty >= 0) {
+        pushHistory("PTY " + std::to_string(rds.pty) + " " + rds.pty_label);
+    }
+    if (rds.ps != old_ps && rds.ps_ready && !rds.ps.empty()) {
+        pushHistory("PS " + rds.ps);
+    }
+    if (rds.rt != old_rt && rds.rt_ready && !rds.rt.empty()) {
+        pushHistory("RT " + rds.rt);
+    }
+    if (rds.tp != old_tp || rds.ta != old_ta || rds.ms != old_ms) {
+        pushHistory(std::string("TP=") + (rds.tp ? "1" : "0") +
+                    " TA=" + (rds.ta ? "1" : "0") + " MS=" + (rds.ms ? "1" : "0"));
+    }
+    for (uint8_t code : rds.af) {
+        if (std::find(old_af.begin(), old_af.end(), code) != old_af.end()) {
+            continue;
+        }
+        const int khz = protocol::RdsDecoder::afToFreqKhz(code);
+        char buf[32];
+        if (khz > 0) {
+            std::snprintf(buf, sizeof(buf), "%.1f MHz", static_cast<double>(khz) / 1000.0);
+        } else {
+            std::snprintf(buf, sizeof(buf), "code %u", static_cast<unsigned>(code));
+        }
+        pushHistory(std::string("AF ") + buf);
+    }
+    (void)old_pty_label;
 }
 
 void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)

@@ -30,6 +30,7 @@ struct RdsState {
     std::string rt;
     std::string pty_label;
     std::vector<uint8_t> af;
+    std::vector<std::string> history; // chronological PI/PS/RT/PTY/TP/TA/MS/AF changes
 };
 
 struct RadioState {

@@ -99,7 +99,8 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 - Band/mode context: per-band/demod scan defaults, per-demod bandwidth list,
   W200 narrow-pitch helper, AIR 8.33 kHz `@STEP 8330`, quick tune presets.
 - Desktop UI: connection toolbar, tuner controls, frequency favorites with
-  categories (JSON persistence), signal/RDS charts, interactive spectral scan
+  categories (JSON persistence), signal/RDS charts with PI/PS/RT/PTY/TP/TA/MS/AF
+  change history and click-to-tune AF buttons, interactive spectral scan
   chart (zoom/pan, max-hold merge, click tune, peak marker), audio capture/monitor/record, GL-texture spectrum waterfall with zoom,
   gain, hover/click marker (tunes decoder tone), FT8/WSPR slot lines, decoder parameter
   panels (CW/RTTY/PSK31/NAVTEX/WEFAX), keyword-highlighted decoder text,

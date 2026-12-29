@@ -37,6 +37,7 @@ add_library(tef_console_core STATIC
     core/src/engine/operating_mode.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
+    core/src/audio/audio_pipeline.cpp
     core/src/audio/audio_prefs.cpp
     core/src/audio/recorder.cpp
     core/src/decode/decoder.cpp

@@ -107,5 +107,11 @@
   hover cursor, click audio marker (also updates CW/PSK31/RTTY/NAVTEX tone
   parameters), persistent marker and UTC-aligned FT8/WSPR slot lines. Tests
   updated (229 checks). Verified desktop build + ctest.
-- Next: decoder audio input independent of monitor playback;
-  favorites/history; Android parity.
+- 2026-12-30 slot 15: decoder/monitor isolation: extracted thread-safe
+  `AudioPipeline` (separate capture/monitor queues, mute/gain render,
+  independent overflow counters), refactored `AudioEngine` callbacks and
+  snapshot diagnostics (`monitor_rendered/muted/dropped_frames`); added
+  mute/monitor tests incl. CW decode from muted capture (235 checks). Verified
+  desktop build + ctest.
+- Next: Phase 3 desktop parity (favorites, callsign/DXCC, scan chart
+  interactions, band/mode context, RDS history, UI polish); Android parity.

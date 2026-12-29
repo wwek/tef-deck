@@ -64,7 +64,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 - `RadioController`: background reader thread, handshake, thread-safe state
   snapshot, command helpers, reconnect-safe disconnect, protocol log.
 - `AudioEngine` (miniaudio): capture device enumeration, 48 kHz stereo f32
-  capture, host monitor gain/playback, queued frames for UI/core processing.
+  capture, host monitor gain/playback, queued frames for UI/core processing;
+  `AudioPipeline` keeps capture/decoder queues independent of monitor mute,
+  gain or output drain rate.
 - `SpectrumAnalyzer`: radix-2 FFT, Hann window, dB bins, waterfall history,
   RMS level.
 - Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot),

@@ -94,7 +94,10 @@ Work rules for each nightly slot:
       tunes CW/PSK31/RTTY/NAVTEX tone parameters, persistent marker overlay,
       UTC-time-aligned FT8/WSPR slot marker lines; spectrum row timestamps and
       frame counter exposed by core `SpectrumSnapshot`; test.
-- [ ] Decoder audio input independent of monitor playback; mute/monitor test.
+- [x] Decoder audio input independent of monitor playback: extracted
+      `AudioPipeline` capture/monitor split (separate queues, mute/gain/render
+      path, per-path overflow counters); AudioEngine callbacks delegate to it;
+      mute/monitor isolation tests with CW decoder.
 
 ## Phase 3 — Control/UI parity
 - [ ] Frequency favorites + categories (local JSON persistence).

@@ -55,9 +55,11 @@ Rules:
 - `RadioController`: one reader thread per open transport, 50 ms poll timeout;
   commands may be sent from UI threads; state + logs guarded by `mutex_`.
   Callbacks are invoked without the mutex held.
-- `AudioEngine`: miniaudio capture callback pushes interleaved stereo f32 to
-  bounded queues; `takeCapturedFrames()` swaps the queue for the core/UI
-  polling thread. Playback callback applies local monitor gain.
+- `AudioEngine`: miniaudio capture callback pushes interleaved stereo f32 into
+  `AudioPipeline`; capture and monitor queues are separate, so monitor mute,
+  gain, playback drain or missing output device cannot stall or consume
+  decoder/spectrum/recorder frames. `takeCapturedFrames()` swaps the capture
+  queue for the core/UI polling thread; playback renders from monitor queue.
 - `audio_prefs`: versioned `key=value` file for desktop input/output device
   ids, monitor enable/volume and recording format flag (`wav`); missing or
   malformed entries fall back safely.

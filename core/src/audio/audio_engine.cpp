@@ -1,5 +1,7 @@
 #include "tefconsole/audio/audio_engine.h"
 
+#include "tefconsole/audio/audio_pipeline.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -58,19 +60,13 @@ struct AudioEngine::Impl {
     bool have_capture = false;
     bool have_playback = false;
     bool running = false;
-    bool monitor_enabled = true;
     bool monitor_available = false;
-    float monitor_volume = 1.0f;
     uint32_t sample_rate = kSampleRate;
     uint32_t channels = kChannels;
-    uint64_t captured_frames = 0;
-    uint64_t dropped_frames = 0;
     std::string input_name;
     std::string output_name;
     std::string last_error;
-    std::vector<float> capture_queue;
-    std::vector<float> monitor_queue;
-    static constexpr size_t kMaxQueuedFrames = kSampleRate * 4;
+    AudioPipeline pipeline {kSampleRate, kChannels, 4};
 
     static void captureCallback(ma_device* device, void* output, const void* input,
                                 ma_uint32 frame_count)
@@ -80,24 +76,7 @@ struct AudioEngine::Impl {
         if (impl == nullptr || input == nullptr) {
             return;
         }
-        const auto* in = static_cast<const float*>(input);
-        const size_t samples = static_cast<size_t>(frame_count) * kChannels;
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->captured_frames += frame_count;
-        impl->capture_queue.insert(impl->capture_queue.end(), in, in + samples);
-        size_t max_samples = kMaxQueuedFrames * kChannels;
-        if (impl->capture_queue.size() > max_samples) {
-            size_t drop = impl->capture_queue.size() - max_samples;
-            impl->capture_queue.erase(impl->capture_queue.begin(),
-                                      impl->capture_queue.begin() + static_cast<long>(drop));
-            impl->dropped_frames += drop / kChannels;
-        }
-        impl->monitor_queue.insert(impl->monitor_queue.end(), in, in + samples);
-        if (impl->monitor_queue.size() > max_samples) {
-            size_t drop = impl->monitor_queue.size() - max_samples;
-            impl->monitor_queue.erase(impl->monitor_queue.begin(),
-                                      impl->monitor_queue.begin() + static_cast<long>(drop));
-        }
+        impl->pipeline.pushCaptured(static_cast<const float*>(input), frame_count);
     }
 
     static void playbackCallback(ma_device* device, void* output, const void* input,
@@ -109,22 +88,7 @@ struct AudioEngine::Impl {
         if (impl == nullptr || out == nullptr) {
             return;
         }
-        const size_t samples = static_cast<size_t>(frame_count) * kChannels;
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        const float gain = impl->monitor_enabled ? impl->monitor_volume : 0.0f;
-        const size_t available = impl->monitor_queue.size();
-        const size_t take = std::min(available, samples);
-        for (size_t i = 0; i < take; ++i) {
-            out[i] = impl->monitor_queue[i] * gain;
-        }
-        if (take > 0) {
-            impl->monitor_queue.erase(impl->monitor_queue.begin(),
-                                      impl->monitor_queue.begin() + static_cast<long>(take));
-        }
-        if (take < samples) {
-            std::fill(out + take, out + samples, 0.0f);
-            // Keep playback running from a drained buffer.
-        }
+        impl->pipeline.renderMonitor(out, frame_count);
     }
 
     bool ensureContext()
@@ -156,11 +120,10 @@ struct AudioEngine::Impl {
             ma_context_uninit(&context);
             have_context = false;
         }
+        pipeline.clear();
         std::lock_guard<std::mutex> lock(mutex);
         running = false;
         monitor_available = false;
-        capture_queue.clear();
-        monitor_queue.clear();
     }
 };
 
@@ -312,14 +275,12 @@ bool AudioEngine::isRunning() const
 
 void AudioEngine::setMonitorEnabled(bool enabled)
 {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->monitor_enabled = enabled;
+    impl_->pipeline.setMonitorEnabled(enabled);
 }
 
 void AudioEngine::setMonitorVolume(float volume)
 {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->monitor_volume = std::clamp(volume, 0.0f, 2.0f);
+    impl_->pipeline.setMonitorVolume(volume);
 }
 
 void AudioEngine::setMonitorOutput(const std::string& output_id)
@@ -333,31 +294,30 @@ void AudioEngine::setMonitorOutput(const std::string& output_id)
 
 std::vector<float> AudioEngine::takeCapturedFrames()
 {
-    std::vector<float> out;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    out.swap(impl_->capture_queue);
-    return out;
+    return impl_->pipeline.takeCapturedFrames();
 }
 
 void AudioEngine::clearCapturedFrames()
 {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->capture_queue.clear();
-    impl_->monitor_queue.clear();
+    impl_->pipeline.clear();
 }
 
 AudioEngineSnapshot AudioEngine::snapshot() const
 {
     AudioEngineSnapshot snap;
+    const AudioPipeline::Snapshot pipe = impl_->pipeline.snapshot();
     std::lock_guard<std::mutex> lock(impl_->mutex);
     snap.running = impl_->running;
-    snap.monitor_enabled = impl_->monitor_enabled;
+    snap.monitor_enabled = impl_->pipeline.monitorEnabled();
     snap.monitor_available = impl_->monitor_available;
-    snap.monitor_volume = impl_->monitor_volume;
+    snap.monitor_volume = impl_->pipeline.monitorVolume();
     snap.sample_rate = impl_->sample_rate;
     snap.channels = impl_->channels;
-    snap.captured_frames = impl_->captured_frames;
-    snap.dropped_frames = impl_->dropped_frames;
+    snap.captured_frames = pipe.captured_frames;
+    snap.dropped_frames = pipe.dropped_frames;
+    snap.monitor_rendered_frames = pipe.monitor_rendered_frames;
+    snap.monitor_muted_frames = pipe.monitor_muted_frames;
+    snap.monitor_dropped_frames = pipe.monitor_dropped_frames;
     snap.input_name = impl_->input_name;
     snap.output_name = impl_->output_name;
     return snap;

@@ -1,3 +1,4 @@
+#include "tefconsole/audio/audio_pipeline.h"
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
@@ -1723,6 +1724,100 @@ void testRecorderGate()
     std::remove(path.c_str());
 }
 
+void testAudioPipelineIsolation()
+{
+    // CW "E" (700 Hz, 20 WPM): 0.56 s total, kept under the 1 s queue limit.
+    const double sr = 48000.0;
+    std::vector<float> mono;
+    auto add = [&](double seconds, bool tone) {
+        const size_t count = static_cast<size_t>(seconds * sr);
+        const size_t start = mono.size();
+        mono.resize(start + count);
+        for (size_t i = 0; i < count; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            mono[start + i] =
+                tone ? static_cast<float>(0.7 * std::sin(2.0 * 3.141592653589793 * 700.0 * t))
+                     : 0.0f;
+        }
+    };
+    add(0.1, false);
+    add(0.06, true);
+    add(0.4, false);
+    const size_t frames = mono.size();
+    std::vector<float> stereo(frames * 2);
+    for (size_t i = 0; i < frames; ++i) {
+        stereo[i * 2] = mono[i];
+        stereo[i * 2 + 1] = mono[i];
+    }
+
+    audio::AudioPipeline pipeline(48000, 2, 1);
+    pipeline.setMonitorEnabled(false);
+    pipeline.pushCaptured(stereo.data(), frames);
+    std::vector<float> monitor(frames * 2, 1.0f);
+    pipeline.renderMonitor(monitor.data(), frames);
+    bool monitor_all_zero = true;
+    for (float v : monitor) {
+        if (v != 0.0f) {
+            monitor_all_zero = false;
+            break;
+        }
+    }
+    auto pipe_snap = pipeline.snapshot();
+    check(monitor_all_zero && pipe_snap.captured_frames == frames &&
+              pipe_snap.monitor_muted_frames == frames && pipe_snap.dropped_frames == 0,
+          "AudioPipeline muted monitor outputs silence, capture still counts",
+          "captured=" + std::to_string(pipe_snap.captured_frames) +
+              " muted=" + std::to_string(pipe_snap.monitor_muted_frames));
+
+    const std::vector<float> captured = pipeline.takeCapturedFrames();
+    check(captured.size() == frames * 2 && captured[100] == stereo[100],
+          "AudioPipeline muted monitor keeps capture queue intact");
+    decode::CwDecoder cw;
+    cw.setToneHz(700.0);
+    cw.setWpm(20.0);
+    cw.process(mono.data(), mono.size(), 48000);
+    check(cw.text().find('E') != std::string::npos,
+          "decoder consumes capture audio independently of monitor mute",
+          cw.text());
+
+    // Unmuted monitor applies gain and drains its own queue without consuming
+    // the capture queue.
+    pipeline.setMonitorEnabled(true);
+    pipeline.setMonitorVolume(0.5f);
+    std::vector<float> block(480 * 2, 0.4f);
+    pipeline.pushCaptured(block.data(), 480);
+    std::vector<float> out(480 * 2, 0.0f);
+    pipeline.renderMonitor(out.data(), 480);
+    bool gain_ok = true;
+    for (float v : out) {
+        if (std::fabs(v - 0.2f) > 1e-5f) {
+            gain_ok = false;
+            break;
+        }
+    }
+    pipe_snap = pipeline.snapshot();
+    check(gain_ok && pipe_snap.monitor_rendered_frames == 480,
+          "AudioPipeline monitor applies gain and tracks rendered frames",
+          std::to_string(pipe_snap.monitor_rendered_frames));
+    std::vector<float> captured_after_gain = pipeline.takeCapturedFrames();
+    check(captured_after_gain.size() == 480 * 2 &&
+              std::fabs(captured_after_gain[0] - 0.4f) < 1e-6f,
+          "AudioPipeline monitor drain does not consume capture queue");
+
+    // Queue overflow is tracked independently per path.
+    pipeline.setMonitorEnabled(false);
+    const size_t overflow_frames = 48000U + 480U;
+    std::vector<float> big(overflow_frames * 2, 0.1f);
+    pipeline.pushCaptured(big.data(), overflow_frames);
+    pipe_snap = pipeline.snapshot();
+    const size_t bucket_before = pipeline.takeCapturedFrames().size();
+    check(pipe_snap.dropped_frames == 480U &&
+              pipe_snap.queued_capture_frames == 48000U &&
+              pipe_snap.monitor_dropped_frames == 0 && bucket_before == 48000U * 2U,
+          "AudioPipeline capture overflow isolated from muted monitor",
+          "dropped=" + std::to_string(pipe_snap.dropped_frames));
+}
+
 void testAudioPrefs()
 {
     const std::string path = "/tmp/tef_console_audio_test.cfg";
@@ -1900,6 +1995,7 @@ int main()
     testOperatingModePresets();
     testWavRecorder();
     testRecorderGate();
+    testAudioPipelineIsolation();
     testAudioPrefs();
     testControllerLoopback();
 

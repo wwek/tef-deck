@@ -23,6 +23,9 @@ struct AudioEngineSnapshot {
     uint32_t channels = 2;
     uint64_t captured_frames = 0;
     uint64_t dropped_frames = 0;
+    uint64_t monitor_rendered_frames = 0;
+    uint64_t monitor_muted_frames = 0;
+    uint64_t monitor_dropped_frames = 0;
     std::string input_name;
     std::string output_name;
 };

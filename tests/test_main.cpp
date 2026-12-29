@@ -502,6 +502,90 @@ void testRttyDecoder()
     check(rtty.text().find("TEST") != std::string::npos, "RTTY decodes TEST", rtty.text());
 }
 
+void testPsk31Decoder()
+{
+    static const uint32_t kVaricode[128] = {
+        0x2AB, 0x2DB, 0x2ED, 0x377, 0x2EB, 0x35F, 0x2EF, 0x2FD,
+        0x2FF, 0xEF, 0x1D, 0x36F, 0x2DD, 0x1F, 0x375, 0x3AB,
+        0x2F7, 0x2F5, 0x3AD, 0x3AF, 0x35B, 0x36B, 0x36D, 0x357,
+        0x37B, 0x37D, 0x3D7, 0x355, 0x35D, 0x3BB, 0x2FB, 0x37F,
+        0x1, 0x1FF, 0x15F, 0x1F5, 0x1DB, 0x2D5, 0x2BB, 0x17F,
+        0xFB, 0xF7, 0x16F, 0x1DF, 0x75, 0x35, 0x57, 0x1AF,
+        0xB7, 0xBD, 0xED, 0xFF, 0x177, 0x15B, 0x16B, 0x1AD,
+        0x1AB, 0x1B7, 0xF5, 0x1BD, 0x1ED, 0x55, 0x1D7, 0x2AF,
+        0x2BD, 0x7D, 0xEB, 0xAD, 0xB5, 0x77, 0xDB, 0xFD,
+        0x155, 0x7F, 0x1FD, 0x17D, 0xD7, 0xBB, 0xDD, 0xAB,
+        0xD5, 0x1DD, 0xAF, 0x6F, 0x6D, 0x157, 0x1B5, 0x15D,
+        0x175, 0x17B, 0x2AD, 0x1F7, 0x1EF, 0x1FB, 0x2BF, 0x16D,
+        0x2DF, 0xB, 0x5F, 0x2F, 0x2D, 0x3, 0x3D, 0x5B,
+        0x2B, 0xD, 0x1EB, 0xBF, 0x1B, 0x3B, 0xF, 0x7,
+        0x3F, 0x1BF, 0x15, 0x17, 0x5, 0x37, 0x7B, 0x6B,
+        0xDF, 0x5D, 0x1D5, 0x2B7, 0x1BB, 0x2B5, 0x2D7, 0x3B5,
+    };
+    std::vector<int> bits;
+    for (int i = 0; i < 8; ++i) {
+        bits.push_back(0); // preamble: phase reversals give the bit clock lock
+    }
+    const std::string message = "CQ PSK31";
+    for (char ch : message) {
+        uint32_t code = kVaricode[static_cast<unsigned char>(ch)];
+        int msb = 31;
+        while (msb > 0 && ((code >> msb) & 1U) == 0) {
+            --msb;
+        }
+        for (int b = msb; b >= 0; --b) {
+            bits.push_back((code >> b) & 1U);
+        }
+        bits.push_back(0);
+        bits.push_back(0);
+    }
+    const double sr = 48000.0;
+    const double freq = 1000.0;
+    const double symbol_samples = sr / 31.25;
+    const double total = static_cast<double>(bits.size()) * symbol_samples;
+    std::vector<float> audio(static_cast<size_t>(std::ceil(total)) + 1);
+    double phase = 0.0;
+    for (size_t k = 0; k < bits.size(); ++k) {
+        if (k > 0 && bits[k] == 0) {
+            phase += 3.14159265358979323846;
+        }
+        size_t start = static_cast<size_t>(k * symbol_samples);
+        size_t end = static_cast<size_t>((k + 1) * symbol_samples);
+        for (size_t n = start; n < end && n < audio.size(); ++n) {
+            double t = static_cast<double>(n) / sr;
+            audio[n] = static_cast<float>(0.7 * std::cos(2.0 * 3.14159265358979323846 * freq * t + phase));
+        }
+    }
+    decode::Psk31Decoder psk;
+    psk.setToneHz(1000.0);
+    psk.setAutoTone(false);
+    psk.setAfc(false);
+    psk.process(audio.data(), audio.size(), 48000);
+    const std::string decoded = psk.text();
+    check(decoded.find("CQ PSK31") != std::string::npos, "PSK31 decodes CQ PSK31", decoded);
+    auto st = psk.status();
+    check(std::fabs(st.tone_hz - 1000.0) < 1.0 && std::fabs(st.baud - 31.25) < 0.01 &&
+              st.snr_db > 0.0,
+          "PSK31 status tone/baud/snr",
+          "tone=" + std::to_string(st.tone_hz) + " baud=" + std::to_string(st.baud) +
+              " snr=" + std::to_string(st.snr_db));
+
+    // Auto tone acquisition: start 300 Hz off and let the 8192-pt FFT converge.
+    decode::Psk31Decoder auto_psk;
+    auto_psk.setToneHz(1300.0);
+    auto_psk.setAutoTone(true);
+    auto_psk.setAfc(false);
+    std::vector<float> carrier(48000);
+    for (size_t i = 0; i < carrier.size(); ++i) {
+        carrier[i] = static_cast<float>(0.7 * std::cos(2.0 * 3.14159265358979323846 * 1000.0 *
+                                                       static_cast<double>(i) / 48000.0));
+    }
+    auto_psk.process(carrier.data(), carrier.size(), 48000);
+    check(std::fabs(auto_psk.status().tone_hz - 1000.0) < 10.0,
+          "PSK31 auto tone detects 1000 Hz",
+          std::to_string(auto_psk.status().tone_hz));
+}
+
 void testWavRecorder()
 {
     const std::string path = "/tmp/tef_console_test.wav";
@@ -635,6 +719,7 @@ int main()
     testSpectrum();
     testCwDecoder();
     testRttyDecoder();
+    testPsk31Decoder();
     testWavRecorder();
     testControllerLoopback();
 

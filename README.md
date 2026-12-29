@@ -67,9 +67,10 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   capture, host monitor gain/playback, queued frames for UI/core processing.
 - `SpectrumAnalyzer`: radix-2 FFT, Hann window, dB bins, waterfall history,
   RMS level.
-- Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot);
-  PSK31/NAVTEX/WSPR/FT8/APRS/SSTV/WEFAX are wired UI placeholders to be
-  completed in the overnight plan.
+- Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot),
+  PSK31 (31.25 baud BPSK differential phase/clock tracking, varicode,
+  auto-tone + AFC); NAVTEX/WSPR/FT8/APRS/SSTV/WEFAX are wired UI placeholders
+  to be completed in the overnight plan.
 - WAV recorder (PCM16 stereo).
 - Desktop UI: connection toolbar, tuner controls, signal/RDS charts, spectral
   scan, audio capture/monitor/record, spectrum + waterfall, decoder text,

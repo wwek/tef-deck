@@ -947,6 +947,9 @@ void DesktopApp::drawDecoderPanel()
         if (status.baud > 0.0) {
             ImGui::Text(" %.1f baud", status.baud);
         }
+        if (status.snr_db > 0.0) {
+            ImGui::Text(" %.1f dB", status.snr_db);
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Clear Decoder")) {

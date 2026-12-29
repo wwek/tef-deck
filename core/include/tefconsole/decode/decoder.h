@@ -32,6 +32,7 @@ struct DecoderStatus {
     double wpm = 0.0;
     double baud = 0.0;
     double shift_hz = 0.0;
+    double snr_db = 0.0;
 };
 
 // GUI-agnostic audio decoder interface. Decoders consume mono float samples at
@@ -132,6 +133,73 @@ private:
     int last_char_ = 0;
 };
 
+// PSK31: 31.25 baud BPSK with costas-like differential detection, automatic
+// tone acquisition near 1000 Hz, AFC and varicode decoding.
+class Psk31Decoder final : public Decoder {
+public:
+    Psk31Decoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    void setToneHz(double hz);
+    void setAutoTone(bool enabled);
+    void setAfc(bool enabled);
+    void setInvert(bool invert);
+
+private:
+    void processSample(double x, double t, double dt);
+    void processD(double d, double t, double dt);
+    void feedBit(int bit);
+    void autoDetectTone();
+    void afcTrack();
+    void updateNco();
+    bool lookupVaricode(uint32_t code, int* out_index) const;
+
+    double sample_rate_ = 48000.0;
+    double center_hz_ = 1000.0;
+    bool auto_tone_ = true;
+    bool afc_ = true;
+    bool invert_ = false;
+
+    double nco_phase_ = 0.0;
+    double nco_step_ = 0.0;
+    double lp_alpha_ = 0.0;
+    double broad_alpha_ = 0.0;
+    double dc_ = 0.0;
+    double broad_power_ = 0.0;
+    double tone_purity_ = 0.0;
+    bool signal_ok_ = false;
+    double last_signal_time_ = -1000.0;
+    double lp_i1_ = 0.0;
+    double lp_i2_ = 0.0;
+    double lp_q1_ = 0.0;
+    double lp_q2_ = 0.0;
+
+    std::vector<float> ring_i_;
+    std::vector<float> ring_q_;
+    size_t ring_pos_ = 0;
+    uint64_t sample_count_ = 0;
+    double time_ms_ = 0.0;
+
+    double prev_d_ = 0.0;
+    bool locked_ = false;
+    double next_sample_time_ = 0.0;
+    double last_trans_time_ = -1.0;
+    double symbol_ms_ = 32.0;
+    uint32_t varicode_ = 0;
+    int zero_shift_ = 0;
+    double snr_db_ = 0.0;
+
+    // Tone acquisition buffers (8192-point FFT every ~24 blocks).
+    std::vector<float> tone_ring_;
+    size_t tone_ring_pos_ = 0;
+    size_t tone_ring_fill_ = 0;
+    int block_count_ = 0;
+    size_t block_samples_ = 0;
+    std::vector<float> hann_;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -153,7 +221,7 @@ private:
     DecoderMode active_mode_ = DecoderMode::Off;
     std::unique_ptr<CwDecoder> cw_;
     std::unique_ptr<RttyDecoder> rtty_;
-    std::unique_ptr<Decoder> placeholder_psk31_;
+    std::unique_ptr<Psk31Decoder> psk31_;
     std::unique_ptr<Decoder> placeholder_navtex_;
     std::unique_ptr<Decoder> placeholder_wspr_;
     std::unique_ptr<Decoder> placeholder_ft8_;

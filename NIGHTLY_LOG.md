@@ -13,4 +13,9 @@
   desktop UI switched to `@BAND/@MODE/@TUNE/@FILTER/@BW/@STEP/@DECODER/
   @DISC/@IQ` controls with all 11 demod modes; Android UI wired to
   `@BAND/@MODE/@TUNE` and firmware `@DEC` text; tests expanded to 137 checks.
-- Next: Phase 1 PSK31 decoder, then NAVTEX/APRS/SSTV/WEFAX/FT8/WSPR.
+- 2026-12-30 slot 1: implemented PSK31 decoder in `core/src/decode/decoder.cpp`
+  (31.25 baud BPSK differential phase/clock tracking, varicode table, tone
+  purity squelch, 8192-pt FFT auto tone, AFC, SNR estimate; wired into
+  DecoderEngine). Added synthetic "CQ PSK31" decode, status, and auto-tone
+  tests (140 checks). Verified desktop build + ctest + Android assembleDebug.
+- Next: Phase 1 NAVTEX / SITOR-B decoder.

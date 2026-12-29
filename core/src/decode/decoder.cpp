@@ -1,7 +1,10 @@
 #include "tefconsole/decode/decoder.h"
 
+#include "tefconsole/dsp/spectrum.h"
+
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <mutex>
 
@@ -495,13 +498,426 @@ DecoderStatus RttyDecoder::status() const
     return st;
 }
 
+// --- PSK31 ---
+
+namespace {
+
+const uint32_t kPskVaricode[128] = {
+    0x2AB, 0x2DB, 0x2ED, 0x377, 0x2EB, 0x35F, 0x2EF, 0x2FD,
+    0x2FF, 0xEF, 0x1D, 0x36F, 0x2DD, 0x1F, 0x375, 0x3AB,
+    0x2F7, 0x2F5, 0x3AD, 0x3AF, 0x35B, 0x36B, 0x36D, 0x357,
+    0x37B, 0x37D, 0x3D7, 0x355, 0x35D, 0x3BB, 0x2FB, 0x37F,
+    0x1, 0x1FF, 0x15F, 0x1F5, 0x1DB, 0x2D5, 0x2BB, 0x17F,
+    0xFB, 0xF7, 0x16F, 0x1DF, 0x75, 0x35, 0x57, 0x1AF,
+    0xB7, 0xBD, 0xED, 0xFF, 0x177, 0x15B, 0x16B, 0x1AD,
+    0x1AB, 0x1B7, 0xF5, 0x1BD, 0x1ED, 0x55, 0x1D7, 0x2AF,
+    0x2BD, 0x7D, 0xEB, 0xAD, 0xB5, 0x77, 0xDB, 0xFD,
+    0x155, 0x7F, 0x1FD, 0x17D, 0xD7, 0xBB, 0xDD, 0xAB,
+    0xD5, 0x1DD, 0xAF, 0x6F, 0x6D, 0x157, 0x1B5, 0x15D,
+    0x175, 0x17B, 0x2AD, 0x1F7, 0x1EF, 0x1FB, 0x2BF, 0x16D,
+    0x2DF, 0xB, 0x5F, 0x2F, 0x2D, 0x3, 0x3D, 0x5B,
+    0x2B, 0xD, 0x1EB, 0xBF, 0x1B, 0x3B, 0xF, 0x7,
+    0x3F, 0x1BF, 0x15, 0x17, 0x5, 0x37, 0x7B, 0x6B,
+    0xDF, 0x5D, 0x1D5, 0x2B7, 0x1BB, 0x2B5, 0x2D7, 0x3B5,
+};
+
+constexpr size_t kPskRingSize = 4096;
+constexpr size_t kPskToneFftSize = 8192;
+constexpr double kPskBaud = 31.25;
+
+} // namespace
+
+Psk31Decoder::Psk31Decoder()
+    : Decoder(DecoderMode::PSK31)
+{
+    reset();
+}
+
+void Psk31Decoder::reset()
+{
+    running_ = false;
+    nco_phase_ = 0.0;
+    dc_ = 0.0;
+    broad_power_ = 0.0;
+    tone_purity_ = 0.0;
+    signal_ok_ = false;
+    last_signal_time_ = -1000.0;
+    lp_i1_ = lp_i2_ = lp_q1_ = lp_q2_ = 0.0;
+    ring_i_.assign(kPskRingSize, 0.0f);
+    ring_q_.assign(kPskRingSize, 0.0f);
+    ring_pos_ = 0;
+    sample_count_ = 0;
+    time_ms_ = 0.0;
+    prev_d_ = 0.0;
+    locked_ = false;
+    next_sample_time_ = 0.0;
+    last_trans_time_ = -1.0;
+    symbol_ms_ = 1000.0 / kPskBaud;
+    varicode_ = 0;
+    zero_shift_ = 0;
+    snr_db_ = 0.0;
+    tone_ring_.assign(kPskToneFftSize, 0.0f);
+    tone_ring_pos_ = 0;
+    tone_ring_fill_ = 0;
+    block_count_ = 0;
+    block_samples_ = 0;
+    hann_.resize(kPskToneFftSize);
+    for (size_t i = 0; i < kPskToneFftSize; ++i) {
+        hann_[i] = static_cast<float>(0.5 * (1.0 - std::cos(
+            2.0 * kPi * static_cast<double>(i) / static_cast<double>(kPskToneFftSize - 1))));
+    }
+    lp_alpha_ = 1.0 - std::exp(-2.0 * kPi * 80.0 / sample_rate_);
+    broad_alpha_ = 1.0 - std::exp(-2.0 * kPi * 10.0 / sample_rate_);
+    updateNco();
+}
+
+void Psk31Decoder::updateNco()
+{
+    nco_step_ = 2.0 * kPi * center_hz_ / sample_rate_;
+}
+
+void Psk31Decoder::setToneHz(double hz)
+{
+    center_hz_ = std::clamp(hz, 200.0, 4000.0);
+    updateNco();
+}
+
+void Psk31Decoder::setAutoTone(bool enabled)
+{
+    auto_tone_ = enabled;
+}
+
+void Psk31Decoder::setAfc(bool enabled)
+{
+    afc_ = enabled;
+}
+
+void Psk31Decoder::setInvert(bool invert)
+{
+    invert_ = invert;
+}
+
+bool Psk31Decoder::lookupVaricode(uint32_t code, int* out_index) const
+{
+    for (int i = 0; i < 128; ++i) {
+        if (kPskVaricode[i] == code) {
+            *out_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Psk31Decoder::feedBit(int bit)
+{
+    if (bit) {
+        if (zero_shift_) {
+            varicode_ <<= 1;
+            zero_shift_ = 0;
+        }
+        varicode_ = (varicode_ << 1) | 1U;
+        if (varicode_ > 0x3FFFFU) {
+            varicode_ = 0;
+        }
+        return;
+    }
+    if (varicode_ == 0) {
+        return;
+    }
+    ++zero_shift_;
+    if (zero_shift_ != 2) {
+        return;
+    }
+    int code = -1;
+    const bool found = lookupVaricode(varicode_, &code);
+    varicode_ = 0;
+    zero_shift_ = 0;
+    if (!found) {
+        return;
+    }
+    if (code == 10 || code == 13) {
+        if (text_.empty() || text_.back() != '\n') {
+            appendChar('\n');
+        }
+    } else if (code == 8 || code == 127) {
+        if (!text_.empty()) {
+            text_.pop_back();
+        }
+        if (!current_line_.empty()) {
+            current_line_.pop_back();
+        }
+    } else if (code >= 32 && code < 127) {
+        appendChar(static_cast<char>(code));
+    }
+}
+
+void Psk31Decoder::processD(double d, double t, double dt)
+{
+    const double T = symbol_ms_;
+    if (prev_d_ != 0.0 && d != 0.0 && ((prev_d_ > 0.0) != (d > 0.0))) {
+        const double frac = prev_d_ / (prev_d_ - d);
+        const double tc = (t - dt) + frac * dt;
+        if (!locked_) {
+            locked_ = true;
+            next_sample_time_ = tc + T * 0.5;
+            last_trans_time_ = tc;
+        } else if (tc - last_trans_time_ > T * 0.5) {
+            const double boundary_base = next_sample_time_ - T * 0.5;
+            const long long k = std::llround((tc - boundary_base) / T);
+            const double expected = boundary_base + static_cast<double>(k) * T;
+            double err = tc - expected;
+            err = std::clamp(err, -T * 0.4, T * 0.4);
+            next_sample_time_ += err * 0.25;
+            last_trans_time_ = tc;
+        }
+    }
+    prev_d_ = d;
+    if (!locked_) {
+        return;
+    }
+    int guard = 0;
+    while (t >= next_sample_time_ && guard++ < 4) {
+        const int raw_bit = d > 0.0 ? 1 : 0;
+        feedBit(raw_bit ^ (invert_ ? 1 : 0));
+        next_sample_time_ += T;
+    }
+}
+
+void Psk31Decoder::processSample(double x, double t, double dt)
+{
+    dc_ += (x - dc_) * 0.0005;
+    const double xa = x - dc_;
+    broad_power_ += (xa * xa - broad_power_) * broad_alpha_;
+
+    const double c = std::cos(nco_phase_);
+    const double s = std::sin(nco_phase_);
+    nco_phase_ += nco_step_;
+    if (nco_phase_ >= 2.0 * kPi) {
+        nco_phase_ -= 2.0 * kPi;
+    }
+
+    const double a = lp_alpha_;
+    lp_i1_ += (xa * c - lp_i1_) * a;
+    lp_i2_ += (lp_i1_ - lp_i2_) * a;
+    lp_q1_ += (-xa * s - lp_q1_) * a;
+    lp_q2_ += (lp_q1_ - lp_q2_) * a;
+    const double i = lp_i2_;
+    const double q = lp_q2_;
+
+    ring_i_[ring_pos_] = static_cast<float>(i);
+    ring_q_[ring_pos_] = static_cast<float>(q);
+    ring_pos_ = (ring_pos_ + 1) % kPskRingSize;
+    ++sample_count_;
+
+    const double mag = std::hypot(i, q);
+    const double rms = std::sqrt(std::max(broad_power_, 1e-12));
+    const double purity = mag / rms;
+    tone_purity_ = purity;
+    const bool signal_ok = purity >= 0.2 && mag > 0.0005;
+    if (signal_ok) {
+        signal_ok_ = true;
+        last_signal_time_ = t;
+        // Relative to the 0.2 purity squelch threshold; positive means locked signal.
+        const double inst_snr = 20.0 * std::log10(std::max(purity / 0.2, 1e-6));
+        snr_db_ = std::max(inst_snr, snr_db_ - 0.02);
+    } else if (!(signal_ok_ && (t - last_signal_time_) < 35.0)) {
+        if (signal_ok_ || locked_) {
+            locked_ = false;
+            varicode_ = 0;
+            zero_shift_ = 0;
+            prev_d_ = 0.0;
+        }
+        signal_ok_ = false;
+        return;
+    }
+
+    const double delay = sample_rate_ / kPskBaud;
+    if (static_cast<double>(sample_count_) > delay + 2.0) {
+        const double idx = static_cast<double>(sample_count_ - 1) - delay;
+        const long long i0 = static_cast<long long>(std::floor(idx));
+        const double frac = idx - static_cast<double>(i0);
+        auto ring_index = [](long long value) -> size_t {
+            long long m = value % static_cast<long long>(kPskRingSize);
+            if (m < 0) {
+                m += static_cast<long long>(kPskRingSize);
+            }
+            return static_cast<size_t>(m);
+        };
+        const size_t a0 = ring_index(i0);
+        const size_t a1 = ring_index(i0 + 1);
+        const double id = ring_i_[a0] * (1.0 - frac) + ring_i_[a1] * frac;
+        const double qd = ring_q_[a0] * (1.0 - frac) + ring_q_[a1] * frac;
+        const double d = i * id + q * qd;
+        processD(d, t, dt);
+    }
+}
+
+void Psk31Decoder::autoDetectTone()
+{
+    if (tone_ring_fill_ < kPskToneFftSize) {
+        return;
+    }
+    constexpr size_t N = kPskToneFftSize;
+    std::vector<std::complex<float>> buf(N);
+    const size_t start = tone_ring_pos_;
+    for (size_t i = 0; i < N; ++i) {
+        const float sample = tone_ring_[(start + i) % N] * hann_[i];
+        buf[i] = std::complex<float>(sample, 0.0f);
+    }
+    dsp::fft(buf, false);
+    const double bin_hz = sample_rate_ / static_cast<double>(N);
+    const int i0 = std::max(1, static_cast<int>(300.0 / bin_hz));
+    const int i1 = std::min(static_cast<int>(N / 2 - 3), static_cast<int>(2600.0 / bin_hz));
+    if (i1 <= i0 + 3) {
+        return;
+    }
+    double sum = 0.0;
+    for (int i = i0; i <= i1; ++i) {
+        sum += std::norm(buf[static_cast<size_t>(i)]);
+    }
+    const double avg = sum / static_cast<double>(i1 - i0 + 1);
+    int best_i = -1;
+    double best_p = 0.0;
+    for (int i = i0 + 2; i < i1; ++i) {
+        const double p = std::norm(buf[static_cast<size_t>(i)]);
+        const double prev = std::norm(buf[static_cast<size_t>(i - 1)]);
+        const double next = std::norm(buf[static_cast<size_t>(i + 1)]);
+        if (p > best_p && p >= prev && p >= next) {
+            best_p = p;
+            best_i = i;
+        }
+    }
+    if (best_i < 0 || best_p < avg * 10.0) {
+        return;
+    }
+    const double pl = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i - 1)])), 1e-20));
+    const double pc = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i)])), 1e-20));
+    const double pr = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i + 1)])), 1e-20));
+    const double denom = pl - 2.0 * pc + pr;
+    double delta = std::fabs(denom) > 1e-12 ? 0.5 * (pl - pr) / denom : 0.0;
+    delta = std::clamp(delta, -0.5, 0.5);
+    const double detected = (static_cast<double>(best_i) + delta) * bin_hz;
+    double next = std::fabs(detected - center_hz_) > 80.0
+                      ? detected
+                      : center_hz_ + (detected - center_hz_) * 0.5;
+    next = std::clamp(next, 200.0, 4000.0);
+    if (std::fabs(next - center_hz_) >= 0.05) {
+        center_hz_ = next;
+        updateNco();
+    }
+}
+
+void Psk31Decoder::afcTrack()
+{
+    if (tone_ring_fill_ < kPskToneFftSize) {
+        return;
+    }
+    constexpr size_t N = kPskToneFftSize;
+    std::vector<std::complex<float>> buf(N);
+    const size_t start = tone_ring_pos_;
+    for (size_t i = 0; i < N; ++i) {
+        const float sample = tone_ring_[(start + i) % N] * hann_[i];
+        buf[i] = std::complex<float>(sample, 0.0f);
+    }
+    dsp::fft(buf, false);
+    const double bin_hz = sample_rate_ / static_cast<double>(N);
+    const int lo = std::max(2, static_cast<int>((center_hz_ - 60.0) / bin_hz));
+    const int hi = std::min(static_cast<int>(N / 2 - 3),
+                            static_cast<int>((center_hz_ + 60.0) / bin_hz) + 1);
+    if (hi - lo < 3) {
+        return;
+    }
+    int best_i = -1;
+    double best_p = 0.0;
+    double sum = 0.0;
+    int count = 0;
+    for (int i = lo; i <= hi; ++i) {
+        const double p = std::norm(buf[static_cast<size_t>(i)]);
+        sum += p;
+        ++count;
+        if (p > best_p &&
+            p >= std::norm(buf[static_cast<size_t>(i - 1)]) &&
+            p >= std::norm(buf[static_cast<size_t>(i + 1)])) {
+            best_p = p;
+            best_i = i;
+        }
+    }
+    if (best_i < 0 || best_p < (sum / std::max(1, count)) * 6.0) {
+        return;
+    }
+    const double pl = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i - 1)])), 1e-20));
+    const double pc = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i)])), 1e-20));
+    const double pr = std::log(std::max(static_cast<double>(std::norm(buf[static_cast<size_t>(best_i + 1)])), 1e-20));
+    const double denom = pl - 2.0 * pc + pr;
+    double delta = std::fabs(denom) > 1e-12 ? 0.5 * (pl - pr) / denom : 0.0;
+    delta = std::clamp(delta, -0.5, 0.5);
+    const double detected = (static_cast<double>(best_i) + delta) * bin_hz;
+    const double diff = detected - center_hz_;
+    if (!std::isfinite(detected) || std::fabs(diff) > 15.0 || std::fabs(diff) < 0.1) {
+        return;
+    }
+    center_hz_ = std::clamp(center_hz_ + diff * 0.35, 200.0, 4000.0);
+    updateNco();
+}
+
+void Psk31Decoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    running_ = true;
+    const double dt = 1000.0 / sample_rate_;
+    for (size_t i = 0; i < count; ++i) {
+        tone_ring_[tone_ring_pos_] = mono[i];
+        tone_ring_pos_ = (tone_ring_pos_ + 1) % kPskToneFftSize;
+        if (tone_ring_fill_ < kPskToneFftSize) {
+            ++tone_ring_fill_;
+        }
+        time_ms_ += dt;
+        processSample(static_cast<double>(mono[i]), time_ms_, dt);
+        ++block_samples_;
+        if (block_samples_ >= 1024) {
+            block_samples_ = 0;
+            ++block_count_;
+            if (auto_tone_ && (block_count_ % 24) == 0) {
+                autoDetectTone();
+            }
+            if (afc_ && (block_count_ % 12) == 0) {
+                afcTrack();
+            }
+        }
+    }
+}
+
+DecoderStatus Psk31Decoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::PSK31;
+    st.running = running_;
+    st.tone_hz = center_hz_;
+    st.baud = kPskBaud;
+    st.snr_db = snr_db_;
+    if (!running_) {
+        st.status = "idle";
+    } else if (locked_) {
+        st.status = auto_tone_ ? "decoding (locked, auto tone)" : "decoding (locked)";
+    } else {
+        st.status = auto_tone_ ? "searching (auto tone)" : "searching";
+    }
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
 {
     cw_ = std::make_unique<CwDecoder>();
     rtty_ = std::make_unique<RttyDecoder>();
-    placeholder_psk31_ = std::make_unique<PlaceholderDecoder>(DecoderMode::PSK31, "PSK31 decoder pending");
+    psk31_ = std::make_unique<Psk31Decoder>();
     placeholder_navtex_ = std::make_unique<PlaceholderDecoder>(DecoderMode::NAVTEX, "NAVTEX decoder pending");
     placeholder_wspr_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WSPR, "WSPR decoder pending");
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
@@ -515,7 +931,7 @@ Decoder* DecoderEngine::activeDecoder()
     switch (active_mode_) {
     case DecoderMode::CW: return cw_.get();
     case DecoderMode::RTTY: return rtty_.get();
-    case DecoderMode::PSK31: return placeholder_psk31_.get();
+    case DecoderMode::PSK31: return psk31_.get();
     case DecoderMode::NAVTEX: return placeholder_navtex_.get();
     case DecoderMode::WSPR: return placeholder_wspr_.get();
     case DecoderMode::FT8: return placeholder_ft8_.get();

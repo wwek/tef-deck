@@ -31,8 +31,9 @@ Work rules for each nightly slot:
 - [x] Host tests (protocol/RDS/FFT/CW/RTTY/WAV/controller loopback/FMDX).
 
 ## Phase 1 — Decoder completeness (high priority)
-- [ ] PSK31 decoder: 31.25 baud BPSK, Costas/phase tracking, varicode table,
-      auto tone around 1000 Hz, status SNR; synthetic test.
+- [x] PSK31 decoder: 31.25 baud BPSK, differential phase/clock tracking,
+      varicode table, auto tone around 1000 Hz + AFC, status SNR; synthetic
+      decode + auto-tone tests.
 - [ ] NAVTEX / SITOR-B: 100 baud FSK (mark 1615 / space 1785), 7-bit framing,
       ZCZC ... NNNN message parser, station/serial/type/keyword alerts;
       synthetic test.

@@ -113,5 +113,10 @@
   snapshot diagnostics (`monitor_rendered/muted/dropped_frames`); added
   mute/monitor tests incl. CW decode from muted capture (235 checks). Verified
   desktop build + ctest.
-- Next: Phase 3 desktop parity (favorites, callsign/DXCC, scan chart
-  interactions, band/mode context, RDS history, UI polish); Android parity.
+- 2026-12-30 slot 16: favorites + categories: added core `FavoritesStore`
+  with built-in broadcast/HAM and custom categories, item normalization,
+  duplicate handling, JSON persistence/fallback; desktop Favorites panel with
+  add-current, category/filter, tune/band selection and delete. Tests added
+  (248 checks). Verified desktop build + ctest.
+- Next: Phase 3 callsign/DXCC lookup, scan chart interactions, band/mode
+  context, RDS history, UI polish; Android parity.

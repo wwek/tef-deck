@@ -2,6 +2,7 @@
 
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/console_engine.h"
+#include "tefconsole/engine/favorites.h"
 
 #include <SDL.h>
 
@@ -28,6 +29,9 @@ private:
     void drawTunerPanel();
     void drawSignalPanel();
     void drawScanPanel();
+    void drawFavoritesPanel();
+    void applyFavorite(const engine::FavoriteItem& item);
+    void saveFavorites();
     void drawSpectrumPanel();
     void drawAudioPanel();
     void drawDecoderPanel();
@@ -141,6 +145,11 @@ private:
     std::vector<decode::WefaxImage> wefax_gallery_;
     int sstv_gallery_index_ = 0;
     int wefax_gallery_index_ = 0;
+    engine::FavoritesStore favorites_;
+    int fav_category_index_ = 0;
+    int fav_filter_index_ = 0;
+    char fav_name_[128] = {};
+    char fav_new_category_[64] = {};
     unsigned int image_texture_ = 0;
     uint32_t texture_key_id_ = 0;
     int texture_key_rows_ = 0;

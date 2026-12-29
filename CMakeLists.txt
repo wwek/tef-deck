@@ -34,6 +34,7 @@ add_library(tef_console_core STATIC
     core/src/io/queue_transport.cpp
     core/src/engine/controller.cpp
     core/src/engine/console_engine.cpp
+    core/src/engine/favorites.cpp
     core/src/engine/operating_mode.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
@@ -46,7 +47,7 @@ add_library(tef_console_core STATIC
 )
 target_include_directories(tef_console_core
     PUBLIC core/include
-    PRIVATE third_party/miniaudio third_party/ft8_lib
+    PRIVATE third_party third_party/miniaudio third_party/ft8_lib
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_FLAGS "-w")

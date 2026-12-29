@@ -335,6 +335,7 @@ bool DesktopApp::init(const char* title, int width, int height)
     ImGui_ImplOpenGL3_Init("#version 150");
 
     audio::loadAudioPreferences("tef-console-audio.cfg", &audio_prefs_);
+    favorites_.load("tef-console-favorites.json");
     monitor_enabled_ = audio_prefs_.monitor_enabled;
     monitor_volume_ = audio_prefs_.monitor_volume;
     engine_.audio().setMonitorEnabled(monitor_enabled_);
@@ -1042,6 +1043,178 @@ void DesktopApp::drawScanPanel()
                         "No scan data yet");
         }
     }
+}
+
+void DesktopApp::saveFavorites()
+{
+    if (!favorites_.save("tef-console-favorites.json")) {
+        status_message_ = "Failed to save tef-console-favorites.json";
+    }
+}
+
+void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
+{
+    auto& radio = engine_.radio();
+    protocol::Band band = protocol::Band::FM;
+    if (item.freq_khz >= 150 && item.freq_khz <= 300) {
+        band = protocol::Band::LW;
+    } else if (item.freq_khz >= 520 && item.freq_khz <= 1710) {
+        band = protocol::Band::MW;
+    } else if (item.freq_khz > 1710 && item.freq_khz <= 30000) {
+        band = protocol::Band::SW;
+    } else if (item.freq_khz >= 46000 && item.freq_khz < 108000) {
+        band = (item.freq_khz >= 65000 && item.freq_khz <= 74000) ? protocol::Band::OIRT
+                                                                 : protocol::Band::FM;
+    } else if (item.freq_khz >= 108000 && item.freq_khz <= 137000 &&
+               (item.demod == protocol::Demod::AM || item.demod == protocol::Demod::NFM)) {
+        band = protocol::Band::AIR;
+    } else if (item.freq_khz >= 46000) {
+        band = protocol::Band::FM;
+    } else {
+        band = protocol::Band::SW;
+    }
+    if (radio_.raw_mode != protocol::RawMode::Off) {
+        radio.setExtMode(item.demod);
+    }
+    radio.setExtBand(band);
+    radio.setExtMode(item.demod);
+    if (item.freq_khz > 0) {
+        radio.setExtTuneHz(item.freq_khz * 1000U);
+    }
+    if (item.fine_10hz > 0) {
+        radio.setFine(item.fine_10hz);
+    }
+    if (item.bandwidth > 0) {
+        radio.setBandwidth(item.bandwidth);
+    }
+    radio.setNarrowPitch(item.narrow_pitch_hz);
+    freq_khz_ = static_cast<int>(item.freq_khz);
+    last_snapshot_freq_ = freq_khz_;
+    has_last_snapshot_freq_ = true;
+    band_index_ = static_cast<int>(band);
+    demod_index_ = engine::signalPresetIndex(protocol::RawMode::Off, item.demod);
+    fine_10hz_ = item.fine_10hz;
+    narrow_pitch_ = item.narrow_pitch_hz;
+    status_message_ = "Tuned favorite: " + item.name;
+}
+
+void DesktopApp::drawFavoritesPanel()
+{
+    ImGui::SeparatorText("Favorites");
+    std::vector<engine::FavoriteCategory> all_categories;
+    all_categories.push_back({"broadcast", "Broadcast"});
+    all_categories.push_back({"ham", "HAM"});
+    for (const auto& category : favorites_.categories()) {
+        all_categories.push_back(category);
+    }
+    fav_category_index_ =
+        std::clamp(fav_category_index_, 0, static_cast<int>(all_categories.size()) - 1);
+    fav_filter_index_ =
+        std::clamp(fav_filter_index_, 0, static_cast<int>(all_categories.size()));
+
+    ImGui::SetNextItemWidth(150);
+    ImGui::Combo("Category", &fav_category_index_, [](void* data, int idx) {
+        auto* list = static_cast<std::vector<engine::FavoriteCategory>*>(data);
+        return idx >= 0 && idx < static_cast<int>(list->size())
+                   ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                   : "";
+    }, &all_categories, static_cast<int>(all_categories.size()));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(150);
+    ImGui::InputText("Name", fav_name_, sizeof(fav_name_));
+    if (ImGui::Button("Add current")) {
+        engine::FavoriteItem item;
+        item.category = all_categories[static_cast<size_t>(fav_category_index_)].id;
+        item.name = fav_name_;
+        item.freq_khz = radio_.freq_khz > 0 ? radio_.freq_khz
+                                            : static_cast<uint32_t>(std::max(0, freq_khz_));
+        item.demod = radio_.demod;
+        item.bandwidth = radio_.bandwidth;
+        item.fine_10hz = fine_10hz_;
+        item.narrow_pitch_hz = narrow_pitch_;
+        if (favorites_.addItem(item)) {
+            saveFavorites();
+            fav_name_[0] = '\0';
+            status_message_ = "Favorite added";
+        }
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100);
+    ImGui::InputText("New cat", fav_new_category_, sizeof(fav_new_category_));
+    ImGui::SameLine();
+    if (ImGui::Button("Add cat") && fav_new_category_[0] != '\0') {
+        if (favorites_.addCategory(fav_new_category_)) {
+            saveFavorites();
+            fav_new_category_[0] = '\0';
+        }
+    }
+    ImGui::SetNextItemWidth(150);
+    ImGui::Combo("Filter", &fav_filter_index_, [](void* data, int idx) {
+        auto* list = static_cast<std::vector<engine::FavoriteCategory>*>(data);
+        if (idx == 0) {
+            return "All";
+        }
+        if (idx > 0 && idx <= static_cast<int>(list->size())) {
+            return (*list)[static_cast<size_t>(idx - 1)].name.c_str();
+        }
+        return "";
+    }, &all_categories, static_cast<int>(all_categories.size()) + 1);
+    ImGui::SameLine();
+    if (fav_filter_index_ > 0 && fav_filter_index_ <= static_cast<int>(all_categories.size())) {
+        const std::string filter_id =
+            all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id;
+        if (filter_id != "broadcast" && filter_id != "ham") {
+            if (ImGui::SmallButton("Delete category")) {
+                if (favorites_.deleteCategory(filter_id)) {
+                    saveFavorites();
+                    fav_filter_index_ = 0;
+                }
+            }
+        }
+    }
+
+    ImGui::BeginChild("fav_list", ImVec2(0, 120), ImGuiChildFlags_Border);
+    const auto& items = favorites_.items();
+    if (items.empty()) {
+        ImGui::TextDisabled("No favorites yet.");
+    }
+    std::string remove_id;
+    const std::string filter_id =
+        fav_filter_index_ > 0
+            ? all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id
+            : std::string();
+    for (const engine::FavoriteItem& item : items) {
+        if (!filter_id.empty() && item.category != filter_id) {
+            continue;
+        }
+        ImGui::PushID(item.id.c_str());
+        if (ImGui::SmallButton("Tune")) {
+            applyFavorite(item);
+        }
+        ImGui::SameLine();
+        char label[160];
+        if (item.freq_khz >= 1000) {
+            std::snprintf(label, sizeof(label), "%s  [%s]  %.3f MHz %s", item.name.c_str(),
+                          favorites_.categoryName(item.category).c_str(),
+                          static_cast<double>(item.freq_khz) / 1000.0,
+                          protocol::demodName(item.demod));
+        } else {
+            std::snprintf(label, sizeof(label), "%s  [%s]  %u kHz %s", item.name.c_str(),
+                          favorites_.categoryName(item.category).c_str(), item.freq_khz,
+                          protocol::demodName(item.demod));
+        }
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Del")) {
+            remove_id = item.id;
+        }
+        ImGui::PopID();
+    }
+    if (!remove_id.empty()) {
+        favorites_.removeItem(remove_id);
+        saveFavorites();
+    }
+    ImGui::EndChild();
 }
 
 void DesktopApp::drawSpectrumPanel()
@@ -1956,6 +2129,8 @@ void DesktopApp::drawUi()
     drawTunerPanel();
     ImGui::Separator();
     drawScanPanel();
+    ImGui::Separator();
+    drawFavoritesPanel();
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("right_panel", ImVec2(0, 0), ImGuiChildFlags_Border);

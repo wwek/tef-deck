@@ -63,6 +63,8 @@ Rules:
 - `audio_prefs`: versioned `key=value` file for desktop input/output device
   ids, monitor enable/volume and recording format flag (`wav`); missing or
   malformed entries fall back safely.
+- `FavoritesStore`: frequency bookmarks + custom categories with local JSON
+  file `tef-console-favorites.json`; malformed files reset to an empty store.
   Desktop polls device lists every 3 s, preserves selection by id and stops
   capture if the active input disappears.
 - `WavRecorder`: streaming PCM16 writer with optional mute-pause gate;

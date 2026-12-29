@@ -100,7 +100,11 @@ Work rules for each nightly slot:
       mute/monitor isolation tests with CW decoder.
 
 ## Phase 3 — Control/UI parity
-- [ ] Frequency favorites + categories (local JSON persistence).
+- [x] Frequency favorites + categories (local JSON persistence): core
+      `FavoritesStore` (built-in broadcast/HAM + custom categories, item
+      fields, duplicate/category handling, JSON load/save fallback) and
+      desktop Favorites panel (add current, category/filter, tune, delete);
+      tests.
 - [ ] Callsign/DXCC lookup: convert `callsign-data.js` to compact native data,
       highlight in decode text, show country/CQ/ITU/continent.
 - [ ] Scan chart interactions: zoom/pan, max-hold merge across rounds, click

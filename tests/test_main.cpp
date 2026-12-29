@@ -4,6 +4,7 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
@@ -1563,6 +1564,72 @@ void testDecoderEngineConfig()
           "DecoderEngine image accessors empty before reception");
 }
 
+void testFavoritesStore()
+{
+    const std::string path = "/tmp/tef_console_favorites_test.json";
+    std::remove(path.c_str());
+    engine::FavoritesStore store;
+    std::string cat_id;
+    check(store.addCategory("Repeaters", &cat_id) && !cat_id.empty(),
+          "favorites add category");
+    std::string dup;
+    check(store.addCategory("repeaters", &dup) && dup == cat_id,
+          "favorites duplicate category reuses id");
+    check(store.addCategory("broadcast", &dup) && dup == "broadcast",
+          "favorites builtin category");
+
+    engine::FavoriteItem item;
+    item.category = cat_id;
+    item.freq_khz = 145500;
+    item.demod = protocol::Demod::NFM;
+    item.name = "Local repeater";
+    item.note = "PTT 88.5";
+    item.bandwidth = 8000;
+    item.narrow_pitch_hz = 1500;
+    check(store.addItem(item), "favorites add item");
+    engine::FavoriteItem auto_name;
+    auto_name.freq_khz = 87500;
+    auto_name.demod = protocol::Demod::WFM;
+    check(store.addItem(auto_name), "favorites add auto-name item");
+    check(store.items().size() == 2 &&
+              store.items()[1].name.find("WFM") != std::string::npos,
+          "favorites auto-generated name", store.items()[1].name);
+    check(store.save(path), "favorites save");
+    engine::FavoritesStore loaded;
+    check(loaded.load(path) && loaded.items().size() == 2 &&
+              loaded.categories().size() == 1,
+          "favorites load roundtrip");
+    bool found = false;
+    for (const auto& it : loaded.items()) {
+        if (it.freq_khz == 145500 && it.demod == protocol::Demod::NFM &&
+            it.name == "Local repeater" && it.note == "PTT 88.5" &&
+            it.bandwidth == 8000 && it.narrow_pitch_hz == 1500 &&
+            it.category == cat_id) {
+            found = true;
+        }
+    }
+    check(found, "favorites item fields roundtrip");
+    check(loaded.renameCategory(cat_id, "Repeaters 2") &&
+              loaded.categoryName(cat_id) == "Repeaters 2",
+          "favorites rename category");
+    check(loaded.deleteCategory(cat_id) && loaded.items()[0].category == "ham" &&
+              loaded.categories().empty(),
+          "favorites delete category reassigns items");
+    check(loaded.removeItem(loaded.items()[0].id) && loaded.items().size() == 1,
+          "favorites remove item");
+
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "{not valid json";
+    }
+    engine::FavoritesStore broken;
+    broken.addItem(item);
+    check(!broken.load(path) && broken.items().empty() &&
+              broken.categories().empty(),
+          "favorites malformed file fallback empty");
+    std::remove(path.c_str());
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1992,6 +2059,7 @@ int main()
     testFt8Decoder();
     testDrmStereoFrontEnd();
     testDecoderEngineConfig();
+    testFavoritesStore();
     testOperatingModePresets();
     testWavRecorder();
     testRecorderGate();

@@ -149,5 +149,12 @@
   dependency hints, ctest, binary check), added `CMakePresets.json`
   (release/debug/core-only), documented macOS/Linux/Windows (vcpkg SDL2)
   build paths. Verified script build.
-- Next: Phase 4 `.app` bundle / Linux archive notes, `--headless` CLI,
-  fuzz/hardening; Android parity; hardware validation.
+- 2026-12-30 slot 23: desktop packaging + CI smoke: added
+  `scripts/make_icon.py` (stdlib PNG icon), `scripts/package_macos.sh`
+  (Info.plist, AppIcon.icns, ad-hoc codesign, notarization hints; verified
+  bundle lint/signature), `scripts/package_linux.sh` (AppDir tar.gz,
+  .desktop/icon/README, library copy, optional linuxdeploy AppImage),
+  `.github/workflows/host-tef-console.yml` (Ubuntu desktop + core-only CI),
+  and host .gitignore for build/dist/runtime artifacts.
+- Next: Phase 4 `--headless` CLI, fuzz-ish parser tests/malformed input
+  hardening/reconnect stress; Android parity; hardware validation.

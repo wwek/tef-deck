@@ -74,6 +74,38 @@ Prompt (or a MSYS2/MinGW shell with SDL2 + OpenGL headers). Prebuilt Windows
 packaging is not yet scripted; `--headless` CLI and packaging notes follow in
 `PLAN.md` Phase 4.
 
+### macOS packaging
+
+```bash
+host/tef-console/scripts/package_macos.sh
+# options: --build-dir DIR --dist DIR --no-build --no-sign
+```
+
+Produces `dist/TEF668X Console.app` with `Info.plist`, generated `AppIcon.icns`
+(from `scripts/make_icon.py`) and an ad-hoc signature by default. The app
+bundle links against the system/Homebrew SDL2 installation. For distribution,
+sign with a Developer ID (`codesign --force --deep --options runtime --sign
+"Developer ID Application: ..."`) and notarize with `xcrun notarytool` +
+`xcrun stapler`.
+
+### Linux packaging
+
+```bash
+host/tef-console/scripts/package_linux.sh
+# options: --build-dir DIR --dist DIR --no-build --appimage
+```
+
+Produces an AppDir-style tree and `dist/tef-console-linux-<arch>.tar.gz` with
+binary, `.desktop` file, icon and README, copying non-system shared libraries
+(e.g. SDL2). With `--appimage` and `linuxdeploy` installed it also builds an
+AppImage (`OUTPATH=dist linuxdeploy --appdir ... --output appimage`).
+
+### CI smoke
+
+`.github/workflows/host-tef-console.yml` runs on Ubuntu: installs SDL2/OpenGL
+dev packages, builds the desktop app + host tests via
+`scripts/build_desktop.sh`, and verifies the `core-only` build (no SDL2).
+
 ## Android build
 
 Requirements: Android SDK (platform 35), NDK 27.0.12077973, JDK 17.

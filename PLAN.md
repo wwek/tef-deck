@@ -129,8 +129,11 @@ Work rules for each nightly slot:
 - [x] `scripts/build_desktop.sh` for macOS/Linux (build dir/options/env,
       configure errors hints, ctest, binary check); `CMakePresets.json`
       (release/debug/core-only) + Windows vcpkg/SDL2 notes in README.
-- [ ] macOS `.app` bundle (Info.plist, icon, ad-hoc sign hint) and Linux
-      archive/AppImage notes; optional CI smoke.
+- [x] macOS `.app` bundle (`scripts/package_macos.sh`, Info.plist,
+      generated AppIcon.icns via `scripts/make_icon.py`, ad-hoc sign +
+      notarization hints), Linux AppDir tar.gz/AppImage script
+      (`scripts/package_linux.sh`), CI smoke workflow
+      `.github/workflows/host-tef-console.yml`; verified macOS bundle.
 - [ ] `--headless` / CLI mode using core (tune, scan, decoder stdout) for
       regression and scripting.
 - [ ] Fuzz-ish parser tests + malformed input hardening + reconnect stress.

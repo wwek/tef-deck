@@ -1,0 +1,639 @@
+package cn.tefconsole.app
+
+import android.Manifest
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+
+class MainActivity : ComponentActivity() {
+    private var handle: Long = 0L
+    private var usbSession: UsbSerialSession? = null
+    private var audioCapture: AudioCapture? = null
+    private var pendingUsbDevice: UsbDevice? = null
+    private var pendingConnectAfterPermission = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var statusText by mutableStateOf("Disconnected")
+    private var uiRefresh = mutableStateOf(0)
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_USB_PERMISSION) return
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            if (granted && device != null) {
+                openUsbDevice(device)
+            } else {
+                statusText = "USB permission denied"
+                uiRefresh.value++
+            }
+        }
+    }
+
+    private val usbPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            pendingConnectAfterPermission = true
+            startConnectIfReady()
+        } else {
+            statusText = "USB permission denied"
+            uiRefresh.value++
+        }
+    }
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startAudioCapture()
+        } else {
+            statusText = "Microphone permission denied"
+            uiRefresh.value++
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handle = NativeBridge.nativeCreate()
+        registerUsbReceiver()
+        handleUsbIntent(intent)
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                AppScreen()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopAll()
+        try {
+            unregisterReceiver(usbPermissionReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
+        if (handle != 0L) {
+            NativeBridge.nativeDestroy(handle)
+            handle = 0L
+        }
+        super.onDestroy()
+    }
+
+    private fun registerUsbReceiver() {
+        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbPermissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(usbPermissionReceiver, filter)
+        }
+    }
+
+    private fun handleUsbIntent(intent: Intent?) {
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            if (device != null) {
+                pendingUsbDevice = device
+                uiRefresh.value++
+            }
+        }
+    }
+
+    private fun requestUsbPermission(device: UsbDevice) {
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        if (manager.hasPermission(device)) {
+            openUsbDevice(device)
+            return
+        }
+        pendingUsbDevice = device
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pi = PendingIntent.getBroadcast(this, 0, intent, flags)
+        manager.requestPermission(device, pi)
+    }
+
+    private fun openUsbDevice(device: UsbDevice) {
+        stopUsb()
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        if (!NativeBridge.nativeConnectQueue(handle)) {
+            statusText = "Native connect failed"
+            uiRefresh.value++
+            return
+        }
+        val session = UsbSerialSession(manager, device, handle)
+        if (!session.start()) {
+            NativeBridge.nativeDisconnect(handle)
+            statusText = "USB open failed (bulk endpoints missing)"
+            uiRefresh.value++
+            return
+        }
+        usbSession = session
+        statusText = "Connected ${device.deviceName}"
+        uiRefresh.value++
+    }
+
+    private fun startConnect() {
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val devices = UsbSerialSession.findSupportedDevices(manager)
+        val device = pendingUsbDevice ?: devices.firstOrNull()
+        if (device == null) {
+            statusText = "No TEF668X USB device (VID 1209) found"
+            uiRefresh.value++
+            return
+        }
+        pendingUsbDevice = device
+        requestUsbPermission(device)
+    }
+
+    private fun startConnectIfReady() {
+        if (pendingConnectAfterPermission && pendingUsbDevice != null) {
+            pendingConnectAfterPermission = false
+            requestUsbPermission(pendingUsbDevice!!)
+        }
+    }
+
+    private fun stopUsb() {
+        usbSession?.stop()
+        usbSession = null
+        if (handle != 0L) {
+            NativeBridge.nativeDisconnect(handle)
+        }
+    }
+
+    private fun startAudioCapture() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        audioCapture?.stop()
+        audioCapture = AudioCapture(handle)
+        if (!audioCapture?.start().let { it == true }) {
+            statusText = "Audio capture failed to start"
+        } else {
+            statusText = "Audio capture running"
+        }
+        uiRefresh.value++
+    }
+
+    private fun stopAudioCapture() {
+        audioCapture?.stop()
+        audioCapture = null
+        uiRefresh.value++
+    }
+
+    private fun stopAll() {
+        stopAudioCapture()
+        stopUsb()
+    }
+
+    private fun snapshot(): JSONObject {
+        return try {
+            JSONObject(NativeBridge.nativeSnapshotJson(handle))
+        } catch (t: Throwable) {
+            JSONObject()
+        }
+    }
+
+    @Composable
+    private fun AppScreen() {
+        var snapshot by remember { mutableStateOf(JSONObject()) }
+        var freqText by remember { mutableStateOf("87500") }
+        var selectedMode by remember { mutableStateOf(0) }
+        var decoderIndex by remember { mutableStateOf(0) }
+        var scanFrom by remember { mutableStateOf("87500") }
+        var scanTo by remember { mutableStateOf("108000") }
+        var scanStep by remember { mutableStateOf("100") }
+        var scanRepeat by remember { mutableStateOf(false) }
+        var scanMaxHold by remember { mutableStateOf(false) }
+        var volume by remember { mutableStateOf(75f) }
+        var modRefresh by remember { mutableStateOf(0) }
+
+        LaunchedEffect(Unit) {
+            var lastFreq = -1
+            while (true) {
+                val json = snapshot()
+                if (json.length() > 0) {
+                    snapshot = json
+                    val f = json.optInt("freq_khz", 0)
+                    if (f > 0 && f != lastFreq) {
+                        lastFreq = f
+                        freqText = f.toString()
+                    }
+                    selectedMode = json.optInt("mode", selectedMode)
+                    volume = json.optInt("volume", volume.toInt()).toFloat()
+                }
+                delay(120)
+            }
+        }
+
+        val connected = snapshot.optBoolean("connected", false)
+        val ready = snapshot.optBoolean("session_ready", false)
+        val decoder = snapshot.optJSONObject("decoder")
+        val rds = snapshot.optJSONObject("rds")
+        val scan = snapshot.optJSONObject("scan")
+        val spectrum = snapshot.optJSONObject("spectrum")
+        val decoderText = decoder?.optString("text", "") ?: ""
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0E1217))
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "TEF668X Console",
+                    color = Color(0xFFEAF2FA),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    if (ready) "Connected" else if (connected) "Waiting OK" else "Disconnected",
+                    color = if (ready) Color(0xFF3AD29F) else Color(0xFFE74C3C),
+                )
+                Spacer(Modifier.weight(1f))
+                Button(onClick = { startConnect() }) { Text("Connect USB") }
+                Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = { stopUsb() }) { Text("Disconnect") }
+            }
+            Text(statusText, color = Color(0xFF9AA5AE))
+
+            Panel("Tuner") {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val modes = listOf("FM", "AM", "USB", "LSB", "NFM", "SAM")
+                    modes.forEachIndexed { index, name ->
+                        val selected = selectedMode == index
+                        if (selected) {
+                            Button(onClick = {
+                                NativeBridge.nativeSetMode(handle, index)
+                            }) { Text(name) }
+                        } else {
+                            OutlinedButton(onClick = {
+                                selectedMode = index
+                                NativeBridge.nativeSetMode(handle, index)
+                            }) { Text(name) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = freqText,
+                        onValueChange = { freqText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("kHz") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.width(160.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val f = freqText.toIntOrNull() ?: 0
+                        if (f > 0) NativeBridge.nativeTune(handle, f)
+                    }) { Text("Tune") }
+                    Spacer(Modifier.width(12.dp))
+                    Text("Volume ${volume.toInt()}", color = Color(0xFFCFD6DE))
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val next = ((volume.toInt() - 5).coerceAtLeast(0))
+                        volume = next.toFloat()
+                        NativeBridge.nativeSetVolume(handle, next)
+                    }) { Text("-5") }
+                    Spacer(Modifier.width(4.dp))
+                    Button(onClick = {
+                        val next = ((volume.toInt() + 5).coerceAtMost(100))
+                        volume = next.toFloat()
+                        NativeBridge.nativeSetVolume(handle, next)
+                    }) { Text("+5") }
+                }
+            }
+
+            Panel("Signal & RDS") {
+                val stereo = snapshot.optString("stereo", "mono")
+                val hasLevel = snapshot.optBoolean("has_level", false)
+                val level = snapshot.optDouble("level_dbf", 0.0)
+                Text(
+                    if (hasLevel) "Mode %s  Stereo %s  Level %.1f dBf  WAM %d  USN %d  BW %d kHz"
+                        .format(
+                            snapshot.optString("mode_name", "?"), stereo, level,
+                            snapshot.optInt("wam"), snapshot.optInt("usn"), snapshot.optInt("bw_khz")
+                        )
+                    else "Mode ${snapshot.optString("mode_name", "?")}  Level --",
+                    color = Color(0xFFCFD6DE),
+                    fontFamily = FontFamily.Monospace,
+                )
+                val pi = rds?.optInt("pi", -1) ?: -1
+                Text(
+                    "PI ${if (pi >= 0) "%04X".format(pi) else "----"}  PTY ${rds?.optString("pty_label", "") ?: ""}",
+                    color = Color(0xFFCFD6DE),
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    "PS ${rds?.optString("ps", "").orEmpty().ifEmpty { "--------" }}",
+                    color = Color(0xFFEAF2FA),
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    "RT ${rds?.optString("rt", "").orEmpty().ifEmpty { "--" }}",
+                    color = Color(0xFF9AA5AE),
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+
+            Panel("Spectral Scan") {
+                val scanActive = scan?.optBoolean("active", false) ?: false
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = scanFrom,
+                        onValueChange = { scanFrom = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("From kHz") },
+                        singleLine = true,
+                        modifier = Modifier.width(120.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = scanTo,
+                        onValueChange = { scanTo = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("To kHz") },
+                        singleLine = true,
+                        modifier = Modifier.width(120.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = scanStep,
+                        onValueChange = { scanStep = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Step kHz") },
+                        singleLine = true,
+                        modifier = Modifier.width(110.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = scanRepeat, onCheckedChange = { scanRepeat = it })
+                        Text("Repeat", color = Color(0xFFCFD6DE))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = scanMaxHold, onCheckedChange = {
+                            scanMaxHold = it
+                            NativeBridge.nativeSetScanMaxHold(handle, it)
+                        })
+                        Text("Max hold", color = Color(0xFFCFD6DE))
+                    }
+                    Button(onClick = {
+                        if (scanActive) {
+                            NativeBridge.nativeStopScan(handle)
+                        } else {
+                            NativeBridge.nativeStartScan(
+                                handle,
+                                scanFrom.toIntOrNull() ?: 87500,
+                                scanTo.toIntOrNull() ?: 108000,
+                                scanStep.toIntOrNull() ?: 100,
+                                0,
+                                scanRepeat,
+                            )
+                        }
+                    }) { Text(if (scanActive) "Stop Scan" else "Start Scan") }
+                }
+                val points = scan?.optJSONArray("points")
+                val count = points?.length() ?: 0
+                Text("Points: $count", color = Color(0xFF9AA5AE))
+                if (count >= 2) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .background(Color(0xFF0B1015), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
+                            .padding(6.dp),
+                    ) {
+                        var minF = Double.MAX_VALUE
+                        var maxF = -Double.MAX_VALUE
+                        for (i in 0 until count) {
+                            val p = points!!.optJSONObject(i) ?: continue
+                            val f = p.optDouble("freq")
+                            minF = minOf(minF, f)
+                            maxF = maxOf(maxF, f)
+                        }
+                        if (maxF <= minF) maxF = minF + 1.0
+                        val path = Path()
+                        for (i in 0 until count) {
+                            val p = points!!.optJSONObject(i) ?: continue
+                            val x = ((p.optDouble("freq") - minF) / (maxF - minF)).toFloat() * size.width
+                            val lvl = (p.optDouble("level", 0.0) / 90.0).coerceIn(0.0, 1.0)
+                            val y = size.height * (1f - lvl.toFloat())
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, Color(0xFF4A90E2), style = Stroke(width = 2f))
+                    }
+                }
+            }
+
+            Panel("Audio Spectrum & Decoder") {
+                val audioRunning = audioCapture != null
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!audioRunning) {
+                        Button(onClick = { startAudioCapture() }) { Text("Start Audio") }
+                    } else {
+                        Button(onClick = { stopAudioCapture() }) { Text("Stop Audio") }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Audio %.1f dBFS  frames %d"
+                            .format(
+                                snapshot.optDouble("audio_level_dbfs", -120.0),
+                                snapshot.optLong("audio_frames", 0L),
+                            ),
+                        color = Color(0xFF9AA5AE),
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                val bins = spectrum?.optJSONArray("bins")
+                if (bins != null && bins.length() >= 2) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .background(Color(0xFF0A0E12), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
+                            .padding(4.dp),
+                    ) {
+                        val path = Path()
+                        val n = bins.length()
+                        for (i in 0 until n) {
+                            val db = bins.optDouble(i, -110.0).toFloat()
+                            val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
+                            val x = size.width * i / (n - 1f)
+                            val y = size.height * (1f - norm)
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, Color(0xFF3AD29F), style = Stroke(width = 1.8f))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Decoder", color = Color(0xFF9AA5AE))
+                    Spacer(Modifier.width(8.dp))
+                    var menuOpen by remember { mutableStateOf(false) }
+                    val names = listOf("Off", "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8", "APRS", "SSTV", "WEFAX")
+                    OutlinedButton(onClick = { menuOpen = true }) { Text(names[decoderIndex]) }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        names.forEachIndexed { idx, name ->
+                            DropdownMenuItem(
+                                text = { Text(name) },
+                                onClick = {
+                                    menuOpen = false
+                                    decoderIndex = idx
+                                    NativeBridge.nativeSetDecoder(handle, idx)
+                                    modRefresh++
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "${decoder?.optString("status", "off") ?: "off"}",
+                        color = Color(0xFF9AA5AE),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { NativeBridge.nativeClearDecoder(handle) }) {
+                        Text("Clear")
+                    }
+                }
+                Text(
+                    decoderText.ifEmpty { "Select a decoder and start audio capture." },
+                    color = Color(0xFFD7E4EF),
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .background(Color(0xFF080B0F), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
+                        .padding(8.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+
+            Panel("Protocol Log") {
+                val logs = snapshot.optJSONArray("logs")
+                val lines = mutableListOf<String>()
+                if (logs != null) {
+                    for (i in 0 until logs.length()) {
+                        val e = logs.optJSONObject(i) ?: continue
+                        val prefix = when (e.optInt("kind", 2)) {
+                            0 -> "TX  "
+                            1 -> "RX  "
+                            3 -> "ERR "
+                            else -> "SYS "
+                        }
+                        lines.add(prefix + e.optString("text", ""))
+                    }
+                }
+                Text(
+                    lines.joinToString("\n").ifEmpty { "No log entries." },
+                    color = Color(0xFFBFD0DD),
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .background(Color(0xFF080B0F), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
+                        .padding(8.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun Panel(title: String, content: @Composable () -> Unit) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF191D21), RoundedCornerShape(8.dp))
+                .border(1.dp, Color(0xFF2F363D), RoundedCornerShape(8.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, color = Color(0xFF9AA5AE), style = MaterialTheme.typography.labelLarge)
+            content()
+        }
+    }
+
+    companion object {
+        private const val TAG = "TefConsole"
+        private const val ACTION_USB_PERMISSION = "cn.tefconsole.app.USB_PERMISSION"
+    }
+}

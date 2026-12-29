@@ -1,0 +1,424 @@
+#include "tefconsole/audio/recorder.h"
+#include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/spectrum.h"
+#include "tefconsole/engine/controller.h"
+#include "tefconsole/io/queue_transport.h"
+#include "tefconsole/protocol/protocol.h"
+
+#include "nlohmann/json.hpp"
+
+#include <jni.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+using json = nlohmann::json;
+
+struct AndroidSession {
+    tefconsole::engine::RadioController controller;
+    tefconsole::dsp::SpectrumAnalyzer spectrum;
+    tefconsole::decode::DecoderEngine decoders;
+    tefconsole::audio::WavRecorder recorder;
+    tefconsole::io::QueueTransport* transport = nullptr;
+    std::atomic<float> audio_level_dbfs {-120.0f};
+    std::atomic<uint64_t> audio_frames {0};
+    std::vector<float> mono;
+    std::vector<float> stereo;
+    std::mutex audio_mutex;
+
+    AndroidSession()
+        : spectrum(tefconsole::dsp::SpectrumConfig {})
+    {
+    }
+};
+
+AndroidSession* sessionFrom(jlong handle)
+{
+    return reinterpret_cast<AndroidSession*>(handle);
+}
+
+std::string jstringToUtf8(JNIEnv* env, jstring value)
+{
+    if (value == nullptr) {
+        return {};
+    }
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) {
+        return {};
+    }
+    std::string out(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+jstring utf8ToJstring(JNIEnv* env, const std::string& value)
+{
+    return env->NewStringUTF(value.c_str());
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeCreate(JNIEnv*, jobject)
+{
+    auto* session = new AndroidSession();
+    return reinterpret_cast<jlong>(session);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeDestroy(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    session->recorder.stop();
+    session->controller.disconnect();
+    delete session;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConnectQueue(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    session->controller.disconnect();
+    auto transport = std::make_unique<tefconsole::io::QueueTransport>();
+    session->transport = transport.get();
+    session->controller.setTransport(std::move(transport));
+    // connect() calls QueueTransport::open(), clears queues and sends the 'x'
+    // handshake into the outbound queue for the Java USB writer thread.
+    const bool ok = session->controller.connect("android-usb", 115200);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeDisconnect(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.disconnect();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeFeedRx(JNIEnv* env, jobject, jlong handle,
+                                                  jbyteArray data, jint len)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || session->transport == nullptr || data == nullptr || len <= 0) {
+        return;
+    }
+    jbyte* bytes = env->GetByteArrayElements(data, nullptr);
+    if (bytes == nullptr) {
+        return;
+    }
+    session->transport->pushRx(reinterpret_cast<const uint8_t*>(bytes),
+                               static_cast<size_t>(len));
+    env->ReleaseByteArrayElements(data, bytes, JNI_ABORT);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeTakeTx(JNIEnv* env, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || session->transport == nullptr) {
+        return env->NewByteArray(0);
+    }
+    std::string tx = session->transport->takeTx();
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(tx.size()));
+    if (out != nullptr && !tx.empty()) {
+        env->SetByteArrayRegion(out, 0, static_cast<jsize>(tx.size()),
+                                reinterpret_cast<const jbyte*>(tx.data()));
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSendCommand(JNIEnv* env, jobject, jlong handle,
+                                                       jstring command)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const std::string cmd = jstringToUtf8(env, command);
+    return session->controller.sendRaw(cmd) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeTune(JNIEnv*, jobject, jlong handle, jint freq_khz)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.tune(static_cast<uint32_t>(freq_khz))
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetMode(JNIEnv*, jobject, jlong handle, jint mode)
+{
+    AndroidSession* session = sessionFrom(handle);
+    tefconsole::protocol::TunerMode parsed = tefconsole::protocol::TunerMode::FM;
+    if (session == nullptr || !tefconsole::protocol::parseMode(mode, &parsed)) {
+        return JNI_FALSE;
+    }
+    return session->controller.setMode(parsed) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetDecoder(JNIEnv*, jobject, jlong handle, jint mode)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    static const tefconsole::decode::DecoderMode modes[] = {
+        tefconsole::decode::DecoderMode::Off,
+        tefconsole::decode::DecoderMode::CW,
+        tefconsole::decode::DecoderMode::RTTY,
+        tefconsole::decode::DecoderMode::PSK31,
+        tefconsole::decode::DecoderMode::NAVTEX,
+        tefconsole::decode::DecoderMode::WSPR,
+        tefconsole::decode::DecoderMode::FT8,
+        tefconsole::decode::DecoderMode::APRS,
+        tefconsole::decode::DecoderMode::SSTV,
+        tefconsole::decode::DecoderMode::WEFAX,
+    };
+    const int count = static_cast<int>(sizeof(modes) / sizeof(modes[0]));
+    if (mode < 0 || mode >= count) {
+        return JNI_FALSE;
+    }
+    session->decoders.selectMode(modes[mode]);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong handle,
+                                                     jshortArray pcm, jint frames)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || pcm == nullptr || frames <= 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    jshort* samples = env->GetShortArrayElements(pcm, nullptr);
+    if (samples == nullptr) {
+        return;
+    }
+    session->mono.resize(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) {
+        session->mono[static_cast<size_t>(i)] = static_cast<float>(samples[i]) / 32768.0f;
+    }
+    env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
+
+    session->audio_level_dbfs.store(
+        tefconsole::dsp::SpectrumAnalyzer::rmsDbfsMono(session->mono.data(),
+                                                       session->mono.size()));
+    session->spectrum.setSampleRate(48000.0f);
+    session->spectrum.process(session->mono.data(), session->mono.size());
+    session->decoders.process(session->mono.data(), session->mono.size(), 48000);
+    if (session->recorder.isRecording()) {
+        session->stereo.resize(session->mono.size() * 2);
+        for (size_t i = 0; i < session->mono.size(); ++i) {
+            session->stereo[i * 2] = session->mono[i];
+            session->stereo[i * 2 + 1] = session->mono[i];
+        }
+        (void)session->recorder.writeFrames(session->stereo.data(), session->mono.size());
+    }
+    session->audio_frames.fetch_add(static_cast<uint64_t>(frames));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeClearDecoder(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->decoders.clearText();
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStartRecording(JNIEnv* env, jobject, jlong handle,
+                                                          jstring path)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    return session->recorder.start(jstringToUtf8(env, path), 48000, 2) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStopRecording(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->recorder.stop() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return utf8ToJstring(env, "{}");
+    }
+    auto state = session->controller.snapshot();
+    auto spec = session->spectrum.snapshot();
+    auto dec = session->decoders.status();
+
+    json root;
+    root["connected"] = state.connected;
+    root["session_ready"] = state.session_ready;
+    root["mode"] = static_cast<int>(state.mode);
+    root["mode_name"] = tefconsole::protocol::modeName(state.mode);
+    root["freq_khz"] = state.freq_khz;
+    root["step_khz"] = state.step_khz;
+    root["fine_10hz"] = state.fine_10hz;
+    root["volume"] = state.volume;
+    root["deemphasis"] = state.deemphasis;
+    root["agc"] = state.agc;
+    root["bandwidth"] = state.bandwidth;
+    root["squelch"] = state.squelch;
+    root["output_mode"] = state.output_mode;
+    root["antenna"] = state.antenna;
+    root["eq"] = state.eq_enabled;
+    root["ims"] = state.ims_enabled;
+    root["nr"] = state.nr_enabled;
+    root["ssb_agc"] = state.ssb_agc;
+    root["narrow_pitch"] = state.narrow_pitch_hz;
+    root["ppm"] = state.calibration_ppm;
+    root["stereo"] = tefconsole::protocol::stereoName(state.stereo);
+    root["has_level"] = state.has_level;
+    root["level_dbf"] = state.level_dbf;
+    root["wam"] = state.wam;
+    root["usn"] = state.usn;
+    root["bw_khz"] = state.bw_khz;
+    root["alignment"] = state.alignment;
+    root["audio_level_dbfs"] = session->audio_level_dbfs.load();
+    root["audio_frames"] = session->audio_frames.load();
+
+    root["rds"] = {
+        {"pi", state.rds.pi},
+        {"pty", state.rds.pty},
+        {"pty_label", state.rds.pty_label},
+        {"ps", state.rds.ps},
+        {"rt", state.rds.rt},
+        {"tp", state.rds.tp},
+        {"ta", state.rds.ta},
+        {"ms", state.rds.ms},
+    };
+    json af = json::array();
+    for (uint8_t code : state.rds.af) {
+        int khz = tefconsole::protocol::RdsDecoder::afToFreqKhz(code);
+        af.push_back(khz > 0 ? khz : static_cast<int>(code));
+    }
+    root["rds"]["af"] = af;
+
+    json points = json::array();
+    for (const auto& pt : state.scan_points) {
+        points.push_back({{"freq", pt.freq_khz}, {"level", pt.level}});
+    }
+    root["scan"] = {
+        {"active", state.scan_active},
+        {"repeat", state.scan_repeat},
+        {"max_hold", state.scan_max_hold},
+        {"from_khz", state.scan_from_khz},
+        {"to_khz", state.scan_to_khz},
+        {"step_khz", state.scan_step_khz},
+        {"points", points},
+    };
+
+    root["decoder"] = {
+        {"mode", tefconsole::decode::decoderModeId(dec.mode)},
+        {"name", tefconsole::decode::decoderModeName(dec.mode)},
+        {"running", dec.running},
+        {"status", dec.status},
+        {"wpm", dec.wpm},
+        {"baud", dec.baud},
+        {"text", session->decoders.text()},
+    };
+
+    json bins = json::array();
+    const size_t bin_count = spec.bins_db.size();
+    const size_t stride = std::max<size_t>(1, bin_count / 256);
+    for (size_t i = 0; i < bin_count; i += stride) {
+        bins.push_back(std::round(spec.bins_db[i] * 10.0f) / 10.0f);
+    }
+    root["spectrum"] = {
+        {"fft_size", spec.fft_size},
+        {"sample_rate", spec.sample_rate},
+        {"peak_db", spec.peak_db},
+        {"peak_freq_hz", spec.peak_freq_hz},
+        {"bins", bins},
+    };
+
+    json logs = json::array();
+    auto entries = session->controller.logs();
+    const size_t start = entries.size() > 80 ? entries.size() - 80 : 0;
+    for (size_t i = start; i < entries.size(); ++i) {
+        logs.push_back({{"kind", static_cast<int>(entries[i].kind)}, {"text", entries[i].text}});
+    }
+    root["logs"] = logs;
+    root["recording"] = session->recorder.isRecording();
+    root["recorded_frames"] = session->recorder.framesWritten();
+    return utf8ToJstring(env, root.dump());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetScanMaxHold(JNIEnv*, jobject, jlong handle,
+                                                         jboolean enabled)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.setScanMaxHold(enabled == JNI_TRUE);
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStartScan(JNIEnv*, jobject, jlong handle,
+                                                     jint from_khz, jint to_khz, jint step_khz,
+                                                     jint bw_hz, jboolean repeat)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    return session->controller.startScan(static_cast<uint32_t>(from_khz),
+                                         static_cast<uint32_t>(to_khz),
+                                         static_cast<uint32_t>(step_khz), bw_hz,
+                                         repeat == JNI_TRUE)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStopScan(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.stopScan() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetVolume(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setVolume(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetBandwidth(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setBandwidth(v) ? JNI_TRUE : JNI_FALSE;
+}

@@ -1,0 +1,85 @@
+# Nightly Plan — TEF668X Console
+
+Reference web console (read-only): `../../.local/TEF668X-Radio-Tuner-Web/`.
+Architecture reference: OnAir (`core/` + `app/` + `android/` + `third_party/`)
+and DTV Viewer (`src/` + `android/` + `tests/`).
+
+Work rules for each nightly slot:
+1. Pick the first unchecked high-priority item below (or an item marked TODO).
+2. Keep `core/` GUI-agnostic; no ImGui/SDL/JNI/Android includes in `core/`.
+3. Add/adjust host tests for any core logic change; keep `ctest` green.
+4. Build desktop and Android; clean generated Android dirs before commit.
+5. Commit to `main` with a concise Chinese commit message; append a short
+   entry to `NIGHTLY_LOG.md` summarizing done / verified / next.
+6. Do not modify ESP32 firmware files for this app; if a protocol change is
+   needed, document it and use the compatibility layer.
+
+## Phase 0 — Foundation (done)
+- [x] Clone reference web console into `.local/` (ignored) and extract protocol.
+- [x] C++17 core: protocol encode/parse, RDS, transports, controller, DSP,
+      audio capture/monitor, WAV recorder, CW/RTTY decoders, decoder engine.
+- [x] Dear ImGui + SDL2 desktop shell with tuner/signal/RDS/scan/spectrum/
+      audio/decoder/log panels.
+- [x] Android Kotlin/Compose shell + JNI bridge + USB CDC bulk bridge +
+      AudioRecord ingestion + spectrum/decoder/log UI; debug APK builds.
+- [x] Host tests (protocol/RDS/FFT/CW/RTTY/WAV/controller loopback).
+
+## Phase 1 — Decoder completeness (high priority)
+- [ ] PSK31 decoder: 31.25 baud BPSK, Costas/phase tracking, varicode table,
+      auto tone around 1000 Hz, status SNR; synthetic test.
+- [ ] NAVTEX / SITOR-B: 100 baud FSK (mark 1615 / space 1785), 7-bit framing,
+      ZCZC ... NNNN message parser, station/serial/type/keyword alerts;
+      synthetic test.
+- [ ] APRS 1200 baud AFSK: Bell 202 demod, HDLC bit/frame sync, AX.25 UI
+      decode, position/weather/object/message parser; synthetic test.
+- [ ] SSTV: VIS detection + Martin/Scottie modes, RGB line decode to image
+      buffer, gallery hook; synthetic test.
+- [ ] WEFAX: 120/240 LPM, IOC 576, start/stop tone handling, grayscale image
+      buffer; synthetic test.
+- [ ] FT8/WSPR: evaluate vendoring ft8_lib C sources or WASM-free C port;
+      15 s / 2 min UTC slot scheduler and decoded-message list; synthetic test.
+- [ ] Decoder UI: per-mode parameter panels (tone/baud/mark/space/pitch),
+      keyword highlighting, auto-save timer, export TXT/CSV/JSON, gallery.
+
+## Phase 2 — Audio & recording parity
+- [ ] Match reference recording gate (threshold + hold), timer and status.
+- [ ] MP3 export via vendored encoder (LAME/lamejs native) or keep WAV + flag.
+- [ ] Audio device hot-plug refresh and persisted input/output selection.
+- [ ] Waterfall as GL texture / ImGui image (avoid per-cell rects) and
+      click-to-tune / zoom / marker overlays; FT8/WSPR slot markers.
+- [ ] Decoder audio input independent of monitor playback; mute/monitor test.
+
+## Phase 3 — Control/UI parity
+- [ ] Frequency favorites + categories (local JSON persistence).
+- [ ] Callsign/DXCC lookup: convert `callsign-data.js` to compact native data,
+      highlight in decode text, show country/CQ/ITU/continent.
+- [ ] Scan chart interactions: zoom/pan, max-hold merge across rounds, click
+      peak tune, status progress, tune-step rounding.
+- [ ] Band/mode context UI: per-mode default scan ranges and bandwidth lists,
+      W200 narrow pitch helper, Air 8.33 kHz handling, quick tune presets.
+- [ ] RDS: PI/PS/RT/PTY/TP/TA/MS/AF history, click AF to tune.
+- [ ] UI polish: Chinese/English toggle, dark/light theme, layout scaling,
+      keyboard shortcuts, About/credits.
+
+## Phase 4 — Desktop packaging & CI
+- [ ] `scripts/build_desktop.sh` for macOS/Linux; Windows notes/CMake preset.
+- [ ] macOS `.app` bundle (Info.plist, icon, ad-hoc sign hint) and Linux
+      archive/AppImage notes; optional CI smoke.
+- [ ] `--headless` / CLI mode using core (tune, scan, decoder stdout) for
+      regression and scripting.
+- [ ] Fuzz-ish parser tests + malformed input hardening + reconnect stress.
+
+## Phase 5 — Android parity
+- [ ] Foreground service holding USB + audio capture session; wake lock.
+- [ ] USB CDC control transfers (SET_LINE_CODING 115200 8N1) before bulk I/O.
+- [ ] AudioTrack monitor playback mirroring desktop monitor gain/mute.
+- [ ] Recording to app external files + share/save; Android permissions flow.
+- [ ] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
+      antenna/squelch/EQ/IMS/NR/SSB AGC/N/ppm), scan chart interactions,
+      decoder parameter panels, log export, landscape/tablet layout.
+- [ ] Release build (`assembleRelease`) and APK smoke on arm64-v8a.
+
+## Phase 6 — Hardware validation (human required)
+- [ ] Real TEF668X serial device: handshake/tune/status/RDS/scan.
+- [ ] UAC audio input capture/decoders on desktop (mic/line-in and USB UAC).
+- [ ] Android phone USB OTG CDC + AudioRecord; permission/detach/reconnect.

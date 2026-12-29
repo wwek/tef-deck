@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.16)
+project(tef_console VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(TEF_CONSOLE_BUILD_DESKTOP "Build the Dear ImGui + SDL2 desktop app" ON)
+option(TEF_CONSOLE_BUILD_TESTS "Build host unit tests" ON)
+
+find_package(Threads REQUIRED)
+
+add_library(tef_console_core STATIC
+    core/src/protocol/protocol.cpp
+    core/src/protocol/rds.cpp
+    core/src/io/serial_transport.cpp
+    core/src/io/queue_transport.cpp
+    core/src/engine/controller.cpp
+    core/src/engine/console_engine.cpp
+    core/src/dsp/spectrum.cpp
+    core/src/audio/audio_engine.cpp
+    core/src/audio/recorder.cpp
+    core/src/decode/decoder.cpp
+    third_party/miniaudio/miniaudio_impl.cpp
+)
+target_include_directories(tef_console_core
+    PUBLIC core/include
+    PRIVATE third_party/miniaudio
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_source_files_properties(third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_FLAGS "-w")
+endif()
+target_compile_definitions(tef_console_core PUBLIC NOMINMAX)
+target_link_libraries(tef_console_core PUBLIC Threads::Threads)
+if(APPLE)
+    target_link_libraries(tef_console_core PUBLIC
+        "-framework CoreFoundation"
+        "-framework CoreAudio"
+        "-framework AudioToolbox"
+    )
+elseif(WIN32)
+    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm)
+else()
+    target_link_libraries(tef_console_core PUBLIC ${CMAKE_DL_LIBS} m)
+endif()
+
+if(TEF_CONSOLE_BUILD_DESKTOP)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(SDL2_PC IMPORTED_TARGET sdl2)
+    endif()
+    if(TARGET PkgConfig::SDL2_PC)
+        set(TEF_CONSOLE_SDL2_TARGET PkgConfig::SDL2_PC)
+    else()
+        find_package(SDL2 REQUIRED)
+        if(TARGET SDL2::SDL2)
+            set(TEF_CONSOLE_SDL2_TARGET SDL2::SDL2)
+        else()
+            set(TEF_CONSOLE_SDL2_TARGET ${SDL2_LIBRARIES})
+        endif()
+    endif()
+    find_package(OpenGL REQUIRED)
+
+    add_library(tef_console_imgui STATIC
+        third_party/imgui/imgui.cpp
+        third_party/imgui/imgui_draw.cpp
+        third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
+        third_party/imgui/backends/imgui_impl_sdl2.cpp
+        third_party/imgui/backends/imgui_impl_opengl3.cpp
+    )
+    target_include_directories(tef_console_imgui PUBLIC
+        third_party/imgui
+        third_party/imgui/backends
+        ${TEF_CONSOLE_SDL2_TARGET}
+    )
+    target_link_libraries(tef_console_imgui PUBLIC ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(tef_console_imgui PRIVATE -w)
+    endif()
+
+    add_executable(tef_console
+        app/main.cpp
+        app/app.cpp
+    )
+    target_include_directories(tef_console PRIVATE app)
+    target_link_libraries(tef_console PRIVATE tef_console_core tef_console_imgui ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(tef_console PRIVATE -Wno-nontrivial-memcall)
+    endif()
+    if(APPLE)
+        # SDL2 uses Cocoa; pkg-config normally adds these, keep explicit for static builds.
+        target_link_libraries(tef_console PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+    endif()
+endif()
+
+if(TEF_CONSOLE_BUILD_TESTS)
+    enable_testing()
+    add_executable(tef_console_tests tests/test_main.cpp)
+    target_link_libraries(tef_console_tests PRIVATE tef_console_core)
+    add_test(NAME tef_console_core_tests COMMAND tef_console_tests)
+endif()

@@ -8,6 +8,7 @@
 #include <complex>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <mutex>
 
 namespace tefconsole::decode {
@@ -2462,6 +2463,495 @@ DecoderStatus AprsDecoder::status() const
     return st;
 }
 
+// --- SSTV (VIS + Martin/Scottie) ---
+
+const SstvDecoder::Mode* SstvDecoder::findVis(int code)
+{
+    static const Mode kModes[] = {
+        {"martin_m1", "Martin M1", 44, 320, 256, false, 4.862, 0.572, 0.572, 146.432},
+        {"martin_m2", "Martin M2", 40, 320, 256, false, 4.862, 0.572, 0.572, 73.216},
+        {"scottie_s1", "Scottie S1", 60, 320, 256, true, 9.0, 0.0, 1.5, 138.24},
+        {"scottie_s2", "Scottie S2", 56, 320, 256, true, 9.0, 0.0, 1.5, 88.064},
+    };
+    for (const Mode& mode : kModes) {
+        if (mode.vis == code) {
+            return &mode;
+        }
+    }
+    return nullptr;
+}
+
+SstvDecoder::SstvDecoder()
+    : Decoder(DecoderMode::SSTV)
+{
+    reset();
+}
+
+void SstvDecoder::reset()
+{
+    running_ = false;
+    dc_ = 0.0;
+    amp_ = 0.01;
+    sign_ = 1;
+    prev_y_ = 0.0;
+    last_cross_time_ = -1.0;
+    freq_ = 700.0;
+    freq_smoothed_ = 700.0;
+    time_ms_ = 0.0;
+    phase_ = VisPhase::Idle;
+    phase_start_ = 0.0;
+    vis_start_valid_ = false;
+    std::fill(std::begin(vis_bits_), std::end(vis_bits_), 0);
+    vis_bit_index_ = 0;
+    vis_next_bit_time_ = 0.0;
+    mode_ = nullptr;
+    width_ = 0;
+    height_ = 0;
+    image_ = SstvImage {};
+    rows_.clear();
+    segments_.clear();
+    line_index_ = 0;
+    rows_rendered_ = 0;
+    done_ = false;
+    scottie_preamble_done_ = false;
+    has_pending_g_ = false;
+    has_pending_b_ = false;
+    pending_g_.clear();
+    pending_b_.clear();
+    syncing_ = false;
+    sync_candidate_start_ = -1.0;
+    sync_end_candidate_ = -1.0;
+    image_counter_ = 0;
+    images_completed_ = 0;
+    has_completed_ = false;
+    completed_image_ = SstvImage {};
+}
+
+void SstvDecoder::startImage(const Mode& mode)
+{
+    mode_ = &mode;
+    width_ = mode.width;
+    height_ = mode.height;
+    image_ = SstvImage {};
+    image_.width = width_;
+    image_.height = height_;
+    image_.rgb.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 3U, 0);
+    image_.mode = mode.name;
+    image_.id = ++image_counter_;
+    rows_.assign(static_cast<size_t>(height_), ChannelRow {});
+    segments_.clear();
+    line_index_ = 0;
+    rows_rendered_ = 0;
+    done_ = false;
+    scottie_preamble_done_ = false;
+    has_pending_g_ = false;
+    has_pending_b_ = false;
+    pending_g_.clear();
+    pending_b_.clear();
+    syncing_ = false;
+    sync_candidate_start_ = -1.0;
+    sync_end_candidate_ = -1.0;
+    phase_ = VisPhase::Image;
+}
+
+void SstvDecoder::scheduleSegment(double start, double duration, int width,
+                                  std::function<void(const std::vector<double>&)> cb)
+{
+    Segment seg;
+    seg.start = start;
+    seg.end = start + duration;
+    seg.width = std::max(1, width);
+    seg.sums.assign(static_cast<size_t>(seg.width), 0.0);
+    seg.counts.assign(static_cast<size_t>(seg.width), 0);
+    seg.on_done = std::move(cb);
+    segments_.push_back(std::move(seg));
+}
+
+void SstvDecoder::processSegments(double t, double freq)
+{
+    for (int i = static_cast<int>(segments_.size()) - 1; i >= 0; --i) {
+        Segment& seg = segments_[static_cast<size_t>(i)];
+        if (std::isfinite(freq) && t >= seg.start && t <= seg.end) {
+            double level = (freq - 1500.0) / 800.0;
+            level = std::clamp(level, 0.0, 1.0);
+            int col = static_cast<int>((t - seg.start) / (seg.end - seg.start) * seg.width);
+            if (col < 0) {
+                col = 0;
+            } else if (col >= seg.width) {
+                col = seg.width - 1;
+            }
+            seg.sums[static_cast<size_t>(col)] += level;
+            seg.counts[static_cast<size_t>(col)] += 1;
+        }
+        if (t > seg.end) {
+            std::vector<double> vals(static_cast<size_t>(seg.width), 0.0);
+            for (int j = 0; j < seg.width; ++j) {
+                const uint32_t count = seg.counts[static_cast<size_t>(j)];
+                vals[static_cast<size_t>(j)] =
+                    count ? seg.sums[static_cast<size_t>(j)] / count : 0.0;
+            }
+            auto cb = std::move(seg.on_done);
+            segments_.erase(segments_.begin() + i);
+            if (cb) {
+                cb(vals);
+            }
+        }
+    }
+}
+
+void SstvDecoder::storeRgb(int row, char ch, const std::vector<double>& vals)
+{
+    if (row < 0 || row >= height_ || row >= static_cast<int>(rows_.size())) {
+        return;
+    }
+    ChannelRow& rec = rows_[static_cast<size_t>(row)];
+    if (ch == 'r') {
+        rec.r = vals;
+        rec.has_r = true;
+    } else if (ch == 'g') {
+        rec.g = vals;
+        rec.has_g = true;
+    } else if (ch == 'b') {
+        rec.b = vals;
+        rec.has_b = true;
+    }
+    if (rec.has_r && rec.has_g && rec.has_b) {
+        renderRgbRow(row, rec.r, rec.g, rec.b);
+        rows_[static_cast<size_t>(row)] = ChannelRow {};
+    }
+}
+
+void SstvDecoder::renderRgbRow(int row, const std::vector<double>& r,
+                               const std::vector<double>& g,
+                               const std::vector<double>& b)
+{
+    if (row < 0 || row >= height_ || image_.rgb.empty()) {
+        return;
+    }
+    auto toByte = [](const std::vector<double>& vals, int x) -> uint8_t {
+        if (static_cast<size_t>(x) >= vals.size()) {
+            return 0;
+        }
+        const double v = vals[static_cast<size_t>(x)];
+        if (!std::isfinite(v)) {
+            return 0;
+        }
+        const double scaled = std::clamp(v, 0.0, 1.0) * 255.0;
+        return static_cast<uint8_t>(std::lround(scaled));
+    };
+    uint8_t* p = image_.rgb.data() + static_cast<size_t>(row) * static_cast<size_t>(width_) * 3U;
+    for (int x = 0; x < width_; ++x) {
+        p[x * 3 + 0] = toByte(r, x);
+        p[x * 3 + 1] = toByte(g, x);
+        p[x * 3 + 2] = toByte(b, x);
+    }
+    ++rows_rendered_;
+    if (rows_rendered_ >= height_ && !done_) {
+        done_ = true;
+        image_.complete = true;
+        completed_image_ = image_;
+        has_completed_ = true;
+        ++images_completed_;
+        appendText(std::string("SSTV ") + mode_->name + " " +
+                   std::to_string(width_) + "x" + std::to_string(height_) +
+                   " complete\n");
+    }
+}
+
+void SstvDecoder::onSync(double sync_start)
+{
+    if (mode_ == nullptr || phase_ != VisPhase::Image || done_) {
+        return;
+    }
+    const Mode& m = *mode_;
+    if (!m.scottie) {
+        const int row = line_index_;
+        if (row >= m.height) {
+            return;
+        }
+        const double g_start = sync_start + m.sync + m.porch;
+        const double b_start = g_start + m.scan + m.sep;
+        const double r_start = b_start + m.scan + m.sep;
+        scheduleSegment(g_start, m.scan, m.width,
+                        [this, row](const std::vector<double>& vals) { storeRgb(row, 'g', vals); });
+        scheduleSegment(b_start, m.scan, m.width,
+                        [this, row](const std::vector<double>& vals) { storeRgb(row, 'b', vals); });
+        scheduleSegment(r_start, m.scan, m.width,
+                        [this, row](const std::vector<double>& vals) { storeRgb(row, 'r', vals); });
+        ++line_index_;
+        return;
+    }
+    if (!scottie_preamble_done_) {
+        scottie_preamble_done_ = true;
+        const double g_start = sync_start + m.sync + m.sep;
+        const double b_start = g_start + m.scan + m.sep;
+        scheduleSegment(g_start, m.scan, m.width, [this](const std::vector<double>& vals) {
+            pending_g_ = vals;
+            has_pending_g_ = true;
+        });
+        scheduleSegment(b_start, m.scan, m.width, [this](const std::vector<double>& vals) {
+            pending_b_ = vals;
+            has_pending_b_ = true;
+        });
+        line_index_ = 0;
+        return;
+    }
+    const int row = line_index_;
+    if (row >= m.height) {
+        return;
+    }
+    if (has_pending_g_) {
+        storeRgb(row, 'g', pending_g_);
+        has_pending_g_ = false;
+    }
+    if (has_pending_b_) {
+        storeRgb(row, 'b', pending_b_);
+        has_pending_b_ = false;
+    }
+    const double r_start = sync_start + m.sync + m.sep;
+    scheduleSegment(r_start, m.scan, m.width,
+                    [this, row](const std::vector<double>& vals) { storeRgb(row, 'r', vals); });
+    const int next_row = row + 1;
+    if (next_row < m.height) {
+        const double ng_start = r_start + m.scan + m.sep;
+        const double nb_start = ng_start + m.scan + m.sep;
+        scheduleSegment(ng_start, m.scan, m.width, [this](const std::vector<double>& vals) {
+            pending_g_ = vals;
+            has_pending_g_ = true;
+        });
+        scheduleSegment(nb_start, m.scan, m.width, [this](const std::vector<double>& vals) {
+            pending_b_ = vals;
+            has_pending_b_ = true;
+        });
+    }
+    ++line_index_;
+}
+
+void SstvDecoder::tickImage(double t, double freq, double freq_smooth)
+{
+    const bool in_sync = std::isfinite(freq) && freq >= 1050.0 && freq <= 1330.0;
+    if (!syncing_) {
+        if (in_sync) {
+            if (sync_candidate_start_ < 0.0) {
+                sync_candidate_start_ = t;
+            }
+            if (t - sync_candidate_start_ >= 1.5) {
+                const double sync_start = sync_candidate_start_;
+                syncing_ = true;
+                sync_candidate_start_ = -1.0;
+                sync_end_candidate_ = -1.0;
+                onSync(sync_start);
+            }
+        } else {
+            sync_candidate_start_ = -1.0;
+        }
+    } else {
+        if (!in_sync) {
+            if (sync_end_candidate_ < 0.0) {
+                sync_end_candidate_ = t;
+            }
+            if (t - sync_end_candidate_ >= 0.8) {
+                syncing_ = false;
+                sync_end_candidate_ = -1.0;
+                sync_candidate_start_ = -1.0;
+            }
+        } else {
+            sync_end_candidate_ = -1.0;
+        }
+    }
+    processSegments(t, freq_smooth);
+}
+
+void SstvDecoder::tickVis(double t, double freq)
+{
+    auto near = [freq](double center, double tol) {
+        return std::isfinite(freq) && std::fabs(freq - center) <= tol;
+    };
+    switch (phase_) {
+    case VisPhase::Idle:
+        if (near(1900.0, 120.0)) {
+            phase_ = VisPhase::Leader1;
+            phase_start_ = t;
+        }
+        break;
+    case VisPhase::Leader1:
+        if (near(1900.0, 120.0)) {
+            // Keep waiting for the break tone.
+        } else if (near(1200.0, 110.0)) {
+            if (t - phase_start_ >= 120.0) {
+                phase_ = VisPhase::Break;
+                phase_start_ = t;
+            } else {
+                phase_ = VisPhase::Idle;
+            }
+        } else if (!std::isfinite(freq)) {
+            phase_ = VisPhase::Idle;
+        }
+        break;
+    case VisPhase::Break:
+        if (near(1200.0, 110.0)) {
+            if (t - phase_start_ > 80.0) {
+                phase_ = VisPhase::Idle;
+            }
+        } else if (near(1900.0, 120.0)) {
+            const double dur = t - phase_start_;
+            if (dur >= 1.5 && dur <= 60.0) {
+                phase_ = VisPhase::Leader2;
+                phase_start_ = t;
+            } else {
+                phase_ = VisPhase::Idle;
+            }
+        } else if (!std::isfinite(freq) || (t - phase_start_ > 80.0)) {
+            phase_ = VisPhase::Idle;
+        }
+        break;
+    case VisPhase::Leader2:
+        if (near(1900.0, 120.0)) {
+            // Keep waiting for the start bit.
+        } else if (near(1200.0, 110.0)) {
+            if (t - phase_start_ >= 120.0) {
+                phase_ = VisPhase::Start;
+                phase_start_ = t;
+                vis_start_valid_ = false;
+            } else {
+                phase_ = VisPhase::Idle;
+            }
+        } else if (!std::isfinite(freq)) {
+            phase_ = VisPhase::Idle;
+        }
+        break;
+    case VisPhase::Start:
+        if (near(1200.0, 120.0)) {
+            if (t - phase_start_ >= 10.0) {
+                vis_start_valid_ = true;
+            }
+        } else if (!std::isfinite(freq)) {
+            phase_ = VisPhase::Idle;
+            break;
+        }
+        if (!vis_start_valid_ && t - phase_start_ > 45.0) {
+            phase_ = VisPhase::Idle;
+            break;
+        }
+        if (phase_ == VisPhase::Start && t - phase_start_ >= 30.0) {
+            phase_ = VisPhase::Bits;
+            vis_bit_index_ = 0;
+            vis_next_bit_time_ = phase_start_ + 45.0;
+        }
+        break;
+    case VisPhase::Bits:
+        while (vis_bit_index_ < 8 && t >= vis_next_bit_time_) {
+            vis_bits_[vis_bit_index_] = near(1100.0, 120.0) ? 1 : 0;
+            ++vis_bit_index_;
+            vis_next_bit_time_ += 30.0;
+        }
+        if (t >= phase_start_ + 299.0) {
+            int code = 0;
+            for (int i = 0; i < 7; ++i) {
+                code |= (vis_bits_[i] & 1) << i;
+            }
+            const Mode* mode = findVis(code);
+            if (mode != nullptr) {
+                startImage(*mode);
+            } else {
+                phase_ = VisPhase::Idle;
+                phase_start_ = t;
+            }
+        }
+        break;
+    case VisPhase::Image:
+        break;
+    }
+}
+
+void SstvDecoder::processSample(double x, double t, double dt)
+{
+    dc_ += (x - dc_) * 0.0005;
+    const double y = x - dc_;
+    const double a = std::fabs(y);
+    if (a > amp_) {
+        amp_ = a;
+    } else {
+        amp_ *= 0.99995;
+    }
+    const double thr = std::max(amp_ * 0.25, 0.003);
+    if (sign_ < 0) {
+        if (y > thr) {
+            const double prev = prev_y_;
+            const double denom = y - prev;
+            const double t_cross = std::fabs(denom) > 1e-12 ? t - dt * y / denom : t;
+            if (last_cross_time_ >= 0.0) {
+                const double period = t_cross - last_cross_time_;
+                if (period > 0.15 && period < 6.0) {
+                    const double f = 1000.0 / period;
+                    freq_ = f;
+                    freq_smoothed_ += (f - freq_smoothed_) * 0.35;
+                }
+            }
+            last_cross_time_ = t_cross;
+            sign_ = 1;
+        }
+    } else if (y < -thr) {
+        sign_ = -1;
+    }
+    prev_y_ = y;
+    const bool valid = last_cross_time_ >= 0.0 && (t - last_cross_time_) < 8.0 &&
+                       amp_ > 0.003;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double freq_raw = valid ? freq_ : nan;
+    const double freq_smooth = valid ? freq_smoothed_ : nan;
+    if (phase_ == VisPhase::Image) {
+        tickImage(t, freq_raw, freq_smooth);
+    } else {
+        tickVis(t, freq_raw);
+    }
+}
+
+void SstvDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    running_ = true;
+    const double dt = 1000.0 / sample_rate_;
+    for (size_t i = 0; i < count; ++i) {
+        time_ms_ += dt;
+        processSample(static_cast<double>(mono[i]), time_ms_, dt);
+    }
+}
+
+DecoderStatus SstvDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::SSTV;
+    st.running = running_;
+    if (!running_) {
+        st.status = "idle";
+    } else if (phase_ == VisPhase::Image && mode_ != nullptr) {
+        st.status = std::string(mode_->name) + " " + std::to_string(rows_rendered_) +
+                    "/" + std::to_string(height_) + (done_ ? " complete" : " receiving");
+    } else {
+        st.status = "waiting for VIS";
+    }
+    return st;
+}
+
+bool SstvDecoder::takeCompletedImage(SstvImage* out)
+{
+    if (!has_completed_) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = completed_image_;
+    }
+    has_completed_ = false;
+    return true;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -2473,7 +2963,7 @@ DecoderEngine::DecoderEngine()
     placeholder_wspr_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WSPR, "WSPR decoder pending");
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
     aprs_ = std::make_unique<AprsDecoder>();
-    placeholder_sstv_ = std::make_unique<PlaceholderDecoder>(DecoderMode::SSTV, "SSTV decoder pending");
+    sstv_ = std::make_unique<SstvDecoder>();
     placeholder_wefax_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WEFAX, "WEFAX decoder pending");
     placeholder_drm_ = std::make_unique<PlaceholderDecoder>(
         DecoderMode::DRM, "DRM30 decoder pending: needs IQ/IF stereo source (@IQ)");
@@ -2489,7 +2979,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::WSPR: return placeholder_wspr_.get();
     case DecoderMode::FT8: return placeholder_ft8_.get();
     case DecoderMode::APRS: return aprs_.get();
-    case DecoderMode::SSTV: return placeholder_sstv_.get();
+    case DecoderMode::SSTV: return sstv_.get();
     case DecoderMode::WEFAX: return placeholder_wefax_.get();
     case DecoderMode::DRM: return placeholder_drm_.get();
     case DecoderMode::Off:

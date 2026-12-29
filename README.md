@@ -72,8 +72,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   auto-tone + AFC), NAVTEX/SITOR-B (100 baud FSK, 7-bit constant-ratio
   framing, time diversity, ZCZC/NNNN message parser with priority alerts),
   APRS/AX.25 1200 baud Bell 202 AFSK (HDLC/CRC-16, position/weather/object/
-  message/telemetry parser); WSPR/FT8/SSTV/WEFAX/DRM30 are wired placeholders
-  to be completed in the overnight plan.
+  message/telemetry parser), SSTV (VIS detection + Martin M1/M2 + Scottie
+  S1/S2 RGB line decode with image buffer and gallery hook); WSPR/FT8/WEFAX/
+  DRM30 are wired placeholders to be completed in the overnight plan.
 - WAV recorder (PCM16 stereo).
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/

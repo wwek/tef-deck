@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <iostream>
@@ -905,6 +906,159 @@ void testAprsDecoder()
           "APRS status baud/shift/count", st.status);
 }
 
+void testSstvDecoder()
+{
+    const double sr = 48000.0;
+    const double two_pi = 2.0 * 3.14159265358979323846;
+    auto appendTone = [sr, two_pi](std::vector<float>& audio, double& phase,
+                                   double freq, double ms) {
+        const long long count = std::llround(ms * sr / 1000.0);
+        for (long long n = 0; n < count; ++n) {
+            audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+            phase += two_pi * freq / sr;
+        }
+    };
+    auto appendVis = [&appendTone](std::vector<float>& audio, double& phase, int code) {
+        appendTone(audio, phase, 1900.0, 300.0);
+        appendTone(audio, phase, 1200.0, 10.0);
+        appendTone(audio, phase, 1900.0, 300.0);
+        appendTone(audio, phase, 1200.0, 30.0);
+        int ones = 0;
+        for (int b = 0; b < 7; ++b) {
+            ones += (code >> b) & 1;
+        }
+        for (int b = 0; b < 8; ++b) {
+            int bit = 0;
+            if (b < 7) {
+                bit = (code >> b) & 1;
+            } else {
+                bit = ones & 1;
+            }
+            appendTone(audio, phase, bit ? 1100.0 : 1300.0, 30.0);
+        }
+        appendTone(audio, phase, 1200.0, 30.0);
+    };
+    auto appendScan = [sr, two_pi](std::vector<float>& audio, double& phase,
+                                   int width, double scan_ms,
+                                   const std::function<double(int)>& value_at) {
+        const long long total = std::llround(scan_ms * sr / 1000.0);
+        for (int x = 0; x < width; ++x) {
+            const long long s0 = total * x / width;
+            const long long s1 = total * (x + 1) / width;
+            const double v = std::clamp(value_at(x), 0.0, 1.0);
+            const double freq = 1500.0 + 800.0 * v;
+            for (long long n = s0; n < s1; ++n) {
+                audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+                phase += two_pi * freq / sr;
+            }
+        }
+    };
+
+    // Full Martin M1 frame: VIS 44, four quadrant colour bars.
+    std::vector<float> martin;
+    double phase = 0.0;
+    appendVis(martin, phase, 44);
+    for (int row = 0; row < 256; ++row) {
+        const bool bottom = row >= 128;
+        const auto g_at = [bottom](int x) -> double {
+            return bottom ? (x < 160 ? 1.0 : 1.0) : 0.0;
+        };
+        const auto b_at = [bottom](int x) -> double {
+            return bottom ? (x < 160 ? 0.0 : 1.0) : (x < 160 ? 0.0 : 1.0);
+        };
+        const auto r_at = [bottom](int x) -> double {
+            return bottom ? (x < 160 ? 0.0 : 1.0) : (x < 160 ? 1.0 : 0.0);
+        };
+        appendTone(martin, phase, 1200.0, 4.862);
+        appendTone(martin, phase, 1500.0, 0.572);
+        appendScan(martin, phase, 320, 146.432, g_at);
+        appendTone(martin, phase, 1500.0, 0.572);
+        appendScan(martin, phase, 320, 146.432, b_at);
+        appendTone(martin, phase, 1500.0, 0.572);
+        appendScan(martin, phase, 320, 146.432, r_at);
+    }
+    appendTone(martin, phase, 1500.0, 5.0);
+
+    decode::SstvDecoder sstv;
+    sstv.process(martin.data(), martin.size(), 48000);
+    check(sstv.imagesCompleted() == 1 && sstv.imageComplete() &&
+              std::string(sstv.modeName()) == "Martin M1" &&
+              sstv.rowsRendered() == 256,
+          "SSTV Martin M1 VIS + full frame decoded",
+          "mode=" + std::string(sstv.modeName()) +
+              " rows=" + std::to_string(sstv.rowsRendered()));
+    const auto& image = sstv.image();
+    check(image.width == 320 && image.height == 256 &&
+              image.rgb.size() == 320U * 256U * 3U,
+          "SSTV image buffer size");
+    auto pixel = [&image](int x, int y, int ch) -> int {
+        return image.rgb[(static_cast<size_t>(y) * image.width + x) * 3 + ch];
+    };
+    check(pixel(40, 10, 0) > 200 && pixel(40, 10, 1) < 40 &&
+              pixel(40, 10, 2) < 40,
+          "SSTV Martin row red bar",
+          "rgb=" + std::to_string(pixel(40, 10, 0)) + "," +
+              std::to_string(pixel(40, 10, 1)) + "," +
+              std::to_string(pixel(40, 10, 2)));
+    check(pixel(280, 10, 0) < 40 && pixel(280, 10, 1) < 40 &&
+              pixel(280, 10, 2) > 200,
+          "SSTV Martin row blue bar");
+    check(pixel(40, 200, 0) < 40 && pixel(40, 200, 1) > 200 &&
+              pixel(40, 200, 2) < 40,
+          "SSTV Martin bottom green bar");
+    check(pixel(280, 200, 0) > 200 && pixel(280, 200, 1) > 200 &&
+              pixel(280, 200, 2) > 200,
+          "SSTV Martin bottom white bar");
+    decode::SstvImage taken;
+    check(sstv.takeCompletedImage(&taken) && taken.complete && taken.id == 1 &&
+              taken.mode == "Martin M1" && taken.rgb == image.rgb,
+          "SSTV gallery hook takeCompletedImage");
+    check(!sstv.takeCompletedImage(&taken), "SSTV gallery hook drains once");
+    const std::string sstv_text = sstv.text();
+    check(sstv_text.find("SSTV Martin M1 320x256 complete") != std::string::npos,
+          "SSTV completion text", sstv_text);
+    const auto sstv_status = sstv.status();
+    check(sstv_status.status.find("Martin M1") != std::string::npos &&
+              sstv_status.status.find("complete") != std::string::npos,
+          "SSTV status mode/complete", sstv_status.status);
+
+    // Partial Scottie S1 frame: VIS 60, preamble G/B row 0, next sync + R row 0.
+    std::vector<float> scottie;
+    phase = 0.0;
+    appendVis(scottie, phase, 60);
+    const auto s_g = [](int x) -> double { return x < 160 ? 1.0 : 1.0; };
+    const auto s_b = [](int) -> double { return 0.0; };
+    const auto s_r = [](int x) -> double { return x < 320 ? 1.0 : 1.0; };
+    appendTone(scottie, phase, 1200.0, 9.0);
+    appendTone(scottie, phase, 1500.0, 1.5);
+    appendScan(scottie, phase, 320, 138.24, s_g);
+    appendTone(scottie, phase, 1500.0, 1.5);
+    appendScan(scottie, phase, 320, 138.24, s_b);
+    appendTone(scottie, phase, 1500.0, 1.5);
+    appendTone(scottie, phase, 1200.0, 9.0);
+    appendTone(scottie, phase, 1500.0, 1.5);
+    appendScan(scottie, phase, 320, 138.24, s_r);
+    appendTone(scottie, phase, 1500.0, 10.0);
+
+    decode::SstvDecoder scottie_dec;
+    scottie_dec.process(scottie.data(), scottie.size(), 48000);
+    check(std::string(scottie_dec.modeName()) == "Scottie S1" &&
+              scottie_dec.rowsRendered() == 1 && !scottie_dec.imageComplete(),
+          "SSTV Scottie S1 VIS + row 0 rendered",
+          "mode=" + std::string(scottie_dec.modeName()) +
+              " rows=" + std::to_string(scottie_dec.rowsRendered()));
+    const auto& s_image = scottie_dec.image();
+    auto s_pixel = [&s_image](int x, int y, int ch) -> int {
+        return s_image.rgb[(static_cast<size_t>(y) * s_image.width + x) * 3 + ch];
+    };
+    check(s_pixel(40, 0, 0) > 200 && s_pixel(40, 0, 1) > 200 &&
+              s_pixel(40, 0, 2) < 40,
+          "SSTV Scottie row yellow",
+          "rgb=" + std::to_string(s_pixel(40, 0, 0)) + "," +
+              std::to_string(s_pixel(40, 0, 1)) + "," +
+              std::to_string(s_pixel(40, 0, 2)));
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1110,6 +1264,7 @@ int main()
     testPsk31Decoder();
     testNavtexDecoder();
     testAprsDecoder();
+    testSstvDecoder();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

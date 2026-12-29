@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -432,6 +433,121 @@ private:
     std::vector<AprsStation> stations_;
 };
 
+struct SstvImage {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgb; // width * height * 3, RGB888
+    uint32_t id = 0;
+    std::string mode;
+    bool complete = false;
+};
+
+// SSTV: VIS detection and Martin M1/M2 + Scottie S1/S2 RGB line decoding
+// into an image buffer. Completed frames are queued for a gallery hook.
+class SstvDecoder final : public Decoder {
+public:
+    SstvDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    const SstvImage& image() const { return image_; }
+    bool hasImage() const { return mode_ != nullptr; }
+    bool imageComplete() const { return done_; }
+    int rowsRendered() const { return rows_rendered_; }
+    uint32_t imagesCompleted() const { return images_completed_; }
+    const char* modeName() const { return mode_ != nullptr ? mode_->name : ""; }
+    bool takeCompletedImage(SstvImage* out);
+
+private:
+    enum class VisPhase { Idle, Leader1, Break, Leader2, Start, Bits, Image };
+
+    struct Mode {
+        const char* key;
+        const char* name;
+        uint8_t vis;
+        int width;
+        int height;
+        bool scottie;
+        double sync;
+        double porch;
+        double sep;
+        double scan;
+    };
+
+    struct ChannelRow {
+        bool has_r = false;
+        bool has_g = false;
+        bool has_b = false;
+        std::vector<double> r;
+        std::vector<double> g;
+        std::vector<double> b;
+    };
+
+    struct Segment {
+        double start = 0.0;
+        double end = 0.0;
+        int width = 0;
+        std::vector<double> sums;
+        std::vector<uint32_t> counts;
+        std::function<void(const std::vector<double>&)> on_done;
+    };
+
+    static const Mode* findVis(int code);
+
+    void processSample(double x, double t, double dt);
+    void tickVis(double t, double freq);
+    void tickImage(double t, double freq_raw, double freq_smooth);
+    void onSync(double sync_start);
+    void scheduleSegment(double start, double duration, int width,
+                         std::function<void(const std::vector<double>&)> cb);
+    void processSegments(double t, double freq);
+    void startImage(const Mode& mode);
+    void storeRgb(int row, char ch, const std::vector<double>& vals);
+    void renderRgbRow(int row, const std::vector<double>& r,
+                      const std::vector<double>& g,
+                      const std::vector<double>& b);
+
+    double sample_rate_ = 48000.0;
+    double dc_ = 0.0;
+    double amp_ = 0.01;
+    int sign_ = 1;
+    double prev_y_ = 0.0;
+    double last_cross_time_ = -1.0;
+    double freq_ = 700.0;
+    double freq_smoothed_ = 700.0;
+    double time_ms_ = 0.0;
+
+    VisPhase phase_ = VisPhase::Idle;
+    double phase_start_ = 0.0;
+    bool vis_start_valid_ = false;
+    int vis_bits_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int vis_bit_index_ = 0;
+    double vis_next_bit_time_ = 0.0;
+
+    const Mode* mode_ = nullptr;
+    int width_ = 0;
+    int height_ = 0;
+    SstvImage image_;
+    std::vector<ChannelRow> rows_;
+    std::vector<Segment> segments_;
+    int line_index_ = 0;
+    int rows_rendered_ = 0;
+    bool done_ = false;
+    bool scottie_preamble_done_ = false;
+    bool has_pending_g_ = false;
+    bool has_pending_b_ = false;
+    std::vector<double> pending_g_;
+    std::vector<double> pending_b_;
+    bool syncing_ = false;
+    double sync_candidate_start_ = -1.0;
+    double sync_end_candidate_ = -1.0;
+    uint32_t image_counter_ = 0;
+    uint32_t images_completed_ = 0;
+    bool has_completed_ = false;
+    SstvImage completed_image_;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -458,7 +574,7 @@ private:
     std::unique_ptr<Decoder> placeholder_wspr_;
     std::unique_ptr<Decoder> placeholder_ft8_;
     std::unique_ptr<AprsDecoder> aprs_;
-    std::unique_ptr<Decoder> placeholder_sstv_;
+    std::unique_ptr<SstvDecoder> sstv_;
     std::unique_ptr<Decoder> placeholder_wefax_;
     std::unique_ptr<Decoder> placeholder_drm_;
 };

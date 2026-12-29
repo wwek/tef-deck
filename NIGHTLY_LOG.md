@@ -40,4 +40,10 @@
   (uncompressed/compressed), weather, object/item, message/ack/rej, telemetry
   and status parsers with station/message tables. Synthetic 6-frame Bell 202
   AFSK test passes (166 checks). Verified desktop build + ctest.
-- Next: Phase 1 SSTV or WEFAX decoder; then DRM30 stereo ingest/OFDM.
+- 2026-12-30 slot 5: implemented SSTV decoder (`SstvDecoder`): zero-crossing
+  tone discriminator, VIS leader/break/start/8-bit timing detection for
+  Martin M1/M2 and Scottie S1/S2, per-channel scan segment averaging into an
+  RGB888 image buffer, row-completion tracking and `takeCompletedImage()`
+  gallery hook. Synthetic full Martin M1 quadrant frame + Scottie S1 row 0
+  tests pass (178 checks). Verified desktop build + ctest.
+- Next: Phase 1 WEFAX decoder; then DRM30 stereo ingest/OFDM.

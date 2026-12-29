@@ -46,8 +46,9 @@ Work rules for each nightly slot:
 - [x] APRS 1200 baud AFSK: Bell 202 demod (quadrature discriminator + NRZI
       bit clock), HDLC bit/frame sync + destuffing, CRC-16 X.25, AX.25 UI
       decode, position/weather/object/message/telemetry parser; synthetic test.
-- [ ] SSTV: VIS detection + Martin/Scottie modes, RGB line decode to image
-      buffer, gallery hook; synthetic test.
+- [x] SSTV: VIS detection (1900/1200/1100/1300 Hz timing), Martin M1/M2 and
+      Scottie S1/S2 RGB line decode into an image buffer, completed-frame
+      gallery hook (`takeCompletedImage`); synthetic VIS + frame tests.
 - [ ] WEFAX: 120/240 LPM, IOC 576, start/stop tone handling, grayscale image
       buffer; synthetic test.
 - [ ] FT8/WSPR: evaluate vendoring ft8_lib C sources or WASM-free C port;

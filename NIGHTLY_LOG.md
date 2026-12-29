@@ -139,5 +139,10 @@
   PI/PS/RT/PTY/TP/TA/MS/AF changes (deduped capped log); desktop signal panel
   shows scrollable RDS history and clickable AF buttons tuning FM. Tests added
   (270 checks). Verified desktop build + ctest + Android assembleDebug.
-- Next: Phase 3 UI polish (language/theme/scale/shortcuts/About); Android
-  parity; Phase 4 desktop packaging/CI.
+- 2026-12-30 slot 21: desktop UI polish: EN/中文 toggle for main chrome and
+  panels, dark/light theme, 85-150% UI scale, keyboard shortcuts
+  (F1/F2/F5/F6/M/[/]/Ctrl+L/Ctrl+G), About/credits modal with shortcuts and
+  dependency credits; UI preferences persist in `tef-console-ui.cfg`.
+  Verified desktop build + ctest (270 checks).
+- Next: Phase 4 desktop packaging/CI (`scripts/build_desktop.sh`, `.app`
+  bundle, headless CLI, fuzz/hardening); Android parity; hardware validation.

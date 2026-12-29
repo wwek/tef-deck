@@ -39,6 +39,12 @@ private:
     void drawDecoderImages(decode::DecoderMode mode);
     void exportDecoderText(int format);
     void drawLogPanel();
+    void drawAboutModal();
+    const char* tr(const char* en, const char* zh) const { return ui_chinese_ ? zh : en; }
+    void applyUiStyle();
+    void loadUiPrefs();
+    void saveUiPrefs();
+    void handleShortcuts();
     bool refreshDevices();
     void persistAudioPrefs();
     void applyHandshakeDefaults();
@@ -128,6 +134,10 @@ private:
 
     char call_query_[64] = {};
     std::string call_result_;
+    bool ui_chinese_ = false;
+    bool ui_light_ = false;
+    float ui_scale_ = 1.0f;
+    bool about_open_requested_ = false;
     bool decoder_auto_scroll_ = true;
     bool decoder_highlight_ = true;
     bool decoder_auto_save_ = false;

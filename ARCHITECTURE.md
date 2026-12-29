@@ -78,6 +78,9 @@ Rules:
   drained audio, `snapshot()` copies a consistent view for the renderer
   (including UTC row timestamps and `frames_analyzed` so the desktop UI can
   upload the waterfall as a GL texture / place FT8-WSPR slot lines).
+- Desktop UI prefs (`tef-console-ui.cfg`): language (en/zh), theme
+  (dark/light), scale (0.8-1.6); `DesktopApp` applies style/colors at runtime
+  and handles keyboard shortcuts when no text input is focused.
 - Desktop decoder UI talks to `DecoderEngine` config/gallery accessors
   (`configureCw/configureRtty/configurePsk31/configureNavtex/configureWefaxLpm`,
   `sstvImage/wefaxImage`, `takeCompletedSstvImage/takeCompletedWefaxImage`)

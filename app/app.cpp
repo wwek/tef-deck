@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -300,34 +301,57 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
     }
 }
 
-void applyDarkTheme()
+void applyUiStyleImpl(ImGuiStyle& style, bool light, float scale)
 {
-    ImGuiStyle& style = ImGui::GetStyle();
+    style = ImGuiStyle();
     style.WindowRounding = 6.0f;
     style.FrameRounding = 4.0f;
     style.GrabRounding = 4.0f;
     style.WindowPadding = ImVec2(10, 8);
     style.FramePadding = ImVec2(7, 4);
     style.ItemSpacing = ImVec2(7, 5);
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.100f, 0.120f, 1.00f);
-    style.Colors[ImGuiCol_PopupBg] = ImVec4(0.060f, 0.082f, 0.100f, 0.98f);
-    style.Colors[ImGuiCol_Border] = ImVec4(0.180f, 0.230f, 0.270f, 1.00f);
-    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.105f, 0.135f, 0.160f, 1.00f);
-    style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.140f, 0.180f, 0.215f, 1.00f);
-    style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.160f, 0.215f, 0.260f, 1.00f);
-    style.Colors[ImGuiCol_TitleBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
-    style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.075f, 0.105f, 0.130f, 1.00f);
-    style.Colors[ImGuiCol_Header] = ImVec4(0.140f, 0.260f, 0.380f, 0.70f);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.180f, 0.340f, 0.500f, 0.80f);
-    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.200f, 0.380f, 0.560f, 0.90f);
-    style.Colors[ImGuiCol_Button] = ImVec4(0.150f, 0.320f, 0.500f, 1.00f);
-    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.190f, 0.400f, 0.620f, 1.00f);
-    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.120f, 0.270f, 0.430f, 1.00f);
-    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.250f, 0.800f, 0.620f, 1.00f);
-    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.290f, 0.560f, 0.860f, 1.00f);
-    style.Colors[ImGuiCol_Text] = ImVec4(0.930f, 0.950f, 0.970f, 1.00f);
-    style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.500f, 0.560f, 0.610f, 1.00f);
+    if (light) {
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.94f, 0.95f, 1.00f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.97f, 0.98f, 0.99f, 1.00f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.98f, 0.98f, 0.99f, 0.98f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.65f, 0.68f, 0.72f, 1.00f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.88f, 0.90f, 0.93f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.82f, 0.86f, 0.91f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.83f, 0.89f, 1.00f);
+        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.90f, 0.92f, 0.94f, 1.00f);
+        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.82f, 0.86f, 0.90f, 1.00f);
+        style.Colors[ImGuiCol_Header] = ImVec4(0.75f, 0.83f, 0.92f, 0.80f);
+        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.66f, 0.78f, 0.90f, 0.90f);
+        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.58f, 0.72f, 0.87f, 0.95f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.24f, 0.50f, 0.78f, 1.00f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.30f, 0.58f, 0.86f, 1.00f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.19f, 0.42f, 0.68f, 1.00f);
+        style.Colors[ImGuiCol_CheckMark] = ImVec4(0.05f, 0.55f, 0.42f, 1.00f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.75f, 1.00f);
+        style.Colors[ImGuiCol_Text] = ImVec4(0.08f, 0.10f, 0.13f, 1.00f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.42f, 0.45f, 0.49f, 1.00f);
+    } else {
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.100f, 0.120f, 1.00f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.060f, 0.082f, 0.100f, 0.98f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.180f, 0.230f, 0.270f, 1.00f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.105f, 0.135f, 0.160f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.140f, 0.180f, 0.215f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.160f, 0.215f, 0.260f, 1.00f);
+        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
+        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.075f, 0.105f, 0.130f, 1.00f);
+        style.Colors[ImGuiCol_Header] = ImVec4(0.140f, 0.260f, 0.380f, 0.70f);
+        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.180f, 0.340f, 0.500f, 0.80f);
+        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.200f, 0.380f, 0.560f, 0.90f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.150f, 0.320f, 0.500f, 1.00f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.190f, 0.400f, 0.620f, 1.00f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.120f, 0.270f, 0.430f, 1.00f);
+        style.Colors[ImGuiCol_CheckMark] = ImVec4(0.250f, 0.800f, 0.620f, 1.00f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.290f, 0.560f, 0.860f, 1.00f);
+        style.Colors[ImGuiCol_Text] = ImVec4(0.930f, 0.950f, 0.970f, 1.00f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.500f, 0.560f, 0.610f, 1.00f);
+    }
+    style.ScaleAllSizes(std::clamp(scale, 0.8f, 1.6f));
 }
 
 float levelToNorm(float v, float min_v, float max_v)
@@ -405,7 +429,8 @@ bool DesktopApp::init(const char* title, int width, int height)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    applyDarkTheme();
+    loadUiPrefs();
+    applyUiStyle();
     ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_);
     ImGui_ImplOpenGL3_Init("#version 150");
 
@@ -469,6 +494,175 @@ void DesktopApp::shutdown()
     }
     if (SDL_WasInit(SDL_INIT_VIDEO) != 0) {
         SDL_Quit();
+    }
+}
+
+void DesktopApp::loadUiPrefs()
+{
+    std::ifstream in("tef-console-ui.cfg");
+    if (!in) {
+        return;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string key = line.substr(0, eq);
+        const std::string value = line.substr(eq + 1);
+        if (key == "language") {
+            ui_chinese_ = value == "zh";
+        } else if (key == "theme") {
+            ui_light_ = value == "light";
+        } else if (key == "scale") {
+            char* endp = nullptr;
+            const double v = std::strtod(value.c_str(), &endp);
+            if (endp != nullptr && *endp == '\0' && std::isfinite(v)) {
+                ui_scale_ = static_cast<float>(std::clamp(v, 0.8, 1.6));
+            }
+        }
+    }
+}
+
+void DesktopApp::saveUiPrefs()
+{
+    std::ofstream out("tef-console-ui.cfg", std::ios::trunc);
+    if (!out) {
+        return;
+    }
+    out << "language=" << (ui_chinese_ ? "zh" : "en") << "\n";
+    out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
+    out << "scale=" << ui_scale_ << "\n";
+}
+
+void DesktopApp::applyUiStyle()
+{
+    applyUiStyleImpl(ImGui::GetStyle(), ui_light_, ui_scale_);
+    ImGui::GetIO().FontGlobalScale = ui_scale_;
+}
+
+void DesktopApp::drawAboutModal()
+{
+    if (about_open_requested_) {
+        ImGui::OpenPopup("About TEF668X Console");
+        about_open_requested_ = false;
+    }
+    if (ImGui::BeginPopupModal("About TEF668X Console", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.65f, 1.0f), "TEF668X Console 0.1.0");
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", tr(
+            "Native cross-platform companion for the TEF668X FMDX/XDR firmware: full legacy + V3 @ protocol, stereo audio capture/monitor/recording with mute-pause gate, RDS history, interactive spectral scan, GL-texture spectrum/waterfall, favorites, offline callsign/DXCC lookup, and host decoders (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8/DRM30 front-end).",
+            "TEF668X FMDX/XDR 固件原生跨平台上位机：完整 legacy + V3 @ 协议、立体声采集/监听/带门限录音、RDS 历史、交互扫描图、GL 纹理频谱瀑布、收藏夹、离线呼号/DXCC 查询，以及主机端解码器（CW、RTTY、PSK31、NAVTEX、APRS、SSTV、WEFAX、WSPR、FT8、DRM30 前端）。"));
+        ImGui::Separator();
+        ImGui::TextUnformatted(tr("Keyboard shortcuts", "快捷键"));
+        ImGui::BulletText("%s", tr("F1: About / shortcuts", "F1: 关于 / 快捷键"));
+        ImGui::BulletText("%s", tr("F2: Start / stop audio capture", "F2: 开始/停止音频采集"));
+        ImGui::BulletText("%s", tr("F5: Start / stop scan", "F5: 开始/停止扫描"));
+        ImGui::BulletText("%s", tr("F6: Start / stop recording", "F6: 开始/停止录音"));
+        ImGui::BulletText("%s", tr("M: Mute / unmute monitor", "M: 静音/取消静音监听"));
+        ImGui::BulletText("%s", tr("[ / ]: Tune down / up by step", "[ / ]: 按步进减/增频率"));
+        ImGui::BulletText("%s", tr("Ctrl+L: Toggle dark / light theme", "Ctrl+L: 切换深色/浅色主题"));
+        ImGui::BulletText("%s", tr("Ctrl+G: Toggle English / Chinese UI", "Ctrl+G: 切换英文/中文界面"));
+        ImGui::Separator();
+        ImGui::TextUnformatted(tr("Credits", "致谢"));
+        ImGui::BulletText("Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT)");
+        ImGui::BulletText("%s", tr("AD1C country-files callsign/DXCC prefix data",
+                                   "AD1C country-files 呼号/DXCC 前缀数据"));
+        ImGui::BulletText("%s", tr("Architecture conventions: OnAir, DTV Viewer; reference web console",
+                                   "架构参考：OnAir、DTV Viewer 与参考网页版控制台"));
+        ImGui::TextUnformatted(tr("License: GPL-3.0 (repository)", "许可证：GPL-3.0（仓库）"));
+        if (ImGui::Button(tr("Close", "关闭"))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+void DesktopApp::handleShortcuts()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput) {
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F1)) {
+        about_open_requested_ = true;
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L)) {
+        ui_light_ = !ui_light_;
+        applyUiStyle();
+        saveUiPrefs();
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G)) {
+        ui_chinese_ = !ui_chinese_;
+        saveUiPrefs();
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F2)) {
+        if (!engine_.audio().isRunning()) {
+            audio_prefs_.input_id =
+                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+            audio_prefs_.output_id =
+                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+            persistAudioPrefs();
+            if (!engine_.startAudio(audio_prefs_.input_id, audio_prefs_.output_id)) {
+                audio_error_ = engine_.audio().lastError();
+            } else {
+                audio_error_.clear();
+            }
+        } else {
+            engine_.stopAudio();
+        }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
+        if (radio_.scan_active) {
+            engine_.radio().stopScan();
+        } else {
+            scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
+            scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
+            scan_step_khz_ = std::max(1, scan_step_khz_);
+            engine_.radio().setScanMaxHold(scan_max_hold_);
+            engine_.radio().startScan(static_cast<uint32_t>(scan_from_khz_),
+                                      static_cast<uint32_t>(scan_to_khz_),
+                                      static_cast<uint32_t>(scan_step_khz_),
+                                      std::max(0, scan_bw_khz_) * 1000, scan_repeat_);
+        }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F6)) {
+        if (engine_.isRecording()) {
+            engine_.stopRecording();
+        } else {
+            audio_error_.clear();
+            engine_.recorder().configureGate(rec_gate_enabled_,
+                                             static_cast<double>(rec_gate_threshold_db_),
+                                             static_cast<double>(rec_gate_hold_sec_) * 1000.0);
+            if (!engine_.startRecording(record_path_)) {
+                audio_error_ = engine_.recorder().lastError();
+            }
+        }
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_M)) {
+        monitor_enabled_ = !monitor_enabled_;
+        engine_.audio().setMonitorEnabled(monitor_enabled_);
+        audio_prefs_.monitor_enabled = monitor_enabled_;
+        persistAudioPrefs();
+    }
+    const int step = std::max(1, static_cast<int>(radio_.step_khz > 0 ? radio_.step_khz : 1));
+    auto stepTune = [&](int delta) {
+        const int nf = std::clamp(freq_khz_ + delta, 1, 327100);
+        freq_khz_ = nf;
+        last_snapshot_freq_ = nf;
+        has_last_snapshot_freq_ = true;
+        engine_.radio().setExtTuneHz(static_cast<uint32_t>(nf) * 1000U);
+    };
+    if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) {
+        stepTune(-step);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) {
+        stepTune(step);
     }
 }
 
@@ -645,9 +839,10 @@ void DesktopApp::pollEngine()
 
 void DesktopApp::drawToolbar()
 {
-    ImGui::BeginChild("toolbar", ImVec2(0, 46), ImGuiChildFlags_Border);
+    ImGui::BeginChild("toolbar", ImVec2(0, ImGui::GetFrameHeight() + 10.0f),
+                      ImGuiChildFlags_Border);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Port");
+    ImGui::TextUnformatted(tr("Port", "端口"));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(250);
     if (ports_.empty()) {
@@ -666,7 +861,7 @@ void DesktopApp::drawToolbar()
     ImGui::SetNextItemWidth(90);
     ImGui::InputInt("##baud", &baud_, 0, 0);
     ImGui::SameLine();
-    if (ImGui::Button("Refresh")) {
+    if (ImGui::Button(tr("Refresh", "刷新"))) {
         ports_ = io::listSerialPorts();
         if (!ports_.empty()) {
             port_index_ = std::clamp(port_index_, 0, static_cast<int>(ports_.size()) - 1);
@@ -674,16 +869,17 @@ void DesktopApp::drawToolbar()
     }
     ImGui::SameLine();
     if (!radio_.connected) {
-        if (ImGui::Button("Connect")) {
+        if (ImGui::Button(tr("Connect", "连接"))) {
             std::string err;
             if (!engine_.radio().connect(port_input_, baud_)) {
-                status_message_ = "Connect failed: " + engine_.radio().lastError();
+                status_message_ = std::string(tr("Connect failed: ", "连接失败: ")) +
+                                  engine_.radio().lastError();
             } else {
                 status_message_.clear();
             }
         }
     } else {
-        if (ImGui::Button("Disconnect")) {
+        if (ImGui::Button(tr("Disconnect", "断开"))) {
             engine_.radio().disconnect();
         }
     }
@@ -697,12 +893,42 @@ void DesktopApp::drawToolbar()
     ImGui::Dummy(ImVec2(16, ImGui::GetTextLineHeight()));
     ImGui::SameLine();
     if (radio_.session_ready) {
-        ImGui::Text("Connected  %s  %s", protocol::modeName(radio_.mode),
+        ImGui::Text("%s  %s  %s", tr("Connected", "已连接"), protocol::modeName(radio_.mode),
                     protocol::stereoName(radio_.stereo));
     } else if (radio_.connected) {
-        ImGui::TextUnformatted("Connected (waiting for OK)");
+        ImGui::TextUnformatted(tr("Connected (waiting for OK)", "已连接（等待 OK）"));
     } else {
-        ImGui::TextUnformatted("Disconnected");
+        ImGui::TextUnformatted(tr("Disconnected", "未连接"));
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ui_chinese_ ? "EN" : "中文")) {
+        ui_chinese_ = !ui_chinese_;
+        saveUiPrefs();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ui_light_ ? tr("Dark", "深色") : tr("Light", "浅色"))) {
+        ui_light_ = !ui_light_;
+        applyUiStyle();
+        saveUiPrefs();
+    }
+    static const float kScales[] = {0.85f, 1.0f, 1.15f, 1.3f, 1.5f};
+    static const char* const kScaleNames[] = {"85%", "100%", "115%", "130%", "150%"};
+    int scale_index = 1;
+    for (int i = 0; i < 5; ++i) {
+        if (std::fabs(kScales[i] - ui_scale_) < std::fabs(kScales[scale_index] - ui_scale_)) {
+            scale_index = i;
+        }
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    if (ImGui::Combo("##uiscale", &scale_index, kScaleNames, 5)) {
+        ui_scale_ = kScales[scale_index];
+        applyUiStyle();
+        saveUiPrefs();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("About", "关于"))) {
+        about_open_requested_ = true;
     }
     ImGui::EndChild();
 }
@@ -742,14 +968,14 @@ void DesktopApp::drawLevelLine(const std::deque<float>& values, float min_v, flo
 void DesktopApp::drawTunerPanel()
 {
     auto& radio = engine_.radio();
-    ImGui::SeparatorText("FMDX / XDR Tuner");
+    ImGui::SeparatorText(tr("FMDX / XDR Tuner", "FMDX / XDR 调谐器"));
 
     static const protocol::Band k_bands[] = {
         protocol::Band::FM, protocol::Band::LW, protocol::Band::MW,
         protocol::Band::SW, protocol::Band::OIRT, protocol::Band::AIR,
     };
     static const char* const k_band_names[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
-    if (ImGui::Combo("Band", &band_index_, k_band_names, IM_ARRAYSIZE(k_band_names))) {
+    if (ImGui::Combo(tr("Band", "波段"), &band_index_, k_band_names, IM_ARRAYSIZE(k_band_names))) {
         const protocol::Band new_band = k_bands[band_index_];
         radio.setExtBand(new_band);
         const engine::ScanContext ctx =
@@ -768,7 +994,7 @@ void DesktopApp::drawTunerPanel()
         status_message_ = ctx.hint;
     }
 
-    ImGui::TextDisabled("Signal path (demod / raw)");
+    ImGui::TextDisabled("%s", tr("Signal path (demod / raw)", "信号通路（解调 / 原始）"));
     const auto& signal_presets = engine::signalPresets();
     for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
         if (i > 0 && i % 4 != 0) {
@@ -857,7 +1083,7 @@ void DesktopApp::drawTunerPanel()
     {
         const auto presets = engine::quickTunePresets(radio_.band);
         if (!presets.empty()) {
-            ImGui::TextDisabled("Quick tune (%s):", protocol::bandName(radio_.band));
+            ImGui::TextDisabled("%s (%s):", tr("Quick tune", "快捷调谐"), protocol::bandName(radio_.band));
             for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
                 const auto& qp = presets[static_cast<size_t>(i)];
                 if (i > 0 && i % 4 != 0) {
@@ -911,7 +1137,7 @@ void DesktopApp::drawTunerPanel()
                 }
             }
             ImGui::SetNextItemWidth(210);
-            if (ImGui::Combo("Bandwidth", &bw_idx, [](void* data, int idx) {
+            if (ImGui::Combo(tr("Bandwidth", "带宽"), &bw_idx, [](void* data, int idx) {
                     auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
                     return idx >= 0 && idx < static_cast<int>(list->size())
                                ? (*list)[static_cast<size_t>(idx)].label
@@ -1104,7 +1330,7 @@ void DesktopApp::drawTunerPanel()
 
 void DesktopApp::drawSignalPanel()
 {
-    ImGui::SeparatorText("Signal & RDS");
+    ImGui::SeparatorText(tr("Signal & RDS", "信号与 RDS"));
     ImGui::Text("Mode: %s   Stereo: %s", protocol::modeName(radio_.mode),
                 protocol::stereoName(radio_.stereo));
     if (radio_.has_capabilities) {
@@ -1172,7 +1398,7 @@ void DesktopApp::drawSignalPanel()
         }
     }
     if (!radio_.rds.history.empty()) {
-        ImGui::TextDisabled("RDS history:");
+        ImGui::TextDisabled("%s", tr("RDS history:", "RDS 历史:"));
         ImGui::BeginChild("rds_history", ImVec2(0, 84), ImGuiChildFlags_Border);
         const auto& hist = radio_.rds.history;
         const size_t start = hist.size() > 30 ? hist.size() - 30 : 0;
@@ -1186,7 +1412,7 @@ void DesktopApp::drawSignalPanel()
 
 void DesktopApp::drawScanPanel()
 {
-    ImGui::SeparatorText("Spectral Scan");
+    ImGui::SeparatorText(tr("Spectral Scan", "频谱扫描"));
     ImGui::SetNextItemWidth(100);
     ImGui::InputInt("From", &scan_from_khz_, 100, 1000);
     ImGui::SameLine();
@@ -1197,9 +1423,9 @@ void DesktopApp::drawScanPanel()
     ImGui::SameLine();
     ImGui::SetNextItemWidth(70);
     ImGui::InputInt("BWk", &scan_bw_khz_, 0, 0);
-    ImGui::Checkbox("Repeat", &scan_repeat_);
+    ImGui::Checkbox(tr("Repeat", "重复"), &scan_repeat_);
     ImGui::SameLine();
-    ImGui::Checkbox("Max hold", &scan_max_hold_);
+    ImGui::Checkbox(tr("Max hold", "最大值保持"), &scan_max_hold_);
 
     scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
     scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
@@ -1241,7 +1467,8 @@ void DesktopApp::drawScanPanel()
     };
     clampView();
 
-    if (ImGui::Button(radio_.scan_active ? "Stop Scan" : "Start Scan")) {
+    if (ImGui::Button(radio_.scan_active ? tr("Stop Scan", "停止扫描")
+                                         : tr("Start Scan", "开始扫描"))) {
         if (radio_.scan_active) {
             engine_.radio().stopScan();
         } else {
@@ -1254,24 +1481,24 @@ void DesktopApp::drawScanPanel()
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Tune Peak")) {
+    if (ImGui::Button(tr("Tune Peak", "调谐峰值"))) {
         engine_.radio().tuneToScanPeak();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Zoom +")) {
+    if (ImGui::Button(tr("Zoom +", "放大"))) {
         zoomBy(1.0 / 1.25, 0.5);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Zoom -")) {
+    if (ImGui::Button(tr("Zoom -", "缩小"))) {
         zoomBy(1.25, 0.5);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset")) {
+    if (ImGui::Button(tr("Reset", "重置"))) {
         scan_view_from_khz_ = full_from;
         scan_view_to_khz_ = full_to;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Defaults")) {
+    if (ImGui::Button(tr("Defaults", "默认范围"))) {
         const engine::ScanContext ctx =
             engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
         scan_from_khz_ = static_cast<int>(ctx.from_khz);
@@ -1582,7 +1809,7 @@ void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
 
 void DesktopApp::drawFavoritesPanel()
 {
-    ImGui::SeparatorText("Favorites");
+    ImGui::SeparatorText(tr("Favorites", "收藏夹"));
     std::vector<engine::FavoriteCategory> all_categories;
     all_categories.push_back({"broadcast", "Broadcast"});
     all_categories.push_back({"ham", "HAM"});
@@ -1604,7 +1831,7 @@ void DesktopApp::drawFavoritesPanel()
     ImGui::SameLine();
     ImGui::SetNextItemWidth(150);
     ImGui::InputText("Name", fav_name_, sizeof(fav_name_));
-    if (ImGui::Button("Add current")) {
+    if (ImGui::Button(tr("Add current", "添加当前"))) {
         engine::FavoriteItem item;
         item.category = all_categories[static_cast<size_t>(fav_category_index_)].id;
         item.name = fav_name_;
@@ -1624,7 +1851,7 @@ void DesktopApp::drawFavoritesPanel()
     ImGui::SetNextItemWidth(100);
     ImGui::InputText("New cat", fav_new_category_, sizeof(fav_new_category_));
     ImGui::SameLine();
-    if (ImGui::Button("Add cat") && fav_new_category_[0] != '\0') {
+    if (ImGui::Button(tr("Add cat", "新建分类")) && fav_new_category_[0] != '\0') {
         if (favorites_.addCategory(fav_new_category_)) {
             saveFavorites();
             fav_new_category_[0] = '\0';
@@ -1646,7 +1873,7 @@ void DesktopApp::drawFavoritesPanel()
         const std::string filter_id =
             all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id;
         if (filter_id != "broadcast" && filter_id != "ham") {
-            if (ImGui::SmallButton("Delete category")) {
+            if (ImGui::SmallButton(tr("Delete category", "删除分类"))) {
                 if (favorites_.deleteCategory(filter_id)) {
                     saveFavorites();
                     fav_filter_index_ = 0;
@@ -1701,7 +1928,7 @@ void DesktopApp::drawFavoritesPanel()
 
 void DesktopApp::drawSpectrumPanel()
 {
-    ImGui::SeparatorText("Audio Spectrum & Waterfall");
+    ImGui::SeparatorText(tr("Audio Spectrum & Waterfall", "音频频谱与瀑布"));
     auto spec = engine_.spectrum().snapshot();
     static const int kRangeValues[] = {2000, 4000, 6000, 12000, 24000};
     static const char* const kRangeNames[] = {"0-2 kHz", "0-4 kHz", "0-6 kHz", "0-12 kHz",
@@ -1967,7 +2194,7 @@ void DesktopApp::drawSpectrumPanel()
 
 void DesktopApp::drawAudioPanel()
 {
-    ImGui::SeparatorText("Audio Capture / Monitor / Recorder");
+    ImGui::SeparatorText(tr("Audio Capture / Monitor / Recorder", "音频采集 / 监听 / 录音"));
     auto snap = engine_.audio().snapshot();
     ImGui::Text("Capture: %s   Monitor: %s", snap.running ? "running" : "stopped",
                 snap.monitor_available ? (snap.monitor_enabled ? "on" : "muted") : "unavailable");
@@ -1986,7 +2213,7 @@ void DesktopApp::drawAudioPanel()
             }
         }
     };
-    if (ImGui::Button("Refresh Audio")) {
+    if (ImGui::Button(tr("Refresh Audio", "刷新音频"))) {
         if (refreshDevices()) {
             status_message_ = "Audio devices refreshed (" +
                               std::to_string(inputs_.size()) + " in / " +
@@ -1995,7 +2222,7 @@ void DesktopApp::drawAudioPanel()
     }
     ImGui::SameLine();
     if (!snap.running) {
-        if (ImGui::Button("Start Audio")) {
+        if (ImGui::Button(tr("Start Audio", "开始采集"))) {
             audio_prefs_.input_id =
                 inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
             audio_prefs_.output_id =
@@ -2010,12 +2237,13 @@ void DesktopApp::drawAudioPanel()
             }
         }
     } else {
-        if (ImGui::Button("Stop Audio")) {
+        if (ImGui::Button(tr("Stop Audio", "停止采集"))) {
             engine_.stopAudio();
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button(snap.running ? "Stop Monitor" : "Start Monitor")) {
+    if (ImGui::Button(snap.running ? tr("Stop Monitor", "停止监听")
+                                   : tr("Start Monitor", "开始监听"))) {
         monitor_enabled_ = !snap.monitor_enabled;
         engine_.audio().setMonitorEnabled(monitor_enabled_);
         engine_.audio().setMonitorVolume(monitor_volume_);
@@ -2070,16 +2298,16 @@ void DesktopApp::drawAudioPanel()
                            audio_error_.c_str());
     }
 
-    ImGui::SeparatorText("Recording");
+    ImGui::SeparatorText(tr("Recording", "录音"));
     ImGui::SetNextItemWidth(-120.0f);
     ImGui::InputText("##recpath", record_path_, sizeof(record_path_));
     ImGui::SameLine();
     if (engine_.isRecording()) {
-        if (ImGui::Button("Stop Rec")) {
+        if (ImGui::Button(tr("Stop Rec", "停止录音"))) {
             engine_.stopRecording();
         }
     } else {
-        if (ImGui::Button("Record")) {
+        if (ImGui::Button(tr("Record", "开始录音"))) {
             audio_error_.clear();
             engine_.recorder().configureGate(rec_gate_enabled_,
                                              static_cast<double>(rec_gate_threshold_db_),
@@ -2089,7 +2317,7 @@ void DesktopApp::drawAudioPanel()
             }
         }
     }
-    bool gate_changed = ImGui::Checkbox("Mute-pause gate", &rec_gate_enabled_);
+    bool gate_changed = ImGui::Checkbox(tr("Mute-pause gate", "静音暂停"), &rec_gate_enabled_);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(80);
     if (ImGui::InputInt("dBFS", &rec_gate_threshold_db_, 1, 5)) {
@@ -2452,7 +2680,7 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
 
 void DesktopApp::drawDecoderPanel()
 {
-    ImGui::SeparatorText("Data decoder (host audio)");
+    ImGui::SeparatorText(tr("Data decoder (host audio)", "数据解码（主机音频）"));
     decode::DecoderMode current = engine_.decoders().activeMode();
     const auto& presets = engine::decoderPresets();
     int current_index = engine::decoderPresetIndex(current);
@@ -2501,15 +2729,15 @@ void DesktopApp::drawDecoderPanel()
             ImGui::Text(" %.1f dB", status.snr_db);
         }
     }
-    if (ImGui::Button("Clear Decoder")) {
+    if (ImGui::Button(tr("Clear Decoder", "清空解码"))) {
         engine_.decoders().clearText();
     }
     ImGui::SameLine();
-    ImGui::Checkbox("Auto-scroll", &decoder_auto_scroll_);
+    ImGui::Checkbox(tr("Auto-scroll", "自动滚动"), &decoder_auto_scroll_);
     ImGui::SameLine();
-    ImGui::Checkbox("Highlight", &decoder_highlight_);
+    ImGui::Checkbox(tr("Highlight", "高亮"), &decoder_highlight_);
     ImGui::SameLine();
-    if (ImGui::Button("Export TXT")) {
+    if (ImGui::Button(tr("Export TXT", "导出 TXT"))) {
         exportDecoderText(0);
     }
     ImGui::SameLine();
@@ -2556,8 +2784,8 @@ void DesktopApp::drawDecoderPanel()
 
 void DesktopApp::drawLogPanel()
 {
-    ImGui::SeparatorText("Protocol Log");
-    if (ImGui::Button("Clear Log")) {
+    ImGui::SeparatorText(tr("Protocol Log", "协议日志"));
+    if (ImGui::Button(tr("Clear Log", "清空日志"))) {
         engine_.radio().clearLogs();
     }
     ImGui::SameLine();
@@ -2567,7 +2795,7 @@ void DesktopApp::drawLogPanel()
     ImGui::SetNextItemWidth(130);
     ImGui::InputText("Call", call_query_, sizeof(call_query_));
     ImGui::SameLine();
-    if (ImGui::Button("Lookup call")) {
+    if (ImGui::Button(tr("Lookup call", "查询呼号"))) {
         engine::CallsignInfo info;
         if (engine::lookupCallsign(call_query_, &info)) {
             call_result_ = info.call + "  |  " + info.text + "  |  prefix " + info.matched +
@@ -2614,6 +2842,7 @@ void DesktopApp::drawLogPanel()
 
 void DesktopApp::drawUi()
 {
+    handleShortcuts();
     const ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(io.DisplaySize);
@@ -2623,7 +2852,7 @@ void DesktopApp::drawUi()
                      ImGuiWindowFlags_NoSavedSettings);
     drawToolbar();
     ImGui::Spacing();
-    ImGui::BeginChild("left_panel", ImVec2(370.0f, 0), ImGuiChildFlags_Border);
+    ImGui::BeginChild("left_panel", ImVec2(370.0f * ui_scale_, 0), ImGuiChildFlags_Border);
     drawTunerPanel();
     ImGui::Separator();
     drawScanPanel();
@@ -2643,6 +2872,7 @@ void DesktopApp::drawUi()
     drawLogPanel();
     ImGui::EndChild();
     ImGui::End();
+    drawAboutModal();
 }
 
 int DesktopApp::run()

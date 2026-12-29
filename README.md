@@ -98,6 +98,10 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   continent info.
 - Band/mode context: per-band/demod scan defaults, per-demod bandwidth list,
   W200 narrow-pitch helper, AIR 8.33 kHz `@STEP 8330`, quick tune presets.
+- Desktop UI polish: Chinese/English toggle, dark/light theme, 85-150% layout
+  scaling, keyboard shortcuts (F1 About, F2 Audio, F5 Scan, F6 Record,
+  M Monitor mute, [ / ] step tune, Ctrl+L theme, Ctrl+G language), About/credits
+  modal; preferences persist in `tef-console-ui.cfg`.
 - Desktop UI: connection toolbar, tuner controls, frequency favorites with
   categories (JSON persistence), signal/RDS charts with PI/PS/RT/PTY/TP/TA/MS/AF
   change history and click-to-tune AF buttons, interactive spectral scan

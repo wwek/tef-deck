@@ -120,8 +120,10 @@ Work rules for each nightly slot:
       tests.
 - [x] RDS: PI/PS/RT/PTY/TP/TA/MS/AF change history in `RdsState`, scrollable
       history UI, clickable AF frequency buttons tuning FM; tests.
-- [ ] UI polish: Chinese/English toggle, dark/light theme, layout scaling,
-      keyboard shortcuts, About/credits.
+- [x] UI polish: Chinese/English toggle (major chrome/panels/buttons/About),
+      dark/light theme, 85-150% layout scaling, keyboard shortcuts
+      (F1/F2/F5/F6/M/[/]/Ctrl+L/Ctrl+G), About/credits modal; prefs persisted
+      in `tef-console-ui.cfg`.
 
 ## Phase 4 — Desktop packaging & CI
 - [ ] `scripts/build_desktop.sh` for macOS/Linux; Windows notes/CMake preset.

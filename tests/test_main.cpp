@@ -1629,6 +1629,92 @@ void testWavRecorder()
     std::remove(path.c_str());
 }
 
+void testRecorderGate()
+{
+    const std::string path = "/tmp/tef_console_gate_test.wav";
+    audio::WavRecorder rec;
+    rec.configureGate(true, -20.0, 100.0);
+    check(rec.gateEnabled() && std::fabs(rec.gateThresholdDb() + 20.0) < 1e-6 &&
+              std::fabs(rec.gateHoldMs() - 100.0) < 1e-6,
+          "WAV gate configuration");
+    check(rec.start(path, 48000, 2), "WAV gate recorder start");
+
+    const size_t block = 960; // 20 ms stereo
+    std::vector<float> silence(block * 2, 0.0f);
+    std::vector<float> tone(block * 2);
+    for (size_t i = 0; i < block; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const float v = static_cast<float>(0.5 * std::sin(2.0 * 3.141592653589793 * 1000.0 * t));
+        tone[i * 2] = v;
+        tone[i * 2 + 1] = v;
+    }
+
+    for (int i = 0; i < 25; ++i) {
+        rec.writeFrames(silence.data(), block);
+    }
+    check(rec.framesWritten() == 0 && rec.framesSkipped() == 25U * block &&
+              rec.gatePaused(),
+          "WAV gate skips silence before signal",
+          "written=" + std::to_string(rec.framesWritten()) +
+              " skipped=" + std::to_string(rec.framesSkipped()));
+
+    for (int i = 0; i < 10; ++i) {
+        rec.writeFrames(tone.data(), block);
+    }
+    check(rec.framesWritten() == 10U * block && !rec.gatePaused() &&
+              rec.lastLevelDb() > -20.0,
+          "WAV gate records signal",
+          "written=" + std::to_string(rec.framesWritten()) +
+              " level=" + std::to_string(rec.lastLevelDb()));
+
+    for (int i = 0; i < 4; ++i) {
+        rec.writeFrames(silence.data(), block);
+    }
+    const uint64_t after_short_gap = rec.framesWritten();
+    check(after_short_gap == 14U * block && !rec.gatePaused(),
+          "WAV gate hold keeps short gap",
+          "written=" + std::to_string(after_short_gap));
+
+    for (int i = 0; i < 50; ++i) {
+        rec.writeFrames(silence.data(), block);
+    }
+    check(rec.gatePaused() && rec.framesWritten() < 64U * block &&
+              rec.framesSkipped() > 25U * block,
+          "WAV gate pauses after hold expires",
+          "written=" + std::to_string(rec.framesWritten()) +
+              " skipped=" + std::to_string(rec.framesSkipped()));
+    const uint64_t written_paused = rec.framesWritten();
+    const uint64_t skipped_paused = rec.framesSkipped();
+
+    for (int i = 0; i < 10; ++i) {
+        rec.writeFrames(silence.data(), block);
+    }
+    check(rec.framesWritten() == written_paused &&
+              rec.framesSkipped() == skipped_paused + 10U * block,
+          "WAV gate keeps skipping while paused");
+
+    for (int i = 0; i < 5; ++i) {
+        rec.writeFrames(tone.data(), block);
+    }
+    check(!rec.gatePaused() && rec.framesWritten() == written_paused + 5U * block,
+          "WAV gate resumes on signal",
+          "written=" + std::to_string(rec.framesWritten()));
+    const double elapsed = rec.elapsedSeconds();
+    check(std::fabs(elapsed - static_cast<double>(rec.framesWritten()) / 48000.0) < 1e-6 &&
+              elapsed > 0.0,
+          "WAV elapsed timer counts recorded frames", std::to_string(elapsed));
+    check(rec.stop(), "WAV gate recorder stop");
+
+    std::ifstream in(path, std::ios::binary);
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    check(size == static_cast<std::streamoff>(44U +
+                                              rec.framesWritten() * 2U * 2U),
+          "WAV gate file size matches recorded frames",
+          std::to_string(size));
+    std::remove(path.c_str());
+}
+
 void testControllerLoopback()
 {
     auto transport = std::make_unique<LoopbackTransport>();
@@ -1766,6 +1852,7 @@ int main()
     testDecoderEngineConfig();
     testOperatingModePresets();
     testWavRecorder();
+    testRecorderGate();
     testControllerLoopback();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks

@@ -58,6 +58,10 @@ Rules:
 - `AudioEngine`: miniaudio capture callback pushes interleaved stereo f32 to
   bounded queues; `takeCapturedFrames()` swaps the queue for the core/UI
   polling thread. Playback callback applies local monitor gain.
+- `WavRecorder`: streaming PCM16 writer with optional mute-pause gate;
+  block level is smoothed with a 150 ms exponential filter against the dBFS
+  threshold, hold time is tracked on the audio clock, and paused blocks are
+  counted/skipped rather than written.
 - `SpectrumAnalyzer`: mutex around ring/waterfall; `process()` called with
   drained audio, `snapshot()` copies a consistent view for the renderer.
 - Desktop decoder UI talks to `DecoderEngine` config/gallery accessors

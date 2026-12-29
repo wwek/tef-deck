@@ -25,6 +25,20 @@ namespace {
 
 constexpr int kHistoryPoints = 360;
 
+std::string formatRecTime(double seconds)
+{
+    if (seconds < 0.0) {
+        seconds = 0.0;
+    }
+    const int total_tenths = static_cast<int>(seconds * 10.0);
+    const int minutes = total_tenths / 600;
+    const int sec_int = (total_tenths / 10) % 60;
+    const int tenth = total_tenths % 10;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d.%d", minutes, sec_int, tenth);
+    return buf;
+}
+
 uint64_t nowMs()
 {
     return static_cast<uint64_t>(
@@ -1052,14 +1066,54 @@ void DesktopApp::drawAudioPanel()
     } else {
         if (ImGui::Button("Record")) {
             audio_error_.clear();
+            engine_.recorder().configureGate(rec_gate_enabled_,
+                                             static_cast<double>(rec_gate_threshold_db_),
+                                             static_cast<double>(rec_gate_hold_sec_) * 1000.0);
             if (!engine_.startRecording(record_path_)) {
                 audio_error_ = engine_.recorder().lastError();
             }
         }
     }
+    bool gate_changed = ImGui::Checkbox("Mute-pause gate", &rec_gate_enabled_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::InputInt("dBFS", &rec_gate_threshold_db_, 1, 5)) {
+        rec_gate_threshold_db_ = std::clamp(rec_gate_threshold_db_, -80, 0);
+        gate_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::InputFloat("Hold s", &rec_gate_hold_sec_, 0.1f, 1.0f, "%.1f")) {
+        rec_gate_hold_sec_ = std::clamp(rec_gate_hold_sec_, 0.0f, 10.0f);
+        gate_changed = true;
+    }
+    if (gate_changed) {
+        engine_.recorder().configureGate(rec_gate_enabled_,
+                                         static_cast<double>(rec_gate_threshold_db_),
+                                         static_cast<double>(rec_gate_hold_sec_) * 1000.0);
+    }
+    const auto& rec = engine_.recorder();
     if (engine_.isRecording()) {
-        ImGui::Text("Recording %.1f s (%llu frames)", static_cast<double>(engine_.recorder().framesWritten()) / 48000.0,
-                    static_cast<unsigned long long>(engine_.recorder().framesWritten()));
+        const std::string time_text = formatRecTime(rec.elapsedSeconds());
+        if (rec.gatePaused()) {
+            ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f),
+                               "Recording PAUSED: %.1f dBFS < %.0f dBFS  [%s] skipped %llu",
+                               rec.lastLevelDb(), rec.gateThresholdDb(), time_text.c_str(),
+                               static_cast<unsigned long long>(rec.framesSkipped()));
+        } else if (rec.gateEnabled()) {
+            ImGui::Text("Recording %s  %.1f dBFS  gate %.0f dBFS / hold %.1f s  frames %llu",
+                        time_text.c_str(), rec.lastLevelDb(), rec.gateThresholdDb(),
+                        rec.gateHoldMs() / 1000.0,
+                        static_cast<unsigned long long>(rec.framesWritten()));
+        } else {
+            ImGui::Text("Recording %s  %.1f dBFS  frames %llu", time_text.c_str(),
+                        rec.lastLevelDb(),
+                        static_cast<unsigned long long>(rec.framesWritten()));
+        }
+        if (!rec.gateEnabled() || !rec.gatePaused()) {
+            ImGui::TextDisabled("Skipped frames: %llu",
+                                static_cast<unsigned long long>(rec.framesSkipped()));
+        }
     }
 }
 

@@ -79,7 +79,9 @@ Work rules for each nightly slot:
       complete.
 
 ## Phase 2 — Audio & recording parity
-- [ ] Match reference recording gate (threshold + hold), timer and status.
+- [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,
+      threshold dBFS, hold ms, skipped-frame counter, audio-clock timer); desktop
+      gate controls, MM:SS.t timer and recording/paused/low-level status; tests.
 - [ ] MP3 export via vendored encoder (LAME/lamejs native) or keep WAV + flag.
 - [ ] Audio device hot-plug refresh and persisted input/output selection.
 - [ ] Waterfall as GL texture / ImGui image (avoid per-cell rects) and

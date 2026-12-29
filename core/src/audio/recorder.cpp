@@ -81,8 +81,14 @@ bool WavRecorder::start(const std::string& path, uint32_t sample_rate, uint16_t 
     sample_rate_ = sample_rate;
     channels_ = channels;
     frames_written_ = 0;
+    frames_skipped_ = 0;
     data_bytes_ = 0;
     header_finalized_ = false;
+    gate_power_ = 0.0;
+    gate_time_ms_ = 0.0;
+    gate_hold_until_ms_ = 0.0;
+    last_level_db_ = -120.0;
+    gate_paused_ = false;
     file_ = std::fopen(path.c_str(), "w+b");
     if (file_ == nullptr) {
         last_error_ = std::string("open ") + path + " failed: " + std::strerror(errno);
@@ -99,6 +105,24 @@ bool WavRecorder::start(const std::string& path, uint32_t sample_rate, uint16_t 
     return true;
 }
 
+void WavRecorder::configureGate(bool enabled, double threshold_db, double hold_ms)
+{
+    gate_enabled_ = enabled;
+    gate_threshold_db_ = std::clamp(threshold_db, -80.0, 0.0);
+    gate_hold_ms_ = std::clamp(hold_ms, 0.0, 10000.0);
+    gate_power_ = 0.0;
+    gate_hold_until_ms_ = 0.0;
+    gate_paused_ = false;
+}
+
+double WavRecorder::elapsedSeconds() const
+{
+    if (sample_rate_ == 0) {
+        return 0.0;
+    }
+    return static_cast<double>(frames_written_) / static_cast<double>(sample_rate_);
+}
+
 bool WavRecorder::writeFrames(const float* interleaved, size_t frames)
 {
     if (file_ == nullptr || interleaved == nullptr) {
@@ -107,7 +131,43 @@ bool WavRecorder::writeFrames(const float* interleaved, size_t frames)
     if (frames == 0) {
         return true;
     }
-    std::vector<int16_t> pcm(frames * channels_);
+    const double block_ms =
+        static_cast<double>(frames) * 1000.0 / static_cast<double>(sample_rate_);
+    double sum = 0.0;
+    const size_t sample_count = frames * static_cast<size_t>(channels_);
+    for (size_t i = 0; i < sample_count; ++i) {
+        const double v = static_cast<double>(interleaved[i]);
+        sum += v * v;
+    }
+    const double power = sum / static_cast<double>(sample_count);
+    if (gate_enabled_) {
+        const double alpha = 1.0 - std::exp(-block_ms / 150.0);
+        if (gate_power_ <= 0.0) {
+            gate_power_ = power;
+        } else {
+            gate_power_ += (power - gate_power_) * alpha;
+        }
+        const double db = 10.0 * std::log10(std::max(gate_power_, 1e-18));
+        last_level_db_ = db;
+        const bool over = db >= gate_threshold_db_;
+        if (over) {
+            gate_hold_until_ms_ = gate_time_ms_ + block_ms + gate_hold_ms_;
+        }
+        const bool active = over || gate_time_ms_ < gate_hold_until_ms_;
+        gate_time_ms_ += block_ms;
+        if (!active) {
+            gate_paused_ = true;
+            frames_skipped_ += frames;
+            return true;
+        }
+        gate_paused_ = false;
+    } else {
+        last_level_db_ = 10.0 * std::log10(std::max(power, 1e-18));
+        gate_time_ms_ += block_ms;
+        gate_paused_ = false;
+    }
+
+    std::vector<int16_t> pcm(sample_count);
     for (size_t i = 0; i < pcm.size(); ++i) {
         float v = std::clamp(interleaved[i], -1.0f, 1.0f);
         pcm[i] = static_cast<int16_t>(std::lrintf(v * 32767.0f));

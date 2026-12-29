@@ -84,5 +84,11 @@
   configured WPM. Added engine config/image tests (213 checks). Verified
   desktop build + ctest. Deferred full DRM30 OFDM/FAC/SDC/MSC+AAC to a TODO
   (requires ETSI spec implementation or Dream/drmm vendoring).
-- Next: Phase 2/3 desktop parity items (audio recording gate, favorites,
-  scan chart, RDS details); Android Compose parity later.
+- 2026-12-30 slot 11: recording parity: added mute-pause gate to
+  `WavRecorder` (150 ms smoothed block level, -80..0 dBFS threshold, hold ms
+  on audio clock, skipped frames, gatePaused/lastLevelDb, elapsedSeconds);
+  desktop audio panel now exposes gate enable/threshold/hold, MM:SS.t recorded
+  timer and recording/paused status. Added 11 gate checks (224 total).
+  Verified desktop build + ctest.
+- Next: Phase 2/3 desktop parity (device hot-plug, waterfall texture/slot
+  markers, favorites/history), Android Compose parity.

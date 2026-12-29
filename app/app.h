@@ -106,6 +106,9 @@ private:
     float monitor_volume_ = 0.8f;
     bool monitor_enabled_ = true;
     char record_path_[512] = "tef-console-recording.wav";
+    bool rec_gate_enabled_ = false;
+    int rec_gate_threshold_db_ = -40;
+    float rec_gate_hold_sec_ = 0.5f;
     std::string audio_error_;
 
     bool decoder_auto_scroll_ = true;

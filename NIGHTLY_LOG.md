@@ -25,5 +25,12 @@
   ZCZC ... NNNN message parser with station/serial/type and keyword priority
   alerts (`NavtexMessage`). Synthetic 3-message test passes (147 checks).
   Verified desktop build + ctest.
-- Next: mode organization (signal-path vs data-decoder presets) and DRM
-  routing; then Phase 1 APRS.
+- 2026-12-30 slot 3: mode organization: added GUI-agnostic
+  `engine::signalPresets()` + `engine::decoderPresets()` routing
+  (`operating_mode.h/.cpp`); desktop and Android now show 8 signal-path modes
+  (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ) and route data presets to the right
+  firmware demod/raw path. Added `DRM30` decoder preset routed to
+  `@IQ,lowif12,12` stereo IQ/IF source (placeholder status until stereo ingest
+  + OFDM decoder), documented DRM+ as external-SDR only. Tests expanded to
+  158 checks. Verified desktop build + ctest + Android assembleDebug.
+- Next: Phase 1 APRS 1200 baud AFSK decoder; then DRM30 stereo ingest/OFDM.

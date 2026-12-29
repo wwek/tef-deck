@@ -74,6 +74,11 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   WSPR/FT8/APRS/SSTV/WEFAX/DRM30 are wired placeholders to be completed in
   the overnight plan.
 - WAV recorder (PCM16 stereo).
+- Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
+  are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/
+  APRS/SSTV/WEFAX/DRM30); selecting a data preset routes the firmware signal
+  path automatically (`@MODE,cw|rtty|psk|usb|nfm` or `@IQ,lowif12,12` for
+  DRM30). DRM30 is marked as IQ/IF stereo; DRM+ requires an external SDR.
 - Desktop UI: connection toolbar, tuner controls, signal/RDS charts, spectral
   scan, audio capture/monitor/record, spectrum + waterfall, decoder text,
   protocol log.

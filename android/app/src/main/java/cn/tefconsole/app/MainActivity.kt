@@ -350,18 +350,13 @@ class MainActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val modes = listOf(
-                        "WFM" to "wfm", "AM" to "am", "USB" to "usb", "LSB" to "lsb",
-                        "CW" to "cw", "RTTY" to "rtty", "PSK31" to "psk", "SAM" to "sam",
-                        "NFM" to "nfm", "DISC" to "disc", "IQ" to "iq",
+                        "WFM" to "wfm", "NFM" to "nfm", "AM" to "am", "SAM" to "sam",
+                        "USB" to "usb", "LSB" to "lsb", "DISC" to "disc", "IQ" to "iq",
                     )
                     modes.forEachIndexed { index, pair ->
                         OutlinedButton(onClick = {
                             selectedMode = index
-                            val cmd = when (pair.first) {
-                                "DISC", "IQ" -> "@MODE," + pair.second
-                                else -> "@MODE," + pair.second
-                            }
-                            NativeBridge.nativeSendCommand(handle, cmd)
+                            NativeBridge.nativeSendCommand(handle, "@MODE," + pair.second)
                         }) { Text(pair.first) }
                     }
                 }
@@ -574,7 +569,7 @@ class MainActivity : ComponentActivity() {
                     Text("Decoder", color = Color(0xFF9AA5AE))
                     Spacer(Modifier.width(8.dp))
                     var menuOpen by remember { mutableStateOf(false) }
-                    val names = listOf("Off", "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8", "APRS", "SSTV", "WEFAX")
+                    val names = listOf("Off", "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8", "APRS", "SSTV", "WEFAX", "DRM30")
                     OutlinedButton(onClick = { menuOpen = true }) { Text(names[decoderIndex]) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         names.forEachIndexed { idx, name ->
@@ -598,6 +593,14 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = { NativeBridge.nativeClearDecoder(handle) }) {
                         Text("Clear")
                     }
+                }
+                val decoderHint = decoder?.optString("hint", "") ?: ""
+                if (decoderHint.isNotEmpty()) {
+                    Text(
+                        decoderHint,
+                        color = Color(0xFF9AA5AE),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Text(
                     (decoderText + (if (firmwareDecoderText.isNotEmpty()) "\n@DEC: " + firmwareDecoderText else "")).ifEmpty { "Select a decoder and start audio capture." },

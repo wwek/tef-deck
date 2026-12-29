@@ -2,6 +2,7 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/io/queue_transport.h"
 #include "tefconsole/protocol/protocol.h"
 
@@ -194,12 +195,16 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDecoder(JNIEnv*, jobject, jlong han
         tefconsole::decode::DecoderMode::APRS,
         tefconsole::decode::DecoderMode::SSTV,
         tefconsole::decode::DecoderMode::WEFAX,
+        tefconsole::decode::DecoderMode::DRM,
     };
     const int count = static_cast<int>(sizeof(modes) / sizeof(modes[0]));
     if (mode < 0 || mode >= count) {
         return JNI_FALSE;
     }
     session->decoders.selectMode(modes[mode]);
+    // Data presets also route the firmware signal path (e.g. @MODE,rtty or
+    // @IQ,lowif12,12 for DRM30) so demod and decoder stay consistent.
+    (void)tefconsole::engine::applyDecoderPreset(session->controller, modes[mode]);
     return JNI_TRUE;
 }
 
@@ -366,6 +371,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"points", points},
     };
 
+    const auto* decoder_preset = tefconsole::engine::findDecoderPreset(dec.mode);
     root["decoder"] = {
         {"mode", tefconsole::decode::decoderModeId(dec.mode)},
         {"name", tefconsole::decode::decoderModeName(dec.mode)},
@@ -376,6 +382,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"text", session->decoders.text()},
         {"firmware_mode", state.decoder_mode},
         {"firmware_text", state.decoder_text},
+        {"hint", decoder_preset != nullptr ? decoder_preset->hint : ""},
+        {"requires_stereo", decoder_preset != nullptr && decoder_preset->requires_stereo},
     };
 
     json bins = json::array();

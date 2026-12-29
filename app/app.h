@@ -104,7 +104,6 @@ private:
     char record_path_[512] = "tef-console-recording.wav";
     std::string audio_error_;
 
-    int decoder_index_ = 0;
     bool decoder_auto_scroll_ = true;
 
     std::deque<float> signal_history_;

@@ -38,6 +38,11 @@ Work rules for each nightly slot:
       constant-ratio framing with soft correction, SITOR-B 5-slot time
       diversity, ITA2 letters/figures, ZCZC ... NNNN message parser,
       station/serial/type/keyword alerts; synthetic test.
+- [x] Mode organization: split signal-path presets (WFM/NFM/AM/SAM/USB/LSB/
+      DISC/IQ) from data decoder presets; data presets route firmware demod or
+      raw IQ (`@MODE,cw|rtty|psk|usb|nfm`, `@IQ,lowif12,12` for DRM30) via
+      shared core routing used by desktop + Android; DRM+ documented as
+      external-SDR only.
 - [ ] APRS 1200 baud AFSK: Bell 202 demod, HDLC bit/frame sync, AX.25 UI
       decode, position/weather/object/message parser; synthetic test.
 - [ ] SSTV: VIS detection + Martin/Scottie modes, RGB line decode to image
@@ -46,6 +51,9 @@ Work rules for each nightly slot:
       buffer; synthetic test.
 - [ ] FT8/WSPR: evaluate vendoring ft8_lib C sources or WASM-free C port;
       15 s / 2 min UTC slot scheduler and decoded-message list; synthetic test.
+- [ ] DRM30 decoder: OFDM acquisition + FAC/SDC/MSC on IQ/IF stereo source
+      (12 kHz low-IF or L=I/R=Q); prerequisite: stereo ingest in ConsoleEngine
+      and Android AudioRecord; DRM+ (~96 kHz) stays external-SDR only.
 - [ ] Decoder UI: per-mode parameter panels (tone/baud/mark/space/pitch),
       keyword highlighting, auto-save timer, export TXT/CSV/JSON, gallery.
 

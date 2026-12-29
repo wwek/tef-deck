@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
 
@@ -18,34 +19,6 @@ namespace tefconsole::app {
 namespace {
 
 constexpr int kHistoryPoints = 360;
-constexpr int kMaxDecoderModes = 10;
-
-decode::DecoderMode decoderModeAt(int index)
-{
-    switch (index) {
-    case 0: return decode::DecoderMode::Off;
-    case 1: return decode::DecoderMode::CW;
-    case 2: return decode::DecoderMode::RTTY;
-    case 3: return decode::DecoderMode::PSK31;
-    case 4: return decode::DecoderMode::NAVTEX;
-    case 5: return decode::DecoderMode::WSPR;
-    case 6: return decode::DecoderMode::FT8;
-    case 7: return decode::DecoderMode::APRS;
-    case 8: return decode::DecoderMode::SSTV;
-    case 9: return decode::DecoderMode::WEFAX;
-    default: return decode::DecoderMode::Off;
-    }
-}
-
-int decoderModeIndex(decode::DecoderMode mode)
-{
-    for (int i = 0; i < kMaxDecoderModes; ++i) {
-        if (decoderModeAt(i) == mode) {
-            return i;
-        }
-    }
-    return 0;
-}
 
 void applyDarkTheme()
 {
@@ -252,23 +225,7 @@ void DesktopApp::pollEngine()
         has_last_snapshot_freq_ = true;
     }
     band_index_ = static_cast<int>(radio_.band);
-    if (radio_.raw_mode == protocol::RawMode::DISC) {
-        demod_index_ = 9;
-    } else if (radio_.raw_mode == protocol::RawMode::IQ) {
-        demod_index_ = 10;
-    } else {
-        switch (radio_.demod) {
-        case protocol::Demod::WFM: demod_index_ = 0; break;
-        case protocol::Demod::AM: demod_index_ = 1; break;
-        case protocol::Demod::USB: demod_index_ = 2; break;
-        case protocol::Demod::LSB: demod_index_ = 3; break;
-        case protocol::Demod::CW: demod_index_ = 4; break;
-        case protocol::Demod::RTTY: demod_index_ = 5; break;
-        case protocol::Demod::PSK: demod_index_ = 6; break;
-        case protocol::Demod::SAM: demod_index_ = 7; break;
-        case protocol::Demod::NFM: demod_index_ = 8; break;
-        }
-    }
+    demod_index_ = engine::signalPresetIndex(radio_.raw_mode, radio_.demod);
     if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_)) {
         last_mode_for_options_ = static_cast<int>(radio_.mode);
         auto options = protocol::bandwidthOptions(radio_.mode);
@@ -398,32 +355,20 @@ void DesktopApp::drawTunerPanel()
         radio.setExtBand(k_bands[band_index_]);
     }
 
-    struct ModeButton {
-        const char* label;
-        int kind; // 0 = normal demod, 1 = DISC, 2 = IQ
-        protocol::Demod demod;
-    };
-    static const ModeButton k_modes[] = {
-        {"WFM", 0, protocol::Demod::WFM}, {"AM", 0, protocol::Demod::AM},
-        {"USB", 0, protocol::Demod::USB}, {"LSB", 0, protocol::Demod::LSB},
-        {"CW", 0, protocol::Demod::CW}, {"RTTY", 0, protocol::Demod::RTTY},
-        {"PSK31", 0, protocol::Demod::PSK}, {"SAM", 0, protocol::Demod::SAM},
-        {"NFM", 0, protocol::Demod::NFM}, {"DISC", 1, protocol::Demod::WFM},
-        {"IQ", 2, protocol::Demod::WFM},
-    };
-    for (int i = 0; i < IM_ARRAYSIZE(k_modes); ++i) {
+    ImGui::TextDisabled("Signal path (demod / raw)");
+    const auto& signal_presets = engine::signalPresets();
+    for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
         if (i > 0 && i % 4 != 0) {
             ImGui::SameLine();
         }
+        const engine::SignalPreset& preset = signal_presets[static_cast<size_t>(i)];
         const bool active = demod_index_ == i;
         if (active) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.42f, 0.66f, 1.0f));
         }
-        if (ImGui::Button(k_modes[i].label, ImVec2(82, 0))) {
+        if (ImGui::Button(preset.label, ImVec2(82, 0))) {
             demod_index_ = i;
-            if (k_modes[i].kind == 0) {
-                radio.setExtMode(k_modes[i].demod);
-            } else if (k_modes[i].kind == 1) {
+            if (preset.raw_mode == protocol::RawMode::DISC) {
                 static const protocol::DiscProfile k_profiles[] = {
                     protocol::DiscProfile::Auto, protocol::DiscProfile::Nfm12,
                     protocol::DiscProfile::Nfm17, protocol::DiscProfile::Fm28,
@@ -436,7 +381,7 @@ void DesktopApp::drawTunerPanel()
                 } else {
                     radio.setExtDisc(k_profiles[disc_profile_index_]);
                 }
-            } else {
+            } else if (preset.raw_mode == protocol::RawMode::IQ) {
                 const std::optional<int> bw = iq_bw_index_ == 0 ? std::optional<int>(12)
                                                                 : std::optional<int>(17);
                 static const int k_offsets[] = {6000, 8000, 12000};
@@ -448,7 +393,12 @@ void DesktopApp::drawTunerPanel()
                 } else {
                     radio.enterIqZeroIf(bw);
                 }
+            } else {
+                radio.setExtMode(preset.demod);
             }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", preset.group);
         }
         if (active) {
             ImGui::PopStyleColor();
@@ -603,10 +553,17 @@ void DesktopApp::drawTunerPanel()
     ImGui::Combo("IQ bw", &iq_bw_index_, k_iq_bw_names, IM_ARRAYSIZE(k_iq_bw_names));
     static const char* const k_decoder_items[] = {"Dec off", "Dec CW", "Dec RTTY", "Dec PSK31"};
     static int firmware_decoder_index = 0;
-    ImGui::Combo("Firmware decoder", &firmware_decoder_index, k_decoder_items, 4);
+    ImGui::Combo("Firmware @DECODER", &firmware_decoder_index, k_decoder_items, 4);
     ImGui::SameLine();
     if (ImGui::Button("Send @DECODER")) {
         static const char* const k_dec_atoms[] = {"off", "cw", "rtty", "psk"};
+        static const decode::DecoderMode k_route_modes[] = {
+            decode::DecoderMode::Off, decode::DecoderMode::CW,
+            decode::DecoderMode::RTTY, decode::DecoderMode::PSK31,
+        };
+        if (firmware_decoder_index > 0) {
+            (void)engine::applyDecoderPreset(radio, k_route_modes[firmware_decoder_index]);
+        }
         radio.setExtDecoder(k_dec_atoms[firmware_decoder_index], 0, false, 700);
     }
     ImGui::SetNextItemWidth(120);
@@ -926,15 +883,39 @@ void DesktopApp::drawAudioPanel()
 
 void DesktopApp::drawDecoderPanel()
 {
-    ImGui::SeparatorText("Decoders");
+    ImGui::SeparatorText("Data decoder (host audio)");
     decode::DecoderMode current = engine_.decoders().activeMode();
-    int current_index = decoderModeIndex(current);
-    if (ImGui::Combo("Decoder", &current_index, [](void* data, int idx) {
-            (void)data;
-            return decode::decoderModeName(decoderModeAt(idx));
-        }, nullptr, kMaxDecoderModes)) {
-        decoder_index_ = current_index;
-        engine_.decoders().selectMode(decoderModeAt(decoder_index_));
+    const auto& presets = engine::decoderPresets();
+    int current_index = engine::decoderPresetIndex(current);
+    if (ImGui::Combo("Mode", &current_index, [](void* data, int idx) {
+            const auto* list = static_cast<const std::vector<engine::DecoderPreset>*>(data);
+            if (idx < 0 || idx >= static_cast<int>(list->size())) {
+                return "";
+            }
+            return (*list)[static_cast<size_t>(idx)].label;
+        }, const_cast<std::vector<engine::DecoderPreset>*>(&presets),
+        static_cast<int>(presets.size()))) {
+        const engine::DecoderPreset& preset = presets[static_cast<size_t>(current_index)];
+        engine_.decoders().selectMode(preset.mode);
+        auto route = engine::applyDecoderPreset(engine_.radio(), preset.mode);
+        if (!route.message.empty()) {
+            status_message_ = route.message;
+        }
+    }
+    const engine::DecoderPreset* active_preset = engine::findDecoderPreset(current);
+    if (active_preset != nullptr) {
+        ImGui::TextWrapped("%s", active_preset->hint);
+        if (!engine::decoderPresetMatchesSignal(*active_preset, radio_.raw_mode, radio_.demod)) {
+            ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f),
+                               "Signal path differs from preset route.");
+            ImGui::SameLine();
+            if (ImGui::Button("Apply route")) {
+                auto route = engine::applyDecoderPreset(engine_.radio(), current);
+                if (!route.message.empty()) {
+                    status_message_ = route.message;
+                }
+            }
+        }
     }
     auto status = engine_.decoders().status();
     ImGui::SameLine();

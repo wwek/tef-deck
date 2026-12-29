@@ -63,6 +63,44 @@ Rules:
 - Android `AudioCapture`: dedicated AudioRecord reader thread calls
   `nativeFeedAudio`; JNI processes spectrum/decoders/recorder synchronously.
 
+## Mode organization
+
+Following SDR++/SDRangel/KiwiSDR and fldigi/WSJT-X conventions, the console
+separates two orthogonal axes instead of flattening every firmware demod mode
+into one button row:
+
+- **Signal path** (`engine::signalPresets()`): `WFM`, `NFM`, `AM`, `SAM`,
+  `USB`, `LSB`, `DISC`, `IQ`. This decides how the TEF668X produces baseband
+  audio or raw IQ/discriminator data.
+- **Data decoder preset** (`engine::decoderPresets()`): `Off`, `CW`, `RTTY`,
+  `PSK31`, `NAVTEX`, `WSPR`, `FT8`, `APRS`, `SSTV`, `WEFAX`, `DRM30`.
+
+Selecting a data decoder applies a GUI-agnostic route plan:
+
+| Preset | Firmware route | Host source | Notes |
+|---|---|---|---|
+| `CW` / `RTTY` / `PSK31` | `@MODE,cw\|rtty\|psk` | audio | Firmware tone-filter demods; also matches `@DECODER` precondition. |
+| `NAVTEX` / `WSPR` / `FT8` / `SSTV` / `WEFAX` | `@MODE,usb` | audio | HF data convention; `SSTV` may be used with LSB/NFM, default USB. |
+| `APRS` | `@MODE,nfm` | audio | 1200 Bd AFSK on VHF FM; 9600 G3RUH uses `@DISC,fm28` with external tools. |
+| `DRM30` | `@IQ,lowif12,12` | IQ/IF stereo | DRM30 HF 10 kHz OFDM. Needs stereo ingest (`ConsoleEngine` currently collapses audio to mono; stereo/IQ path is the prerequisite for the DRM decoder). |
+
+The firmware protocol itself is unchanged: `@MODE` still accepts the full
+`wfm|am|usb|lsb|cw|rtty|psk|sam|nfm|disc|iq` surface, and `DISC`/`IQ` remain
+available as manual raw signal paths for external decoders (DSD-FME, SDR++,
+Dream, Direwolf, multimon-ng). Desktop and Android both drive the shared
+preset table so their labels and routing stay consistent.
+
+### DRM30 vs DRM+
+
+- **DRM30 (below 30 MHz, ~10 kHz channel)**: hosted as a data decoder preset on
+  the `IQ` signal path, using `@IQ,lowif12,12` (12 kHz low-IF real signal) or
+  stereo offset/zero-IF (`L=I, R=Q`) where the chip and audio link allow it.
+  The decoder implementation will consume stereo/IQ frames, not mono audio.
+- **DRM+ (VHF, ~96 kHz channel)**: not representable through the TEF6686 48 kHz
+  UAC audio path (max ~24 kHz complex/real span). It is documented as an
+  external-SDR-only mode rather than exposing a misleading decoder button on
+  this hardware.
+
 ## Protocol notes
 
 Wire format follows the firmware's FMDX/XDR compatibility matrix

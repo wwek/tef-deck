@@ -15,6 +15,7 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/io/queue_transport.cpp
     ${CORE_ROOT}/src/io/serial_transport.cpp
     ${CORE_ROOT}/src/engine/controller.cpp
+    ${CORE_ROOT}/src/engine/operating_mode.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
     ${CORE_ROOT}/src/audio/recorder.cpp
     ${CORE_ROOT}/src/decode/decoder.cpp

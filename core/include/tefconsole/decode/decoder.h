@@ -19,6 +19,7 @@ enum class DecoderMode {
     APRS,
     SSTV,
     WEFAX,
+    DRM,
 };
 
 const char* decoderModeName(DecoderMode mode);
@@ -327,6 +328,7 @@ private:
     std::unique_ptr<Decoder> placeholder_aprs_;
     std::unique_ptr<Decoder> placeholder_sstv_;
     std::unique_ptr<Decoder> placeholder_wefax_;
+    std::unique_ptr<Decoder> placeholder_drm_;
 };
 
 } // namespace tefconsole::decode

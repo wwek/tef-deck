@@ -2,6 +2,7 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
 
@@ -721,6 +722,64 @@ void testNavtexDecoder()
           "NAVTEX status baud/shift", st.status);
 }
 
+void testOperatingModePresets()
+{
+    using namespace engine;
+    using decode::DecoderMode;
+
+    const auto& signals = signalPresets();
+    check(signals.size() == 8 && std::string(signals[0].label) == "WFM" &&
+              std::string(signals[1].label) == "NFM" &&
+              std::string(signals[2].label) == "AM" &&
+              std::string(signals[3].label) == "SAM" &&
+              std::string(signals[4].label) == "USB" &&
+              std::string(signals[5].label) == "LSB" &&
+              std::string(signals[6].label) == "DISC" &&
+              std::string(signals[7].label) == "IQ",
+          "signal presets exclude flat data modes");
+    check(signalPresetIndex(protocol::RawMode::Off, protocol::Demod::USB) == 4 &&
+              signalPresetIndex(protocol::RawMode::DISC, protocol::Demod::WFM) == 6 &&
+              signalPresetIndex(protocol::RawMode::IQ, protocol::Demod::USB) == 7 &&
+              signalPresetIndex(protocol::RawMode::Off, protocol::Demod::CW) == -1,
+          "signal preset index maps raw/data modes");
+
+    const auto* cw = findDecoderPreset(DecoderMode::CW);
+    const auto* rtty = findDecoderPreset(DecoderMode::RTTY);
+    const auto* psk = findDecoderPreset(DecoderMode::PSK31);
+    const auto* navtex = findDecoderPreset(DecoderMode::NAVTEX);
+    const auto* aprs = findDecoderPreset(DecoderMode::APRS);
+    const auto* drm = findDecoderPreset(DecoderMode::DRM);
+    check(cw != nullptr && cw->route_signal && cw->demod == protocol::Demod::CW &&
+              cw->firmware_decoder &&
+              std::string(cw->firmware_decoder_mode) == "cw" &&
+              rtty != nullptr && rtty->demod == protocol::Demod::RTTY &&
+              psk != nullptr && psk->demod == protocol::Demod::PSK,
+          "CW/RTTY/PSK31 presets route firmware data demods");
+    check(navtex != nullptr && navtex->demod == protocol::Demod::USB &&
+              aprs != nullptr && aprs->demod == protocol::Demod::NFM,
+          "NAVTEX/APRS presets route USB/NFM");
+    check(drm != nullptr && drm->raw_mode == protocol::RawMode::IQ &&
+              drm->iq_lowif12 && drm->iq_bw_khz == 12 && drm->requires_stereo,
+          "DRM30 preset routes to IQ lowif12 stereo source");
+    check(std::string(decode::decoderModeId(DecoderMode::DRM)) == "drm" &&
+              std::string(decode::decoderModeName(DecoderMode::DRM)) == "DRM30",
+          "DRM decoder mode names");
+    check(decoderPresetMatchesSignal(*navtex, protocol::RawMode::Off,
+                                     protocol::Demod::USB) &&
+              !decoderPresetMatchesSignal(*navtex, protocol::RawMode::Off,
+                                          protocol::Demod::AM) &&
+              decoderPresetMatchesSignal(*drm, protocol::RawMode::IQ,
+                                         protocol::Demod::WFM),
+          "preset signal route matching");
+
+    decode::DecoderEngine decoders;
+    decoders.selectMode(DecoderMode::DRM);
+    const auto st = decoders.status();
+    check(st.mode == DecoderMode::DRM && st.status.find("DRM30") != std::string::npos &&
+              !st.running,
+          "DRM placeholder reports IQ/IF requirement", st.status);
+}
+
 void testWavRecorder()
 {
     const std::string path = "/tmp/tef_console_test.wav";
@@ -840,6 +899,17 @@ void testControllerLoopback()
               tx.find("Sz1\n") != std::string::npos &&
               tx.find("V12\n") != std::string::npos,
           "controller FMDX command methods", tx);
+    auto route = engine::applyDecoderPreset(controller, decode::DecoderMode::RTTY);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(route.ok && raw->takeTx() == "@MODE,rtty\n",
+          "decoder preset routes RTTY @MODE", route.message);
+    route = engine::applyDecoderPreset(controller, decode::DecoderMode::DRM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(route.ok && raw->takeTx() == "@IQ,lowif12,12\n",
+          "decoder preset routes DRM30 @IQ", route.message);
+    route = engine::applyDecoderPreset(controller, decode::DecoderMode::Off);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(route.ok && raw->takeTx().empty(), "decoder preset Off sends nothing");
     controller.disconnect();
     check(events.load() > 0, "controller callbacks fired");
 }
@@ -856,6 +926,7 @@ int main()
     testRttyDecoder();
     testPsk31Decoder();
     testNavtexDecoder();
+    testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();
 

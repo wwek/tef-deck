@@ -103,6 +103,7 @@ const char* decoderModeName(DecoderMode mode)
     case DecoderMode::APRS: return "APRS";
     case DecoderMode::SSTV: return "SSTV";
     case DecoderMode::WEFAX: return "WEFAX";
+    case DecoderMode::DRM: return "DRM30";
     case DecoderMode::Off:
     default: return "Off";
     }
@@ -120,6 +121,7 @@ const char* decoderModeId(DecoderMode mode)
     case DecoderMode::APRS: return "aprs";
     case DecoderMode::SSTV: return "sstv";
     case DecoderMode::WEFAX: return "wefax";
+    case DecoderMode::DRM: return "drm";
     case DecoderMode::Off:
     default: return "off";
     }
@@ -1659,6 +1661,8 @@ DecoderEngine::DecoderEngine()
     placeholder_aprs_ = std::make_unique<PlaceholderDecoder>(DecoderMode::APRS, "APRS decoder pending");
     placeholder_sstv_ = std::make_unique<PlaceholderDecoder>(DecoderMode::SSTV, "SSTV decoder pending");
     placeholder_wefax_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WEFAX, "WEFAX decoder pending");
+    placeholder_drm_ = std::make_unique<PlaceholderDecoder>(
+        DecoderMode::DRM, "DRM30 decoder pending: needs IQ/IF stereo source (@IQ)");
 }
 
 Decoder* DecoderEngine::activeDecoder()
@@ -1673,6 +1677,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::APRS: return placeholder_aprs_.get();
     case DecoderMode::SSTV: return placeholder_sstv_.get();
     case DecoderMode::WEFAX: return placeholder_wefax_.get();
+    case DecoderMode::DRM: return placeholder_drm_.get();
     case DecoderMode::Off:
     default: return nullptr;
     }

@@ -110,8 +110,10 @@ Work rules for each nightly slot:
       core `lookupCallsign` with exact/prefix/suffix matching + country/CQ/ITU/
       continent; desktop highlights callsign tokens in decode text with hover
       info and adds a lookup box in the log panel; tests.
-- [ ] Scan chart interactions: zoom/pan, max-hold merge across rounds, click
-      peak tune, status progress, tune-step rounding.
+- [x] Scan chart interactions: view zoom/pan (buttons + wheel + drag),
+      max-hold merge across rounds with peak tracking, click nearest scan point
+      to tune (tune-step snapped & clamped), per-round progress/total/status,
+      bandwidth band hover cursor and peak marker; core scan state + tests.
 - [ ] Band/mode context UI: per-mode default scan ranges and bandwidth lists,
       W200 narrow pitch helper, Air 8.33 kHz handling, quick tune presets.
 - [ ] RDS: PI/PS/RT/PTY/TP/TA/MS/AF history, click AF to tune.

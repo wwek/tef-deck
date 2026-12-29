@@ -123,5 +123,10 @@
   calls), core `lookupCallsign` (exact/prefix/suffix, CQ/ITU/continent),
   decode-text callsign token highlighting with hover tooltip and log-panel
   lookup box. Tests added (255 checks). Verified desktop build + ctest.
-- Next: Phase 3 scan chart interactions, band/mode context UI, RDS history,
-  UI polish; Android parity.
+- 2026-12-30 slot 18: scan chart interactions: controller tracks round/total
+  points, last point, peak and max-hold merge; added snapScanFrequencyKhz /
+  nearestScanPoint / tuneToScanFrequency; desktop scan chart adds zoom
+  buttons + wheel zoom, drag pan, hover bandwidth band/cursor, peak marker,
+  click-nearest-point tune, status/progress line. Tests added (261 checks).
+  Verified desktop build + ctest + Android assembleDebug.
+- Next: Phase 3 band/mode context UI, RDS history, UI polish; Android parity.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace tefconsole::engine {
 namespace {
@@ -16,6 +17,39 @@ uint64_t nowMillis()
 }
 
 } // namespace
+
+uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
+                              uint32_t from_khz, uint32_t to_khz)
+{
+    const double step = static_cast<double>(std::max<uint32_t>(1, tune_step_khz));
+    double snapped = std::round(raw_khz / step) * step;
+    if (to_khz >= from_khz) {
+        snapped = std::clamp(snapped, static_cast<double>(from_khz),
+                             static_cast<double>(to_khz));
+    }
+    return static_cast<uint32_t>(std::max(0.0, snapped));
+}
+
+bool nearestScanPoint(const std::vector<protocol::ScanPoint>& points, double freq_khz,
+                      protocol::ScanPoint* out)
+{
+    if (points.empty()) {
+        return false;
+    }
+    const protocol::ScanPoint* best = &points.front();
+    double best_dist = std::fabs(static_cast<double>(best->freq_khz) - freq_khz);
+    for (const protocol::ScanPoint& pt : points) {
+        const double dist = std::fabs(static_cast<double>(pt.freq_khz) - freq_khz);
+        if (dist < best_dist) {
+            best = &pt;
+            best_dist = dist;
+        }
+    }
+    if (out != nullptr) {
+        *out = *best;
+    }
+    return true;
+}
 
 RadioController::RadioController(std::unique_ptr<io::Transport> transport)
     : transport_(std::move(transport))
@@ -417,11 +451,26 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         case protocol::WireEvent::Type::ScanBegin:
             state_.scan_active = true;
             state_.scan_seek_done = false;
+            state_.scan_round_points = 0;
             if (!state_.scan_max_hold) {
                 state_.scan_points.clear();
+                state_.has_scan_peak = false;
+                state_.scan_peak = protocol::ScanPoint {};
+            } else {
+                state_.has_scan_peak = false;
+                for (const protocol::ScanPoint& pt : state_.scan_points) {
+                    if (!state_.has_scan_peak || pt.level > state_.scan_peak.level) {
+                        state_.scan_peak = pt;
+                        state_.has_scan_peak = true;
+                    }
+                }
             }
             break;
-        case protocol::WireEvent::Type::ScanPoint:
+        case protocol::WireEvent::Type::ScanPoint: {
+            ++state_.scan_round_points;
+            state_.scan_last_freq_khz = ev.freq_khz;
+            state_.scan_last_level = ev.level;
+            protocol::ScanPoint current {ev.freq_khz, ev.level};
             if (state_.scan_max_hold) {
                 auto it = std::find_if(state_.scan_points.begin(), state_.scan_points.end(),
                                        [&](const protocol::ScanPoint& pt) {
@@ -431,13 +480,19 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                     if (ev.level > it->level) {
                         it->level = ev.level;
                     }
+                    current = *it;
                 } else {
-                    state_.scan_points.push_back({ev.freq_khz, ev.level});
+                    state_.scan_points.push_back(current);
                 }
             } else {
-                state_.scan_points.push_back({ev.freq_khz, ev.level});
+                state_.scan_points.push_back(current);
+            }
+            if (!state_.has_scan_peak || current.level > state_.scan_peak.level) {
+                state_.scan_peak = current;
+                state_.has_scan_peak = true;
             }
             break;
+        }
         case protocol::WireEvent::Type::ScanEnd:
             state_.scan_active = false;
             break;
@@ -731,8 +786,15 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
         state_.scan_step_khz = step_khz;
         state_.scan_repeat = repeat;
         state_.scan_active = true;
+        state_.scan_round_points = 0;
+        state_.scan_total_points =
+            (to_khz >= from_khz && step_khz > 0)
+                ? static_cast<int>((to_khz - from_khz) / step_khz + 1)
+                : 0;
         if (!state_.scan_max_hold) {
             state_.scan_points.clear();
+            state_.has_scan_peak = false;
+            state_.scan_peak = protocol::ScanPoint {};
         }
     }
     notify();
@@ -767,6 +829,11 @@ bool RadioController::stopScan()
     }
     notify();
     return sent;
+}
+
+bool RadioController::tuneToScanFrequency(uint32_t freq_khz)
+{
+    return tune(freq_khz);
 }
 
 bool RadioController::setExtMode(protocol::Demod demod)

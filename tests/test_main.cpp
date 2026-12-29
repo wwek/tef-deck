@@ -1954,6 +1954,80 @@ void testAudioPrefs()
     std::remove(path.c_str());
 }
 
+void testScanInteractions()
+{
+    using namespace engine;
+    check(snapScanFrequencyKhz(87149.0, 100, 87000, 90000) == 87100U &&
+              snapScanFrequencyKhz(87151.0, 100, 87000, 90000) == 87200U &&
+              snapScanFrequencyKhz(10.0, 100, 87000, 90000) == 87000U &&
+              snapScanFrequencyKhz(99999.0, 100, 87000, 90000) == 90000U &&
+              snapScanFrequencyKhz(1234.4, 1, 0, 30000) == 1234U,
+          "scan frequency snapping to tune step/range");
+    std::vector<protocol::ScanPoint> pts = {
+        {87000, 10.0}, {87100, 20.0}, {87200, 15.0}};
+    protocol::ScanPoint near;
+    check(nearestScanPoint(pts, 87140.0, &near) && near.freq_khz == 87100U &&
+              nearestScanPoint(pts, 87300.0, &near) && near.freq_khz == 87200U &&
+              !nearestScanPoint({}, 87000.0, &near),
+          "nearest scan point lookup");
+
+    auto transport = std::make_unique<LoopbackTransport>();
+    LoopbackTransport* raw = transport.get();
+    RadioController controller(std::move(transport));
+    check(controller.connect("loop", 115200), "scan test connects");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    raw->queueRx("OK");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    raw->takeTx();
+
+    controller.setScanMaxHold(true);
+    controller.startScan(87000, 87300, 100, 0, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    raw->takeTx();
+    raw->queueRx("UB");
+    raw->queueRx("U87000=10.5");
+    raw->queueRx("U87100=25.0");
+    raw->queueRx("U87200=15.0");
+    raw->queueRx("UE");
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    auto snap = controller.snapshot();
+    check(snap.scan_points.size() == 3 && !snap.scan_active &&
+              snap.scan_total_points == 4 && snap.scan_round_points == 3 &&
+              snap.has_scan_peak && snap.scan_peak.freq_khz == 87100U &&
+              std::fabs(snap.scan_peak.level - 25.0) < 1e-6 &&
+              snap.scan_last_freq_khz == 87200U &&
+              std::fabs(snap.scan_last_level - 15.0) < 1e-6,
+          "scan round progress/peak state");
+
+    controller.startScan(87000, 87300, 100, 0, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    raw->takeTx();
+    raw->queueRx("UB");
+    raw->queueRx("U87000=15.0");
+    raw->queueRx("U87100=5.0");
+    raw->queueRx("U87300=30.0");
+    raw->queueRx("UE");
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    snap = controller.snapshot();
+    bool merged_ok = snap.scan_points.size() == 4;
+    for (const auto& pt : snap.scan_points) {
+        if (pt.freq_khz == 87000U && std::fabs(pt.level - 15.0) > 1e-6) merged_ok = false;
+        if (pt.freq_khz == 87100U && std::fabs(pt.level - 25.0) > 1e-6) merged_ok = false;
+        if (pt.freq_khz == 87200U && std::fabs(pt.level - 15.0) > 1e-6) merged_ok = false;
+        if (pt.freq_khz == 87300U && std::fabs(pt.level - 30.0) > 1e-6) merged_ok = false;
+    }
+    check(merged_ok && snap.scan_round_points == 3 &&
+              snap.has_scan_peak && snap.scan_peak.freq_khz == 87300U &&
+              std::fabs(snap.scan_peak.level - 30.0) < 1e-6,
+          "scan max-hold merge across rounds and peak update",
+          "points=" + std::to_string(snap.scan_points.size()));
+
+    controller.tuneToScanFrequency(87100);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(raw->takeTx() == "T87100\n", "scan click tune sends T command");
+    controller.disconnect();
+}
+
 void testControllerLoopback()
 {
     auto transport = std::make_unique<LoopbackTransport>();
@@ -2096,6 +2170,7 @@ int main()
     testRecorderGate();
     testAudioPipelineIsolation();
     testAudioPrefs();
+    testScanInteractions();
     testControllerLoopback();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks

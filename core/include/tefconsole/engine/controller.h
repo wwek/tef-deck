@@ -132,7 +132,20 @@ struct RadioState {
     uint32_t scan_step_khz = 100;
     std::vector<protocol::ScanPoint> scan_points;
     bool scan_seek_done = false;
+    int scan_round_points = 0;
+    int scan_total_points = 0;
+    uint32_t scan_last_freq_khz = 0;
+    double scan_last_level = 0.0;
+    protocol::ScanPoint scan_peak;
+    bool has_scan_peak = false;
 };
+
+// Snap a clicked scan-chart frequency to the tune step and clamp to range.
+uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
+                              uint32_t from_khz, uint32_t to_khz);
+// Find the nearest scan point by frequency (nullptr-safe).
+bool nearestScanPoint(const std::vector<protocol::ScanPoint>& points, double freq_khz,
+                      protocol::ScanPoint* out);
 
 struct LogEntry {
     enum class Kind { Tx, Rx, System, Error };
@@ -219,6 +232,7 @@ public:
                    int bandwidth_hz, bool repeat);
     bool stopScan();
     bool tuneToScanPeak();
+    bool tuneToScanFrequency(uint32_t freq_khz);
     bool requestStateDump();
 
 private:

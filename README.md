@@ -97,8 +97,8 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   handling) with decode-text callsign highlighting and hover country/CQ/ITU/
   continent info.
 - Desktop UI: connection toolbar, tuner controls, frequency favorites with
-  categories (JSON persistence), signal/RDS charts, spectral
-  scan, audio capture/monitor/record, GL-texture spectrum waterfall with zoom,
+  categories (JSON persistence), signal/RDS charts, interactive spectral scan
+  chart (zoom/pan, max-hold merge, click tune, peak marker), audio capture/monitor/record, GL-texture spectrum waterfall with zoom,
   gain, hover/click marker (tunes decoder tone), FT8/WSPR slot lines, decoder parameter
   panels (CW/RTTY/PSK31/NAVTEX/WEFAX), keyword-highlighted decoder text,
   TXT/CSV/JSON export + auto-save, SSTV/WEFAX image preview/gallery with

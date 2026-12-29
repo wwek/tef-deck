@@ -104,6 +104,13 @@ private:
     int scan_bw_khz_ = 0;
     bool scan_repeat_ = false;
     bool scan_max_hold_ = false;
+    double scan_view_from_khz_ = 0.0;
+    double scan_view_to_khz_ = 0.0;
+    double scan_hover_freq_khz_ = -1.0;
+    double scan_drag_start_x_ = 0.0;
+    double scan_drag_view_from_ = 0.0;
+    double scan_drag_view_to_ = 0.0;
+    bool scan_drag_moved_ = false;
 
     std::vector<audio::AudioDeviceInfo> inputs_;
     std::vector<audio::AudioDeviceInfo> outputs_;

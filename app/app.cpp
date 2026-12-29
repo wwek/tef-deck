@@ -1049,26 +1049,64 @@ void DesktopApp::drawSignalPanel()
 void DesktopApp::drawScanPanel()
 {
     ImGui::SeparatorText("Spectral Scan");
-    ImGui::SetNextItemWidth(110);
-    ImGui::InputInt("From kHz", &scan_from_khz_, 100, 1000);
+    ImGui::SetNextItemWidth(100);
+    ImGui::InputInt("From", &scan_from_khz_, 100, 1000);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(110);
-    ImGui::InputInt("To kHz", &scan_to_khz_, 100, 1000);
-    ImGui::SetNextItemWidth(90);
-    ImGui::InputInt("Step kHz", &scan_step_khz_, 1, 10);
+    ImGui::SetNextItemWidth(100);
+    ImGui::InputInt("To", &scan_to_khz_, 100, 1000);
+    ImGui::SetNextItemWidth(70);
+    ImGui::InputInt("Step", &scan_step_khz_, 1, 10);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90);
-    ImGui::InputInt("BW kHz", &scan_bw_khz_, 0, 0);
+    ImGui::SetNextItemWidth(70);
+    ImGui::InputInt("BWk", &scan_bw_khz_, 0, 0);
     ImGui::Checkbox("Repeat", &scan_repeat_);
     ImGui::SameLine();
     ImGui::Checkbox("Max hold", &scan_max_hold_);
+
+    scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
+    scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
+    scan_step_khz_ = std::max(1, scan_step_khz_);
+    const double full_from = static_cast<double>(scan_from_khz_);
+    const double full_to = static_cast<double>(std::max(scan_from_khz_ + 1, scan_to_khz_));
+    const double full_span = full_to - full_from;
+    const double min_span =
+        std::min(full_span, std::max(0.5, static_cast<double>(scan_step_khz_) * 1.5));
+    auto clampView = [&]() {
+        if (scan_view_to_khz_ <= scan_view_from_khz_) {
+            scan_view_from_khz_ = full_from;
+            scan_view_to_khz_ = full_to;
+            return;
+        }
+        const double span = std::clamp(scan_view_to_khz_ - scan_view_from_khz_, min_span,
+                                       full_span);
+        scan_view_from_khz_ =
+            std::clamp(scan_view_from_khz_, full_from, full_to - span);
+        scan_view_to_khz_ = scan_view_from_khz_ + span;
+        if (std::fabs(span - full_span) < 1e-9) {
+            scan_view_from_khz_ = full_from;
+            scan_view_to_khz_ = full_to;
+        }
+    };
+    auto zoomBy = [&](double factor, double anchor_ratio) {
+        clampView();
+        const double span = scan_view_to_khz_ - scan_view_from_khz_;
+        const double new_span = std::clamp(span * factor, min_span, full_span);
+        const double anchor = scan_view_from_khz_ + span * anchor_ratio;
+        double nf = anchor - new_span * anchor_ratio;
+        nf = std::clamp(nf, full_from, full_to - new_span);
+        scan_view_from_khz_ = nf;
+        scan_view_to_khz_ = nf + new_span;
+        if (std::fabs(new_span - full_span) < 1e-9) {
+            scan_view_from_khz_ = full_from;
+            scan_view_to_khz_ = full_to;
+        }
+    };
+    clampView();
+
     if (ImGui::Button(radio_.scan_active ? "Stop Scan" : "Start Scan")) {
         if (radio_.scan_active) {
             engine_.radio().stopScan();
         } else {
-            scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
-            scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
-            scan_step_khz_ = std::max(1, scan_step_khz_);
             engine_.radio().setScanMaxHold(scan_max_hold_);
             engine_.radio().startScan(static_cast<uint32_t>(scan_from_khz_),
                                       static_cast<uint32_t>(scan_to_khz_),
@@ -1082,41 +1120,261 @@ void DesktopApp::drawScanPanel()
         engine_.radio().tuneToScanPeak();
     }
     ImGui::SameLine();
-    ImGui::Text("Points: %zu", radio_.scan_points.size());
+    if (ImGui::Button("Zoom +")) {
+        zoomBy(1.0 / 1.25, 0.5);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Zoom -")) {
+        zoomBy(1.25, 0.5);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset")) {
+        scan_view_from_khz_ = full_from;
+        scan_view_to_khz_ = full_to;
+    }
 
-    ImVec2 size(ImGui::GetContentRegionAvail().x, 150.0f);
-    if (size.x > 10.0f) {
-        ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(size);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(12, 16, 20, 255), 4.0f);
-        dl->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(45, 55, 65, 255), 4.0f);
-        const auto& pts = radio_.scan_points;
-        if (pts.size() >= 2) {
-            float min_f = static_cast<float>(pts.front().freq_khz);
-            float max_f = static_cast<float>(pts.back().freq_khz);
-            for (const auto& p : pts) {
-                min_f = std::min(min_f, static_cast<float>(p.freq_khz));
-                max_f = std::max(max_f, static_cast<float>(p.freq_khz));
-            }
-            if (max_f <= min_f) {
-                max_f = min_f + 1.0f;
-            }
-            const float min_l = 0.0f;
-            const float max_l = 90.0f;
-            for (size_t i = 1; i < pts.size(); ++i) {
-                float x0 = p0.x + 4 + (size.x - 8) *
-                                          (static_cast<float>(pts[i - 1].freq_khz) - min_f) / (max_f - min_f);
-                float x1 = p0.x + 4 + (size.x - 8) *
-                                          (static_cast<float>(pts[i].freq_khz) - min_f) / (max_f - min_f);
-                float y0 = p0.y + size.y - 4 - (size.y - 12) * levelToNorm(static_cast<float>(pts[i - 1].level), min_l, max_l);
-                float y1 = p0.y + size.y - 4 - (size.y - 12) * levelToNorm(static_cast<float>(pts[i].level), min_l, max_l);
-                dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(74, 144, 226, 255), 1.4f);
-            }
+    const int total_points =
+        radio_.scan_total_points > 0
+            ? radio_.scan_total_points
+            : (scan_to_khz_ >= scan_from_khz_
+                   ? (scan_to_khz_ - scan_from_khz_) / scan_step_khz_ + 1
+                   : 0);
+    if (radio_.scan_active) {
+        char status[192];
+        std::snprintf(status, sizeof(status),
+                      "Scanning... %d/%d  last %.1f kHz %.1f dBf%s  (%.1f-%.1f kHz)",
+                      radio_.scan_round_points, std::max(1, total_points),
+                      static_cast<double>(radio_.scan_last_freq_khz),
+                      radio_.scan_last_level,
+                      radio_.scan_max_hold ? " [max hold]" : "",
+                      scan_view_from_khz_, scan_view_to_khz_);
+        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.65f, 1.0f), "%s", status);
+    } else if (!radio_.scan_points.empty()) {
+        if (radio_.has_scan_peak) {
+            ImGui::Text("%zu pts%s  Peak %.2f kHz / %.1f dBf  View %.1f-%.1f kHz",
+                        radio_.scan_points.size(),
+                        radio_.scan_max_hold ? " [max hold]" : "",
+                        static_cast<double>(radio_.scan_peak.freq_khz),
+                        radio_.scan_peak.level, scan_view_from_khz_, scan_view_to_khz_);
         } else {
-            dl->AddText(ImVec2(p0.x + 8, p0.y + 8), IM_COL32(110, 122, 134, 255),
-                        "No scan data yet");
+            ImGui::Text("%zu pts  View %.1f-%.1f kHz", radio_.scan_points.size(),
+                        scan_view_from_khz_, scan_view_to_khz_);
         }
+    } else {
+        ImGui::TextDisabled("No scan data yet (scroll zoom, drag pan, click to tune)");
+    }
+
+    ImVec2 size(ImGui::GetContentRegionAvail().x, 180.0f);
+    if (size.x <= 10.0f) {
+        return;
+    }
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("scan_chart_interact", size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(12, 16, 20, 255), 4.0f);
+    dl->AddRect(p0, p1, IM_COL32(45, 55, 65, 255), 4.0f);
+
+    if (hovered && io.MouseWheel != 0.0f &&
+        !ImGui::IsAnyItemActive()) {
+        const double ratio =
+            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
+        zoomBy(io.MouseWheel > 0 ? 1.0 / 1.25 : 1.25, ratio);
+    }
+    if (activated) {
+        scan_drag_start_x_ = io.MousePos.x;
+        scan_drag_view_from_ = scan_view_from_khz_;
+        scan_drag_view_to_ = scan_view_to_khz_;
+        scan_drag_moved_ = false;
+    }
+    if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        const double dx = io.MousePos.x - scan_drag_start_x_;
+        if (std::fabs(dx) > 4.0) {
+            scan_drag_moved_ = true;
+        }
+        if (scan_drag_moved_) {
+            const double span = scan_drag_view_to_ - scan_drag_view_from_;
+            if (span < full_span - 1e-9) {
+                const double shift = (-dx / std::max(1.0, static_cast<double>(size.x))) * span;
+                double nf = std::clamp(scan_drag_view_from_ + shift, full_from,
+                                       full_to - span);
+                scan_view_from_khz_ = nf;
+                scan_view_to_khz_ = nf + span;
+                scan_hover_freq_khz_ = -1.0;
+            }
+        }
+    }
+    clampView();
+    const double x_min = scan_view_from_khz_;
+    const double x_max = scan_view_to_khz_;
+    const double x_span = std::max(1e-6, x_max - x_min);
+    const uint32_t tune_step = radio_.step_khz > 0 ? radio_.step_khz : 1;
+    if (hovered && !scan_drag_moved_) {
+        const double ratio =
+            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
+        const double raw = x_min + ratio * x_span;
+        scan_hover_freq_khz_ = static_cast<double>(
+            engine::snapScanFrequencyKhz(raw, tune_step, static_cast<uint32_t>(full_from),
+                                         static_cast<uint32_t>(full_to)));
+    } else if (!hovered) {
+        scan_hover_freq_khz_ = -1.0;
+    }
+    if (deactivated && !scan_drag_moved_ && hovered &&
+        scan_hover_freq_khz_ >= 0.0 && !radio_.scan_points.empty()) {
+        protocol::ScanPoint nearest;
+        if (engine::nearestScanPoint(radio_.scan_points, scan_hover_freq_khz_, &nearest)) {
+            engine_.radio().tuneToScanFrequency(nearest.freq_khz);
+            char msg[96];
+            std::snprintf(msg, sizeof(msg), "Tuned scan point %.2f kHz / %.1f dBf",
+                          static_cast<double>(nearest.freq_khz), nearest.level);
+            status_message_ = msg;
+        }
+    }
+
+    const ImVec2 plot_min(p0.x + 4, p0.y + 4);
+    const ImVec2 plot_max(p1.x - 4, p1.y - 14);
+    const float plot_w = std::max(1.0f, plot_max.x - plot_min.x);
+    const float plot_h = std::max(1.0f, plot_max.y - plot_min.y);
+    const auto& pts = radio_.scan_points;
+    double y_min = 0.0;
+    double y_max = 90.0;
+    if (!pts.empty()) {
+        double lo = pts.front().level;
+        double hi = pts.front().level;
+        for (const auto& pt : pts) {
+            lo = std::min(lo, pt.level);
+            hi = std::max(hi, pt.level);
+        }
+        y_min = std::floor((lo - 5.0) / 5.0) * 5.0;
+        y_max = std::ceil((hi + 5.0) / 5.0) * 5.0;
+        if (y_max - y_min < 20.0) {
+            y_max = y_min + 20.0;
+        }
+    }
+    const double y_span = std::max(1e-6, y_max - y_min);
+    auto xOf = [&](double khz) {
+        return plot_min.x + plot_w * static_cast<float>(std::clamp((khz - x_min) / x_span, 0.0, 1.0));
+    };
+    auto yOf = [&](double level) {
+        return plot_max.y - plot_h * static_cast<float>(std::clamp((level - y_min) / y_span, 0.0, 1.0));
+    };
+    for (int i = 0; i <= 4; ++i) {
+        const float gx = plot_min.x + plot_w * static_cast<float>(i) / 4.0f;
+        const float gy = plot_min.y + plot_h * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(gx, plot_min.y), ImVec2(gx, plot_max.y),
+                    IM_COL32(30, 40, 50, 150));
+        dl->AddLine(ImVec2(plot_min.x, gy), ImVec2(plot_max.x, gy),
+                    IM_COL32(30, 40, 50, 150));
+        const double f = x_min + x_span * static_cast<double>(i) / 4.0;
+        char label[32];
+        if (x_max >= 1000.0) {
+            std::snprintf(label, sizeof(label), "%.3f", f / 1000.0);
+        } else {
+            std::snprintf(label, sizeof(label), "%.0f", f);
+        }
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const float lx = std::clamp(gx - ts.x / 2.0f, p0.x + 2.0f, p1.x - ts.x - 2.0f);
+        dl->AddText(ImVec2(lx, p1.y - ts.y - 1.0f), IM_COL32(111, 131, 148, 255), label);
+    }
+    {
+        char label[32];
+        std::snprintf(label, sizeof(label), "%.0f dBf", y_max);
+        dl->AddText(ImVec2(plot_min.x + 2, plot_min.y + 1),
+                    IM_COL32(111, 131, 148, 220), label);
+        std::snprintf(label, sizeof(label), "%.0f dBf", y_min);
+        dl->AddText(ImVec2(plot_min.x + 2, plot_max.y - 13),
+                    IM_COL32(111, 131, 148, 220), label);
+    }
+
+    if (!pts.empty()) {
+        std::vector<const protocol::ScanPoint*> visible;
+        for (const auto& pt : pts) {
+            if (static_cast<double>(pt.freq_khz) >= x_min &&
+                static_cast<double>(pt.freq_khz) <= x_max) {
+                visible.push_back(&pt);
+            }
+        }
+        const ImU32 fill_color = IM_COL32(54, 169, 255, 36);
+        for (size_t i = 1; i < visible.size(); ++i) {
+            const ImVec2 a(xOf(visible[i - 1]->freq_khz), yOf(visible[i - 1]->level));
+            const ImVec2 b(xOf(visible[i]->freq_khz), yOf(visible[i]->level));
+            dl->AddQuadFilled(ImVec2(a.x, plot_max.y), a, b, ImVec2(b.x, plot_max.y),
+                              fill_color);
+            dl->AddLine(a, b, IM_COL32(72, 190, 220, 255), 1.6f);
+        }
+        for (const auto& pt : visible) {
+            const ImVec2 p(xOf(pt->freq_khz), yOf(pt->level));
+            dl->AddCircleFilled(p, 2.0f, IM_COL32(80, 225, 190, 255));
+        }
+        if (radio_.has_scan_peak &&
+            static_cast<double>(radio_.scan_peak.freq_khz) >= x_min &&
+            static_cast<double>(radio_.scan_peak.freq_khz) <= x_max) {
+            const ImVec2 pp(xOf(radio_.scan_peak.freq_khz), yOf(radio_.scan_peak.level));
+            dl->AddCircle(pp, 5.0f, IM_COL32(255, 210, 63, 255), 0, 1.5f);
+            char label[64];
+            if (radio_.scan_peak.freq_khz >= 1000) {
+                std::snprintf(label, sizeof(label), "Peak %.3f MHz %.1f dBf",
+                              static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
+                              radio_.scan_peak.level);
+            } else {
+                std::snprintf(label, sizeof(label), "Peak %u kHz %.1f dBf",
+                              radio_.scan_peak.freq_khz, radio_.scan_peak.level);
+            }
+            dl->AddText(ImVec2(std::min(pp.x + 6.0f, plot_max.x - 140.0f),
+                               std::max(plot_min.y, pp.y - 14.0f)),
+                        IM_COL32(255, 210, 63, 255), label);
+        }
+    }
+    if (scan_hover_freq_khz_ >= x_min && scan_hover_freq_khz_ <= x_max) {
+        const double hf = scan_hover_freq_khz_;
+        double bw_khz = 0.0;
+        if (scan_bw_khz_ > 0) {
+            bw_khz = static_cast<double>(scan_bw_khz_);
+        } else if (radio_.demod == protocol::Demod::AM ||
+                   radio_.demod == protocol::Demod::NFM ||
+                   radio_.demod == protocol::Demod::SAM ||
+                   radio_.demod == protocol::Demod::CW ||
+                   radio_.demod == protocol::Demod::RTTY ||
+                   radio_.demod == protocol::Demod::PSK) {
+            bw_khz = 3.0;
+        } else if (radio_.bw_khz > 0) {
+            bw_khz = static_cast<double>(radio_.bw_khz);
+        }
+        const float hx = xOf(hf);
+        if (bw_khz > 0.0) {
+            const float bx0 = xOf(hf - bw_khz / 2.0);
+            const float bx1 = xOf(hf + bw_khz / 2.0);
+            dl->AddRectFilled(ImVec2(std::min(bx0, bx1), plot_min.y),
+                              ImVec2(std::max(bx0, bx1), plot_max.y),
+                              IM_COL32(255, 255, 255, 32));
+        }
+        dl->AddLine(ImVec2(hx, plot_min.y), ImVec2(hx, plot_max.y),
+                    IM_COL32(255, 82, 82, 220), 1.0f);
+        double nearest_y = plot_min.y + 16.0;
+        protocol::ScanPoint near;
+        if (engine::nearestScanPoint(pts, hf, &near)) {
+            nearest_y = yOf(near.level) - 4.0;
+        }
+        const float apex_y = std::max(plot_min.y + 18.0f, static_cast<float>(nearest_y));
+        dl->AddTriangleFilled(ImVec2(hx, apex_y), ImVec2(hx - 5, apex_y - 8),
+                              ImVec2(hx + 5, apex_y - 8), IM_COL32(255, 210, 63, 255));
+        char label[32];
+        if (hf >= 1000.0) {
+            std::snprintf(label, sizeof(label), "%.3f MHz", hf / 1000.0);
+        } else {
+            std::snprintf(label, sizeof(label), "%.1f kHz", hf);
+        }
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const float lx = std::clamp(hx - ts.x / 2.0f, p0.x + 3.0f, p1.x - ts.x - 3.0f);
+        dl->AddText(ImVec2(lx, apex_y - 22.0f), IM_COL32(255, 210, 63, 255), label);
+    } else if (pts.empty()) {
+        dl->AddText(ImVec2(p0.x + 8, p0.y + 8), IM_COL32(110, 122, 134, 255),
+                    "No scan data yet");
     }
 }
 

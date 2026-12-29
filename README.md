@@ -70,9 +70,10 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 - Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot),
   PSK31 (31.25 baud BPSK differential phase/clock tracking, varicode,
   auto-tone + AFC), NAVTEX/SITOR-B (100 baud FSK, 7-bit constant-ratio
-  framing, time diversity, ZCZC/NNNN message parser with priority alerts);
-  WSPR/FT8/APRS/SSTV/WEFAX/DRM30 are wired placeholders to be completed in
-  the overnight plan.
+  framing, time diversity, ZCZC/NNNN message parser with priority alerts),
+  APRS/AX.25 1200 baud Bell 202 AFSK (HDLC/CRC-16, position/weather/object/
+  message/telemetry parser); WSPR/FT8/SSTV/WEFAX/DRM30 are wired placeholders
+  to be completed in the overnight plan.
 - WAV recorder (PCM16 stereo).
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/

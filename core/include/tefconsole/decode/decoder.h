@@ -300,6 +300,138 @@ private:
     size_t block_samples_ = 0;
 };
 
+struct AprsWeather {
+    bool has_gust_mph = false;
+    int gust_mph = 0;
+    bool has_temp_f = false;
+    int temp_f = 0;
+    bool has_rain_1h = false;
+    int rain_1h = 0;
+    bool has_rain_24h = false;
+    int rain_24h = 0;
+    bool has_rain_midnight = false;
+    int rain_midnight = 0;
+    bool has_humidity = false;
+    int humidity = 0;
+    bool has_pressure_hpa = false;
+    double pressure_hpa = 0.0;
+};
+
+struct AprsPosition {
+    double lat = 0.0;
+    double lon = 0.0;
+    bool compressed = false;
+    char table = 0;
+    char symbol = 0;
+    std::string comment;
+    std::string timestamp;
+    bool has_weather = false;
+    AprsWeather weather;
+};
+
+struct AprsMessage {
+    std::string from;
+    std::string to;
+    std::string text;
+    std::string msg_id;
+    std::string kind = "msg";
+};
+
+struct AprsObject {
+    std::string name;
+    bool alive = true;
+    AprsPosition position;
+};
+
+struct AprsTelemetry {
+    std::vector<int> analog;
+    std::string digital;
+};
+
+struct AprsPacket {
+    std::string src;
+    std::string dest;
+    std::vector<std::string> path;
+    std::string info;
+    bool has_position = false;
+    AprsPosition position;
+    bool has_object = false;
+    AprsObject object;
+    bool has_message = false;
+    AprsMessage message;
+    bool has_telemetry = false;
+    AprsTelemetry telemetry;
+    bool has_status = false;
+    std::string status_text;
+};
+
+struct AprsStation {
+    std::string key;
+    std::string name;
+    std::string owner;
+    bool object = false;
+    bool has_position = false;
+    AprsPosition position;
+    bool has_weather = false;
+    AprsWeather weather;
+    int count = 0;
+};
+
+// APRS / AX.25 1200 baud Bell 202 AFSK: quadrature tone discriminator,
+// NRZI bit clock recovery, HDLC framing/deframing, CRC-16 X.25, AX.25 UI
+// parsing and APRS position/weather/object/message/telemetry parsers.
+class AprsDecoder final : public Decoder {
+public:
+    AprsDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    uint64_t framesOk() const { return frames_ok_; }
+    uint64_t crcErrors() const { return crc_errors_; }
+    uint64_t droppedFrames() const { return dropped_frames_; }
+    const AprsPacket& lastPacket() const { return last_packet_; }
+    const std::vector<AprsMessage>& messages() const { return messages_; }
+    const std::vector<AprsStation>& stations() const { return stations_; }
+
+private:
+    void processSample(double x, double t, double dt);
+    void feedBit(int bit);
+    void finishFrame(const std::vector<uint8_t>& bits);
+    void handlePacket(const AprsPacket& packet, bool has_weather, const AprsWeather& weather);
+
+    double sample_rate_ = 48000.0;
+    double dc_ = 0.0;
+    double nco_phase_ = 0.0;
+    double alpha_ = 0.0;
+    double lp_i1_ = 0.0;
+    double lp_i2_ = 0.0;
+    double lp_q1_ = 0.0;
+    double lp_q2_ = 0.0;
+    double prev_phase_ = 0.0;
+    double freq_avg_ = 1700.0;
+    double env_peak_ = 0.0001;
+    double time_ms_ = 0.0;
+    double bit_ms_ = 1000.0 / 1200.0;
+    int tone_ = -1;
+    int prev_sample_tone_ = 1;
+    bool locked_ = false;
+    double next_sample_time_ = 0.0;
+    double last_trans_time_ = -1.0;
+
+    uint8_t raw_shift_ = 0;
+    bool in_frame_ = false;
+    std::vector<uint8_t> frame_bits_;
+    int ones_count_ = 0;
+
+    uint64_t frames_ok_ = 0;
+    uint64_t crc_errors_ = 0;
+    uint64_t dropped_frames_ = 0;
+    AprsPacket last_packet_;
+    std::vector<AprsMessage> messages_;
+    std::vector<AprsStation> stations_;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -325,7 +457,7 @@ private:
     std::unique_ptr<NavtexDecoder> navtex_;
     std::unique_ptr<Decoder> placeholder_wspr_;
     std::unique_ptr<Decoder> placeholder_ft8_;
-    std::unique_ptr<Decoder> placeholder_aprs_;
+    std::unique_ptr<AprsDecoder> aprs_;
     std::unique_ptr<Decoder> placeholder_sstv_;
     std::unique_ptr<Decoder> placeholder_wefax_;
     std::unique_ptr<Decoder> placeholder_drm_;

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -1648,6 +1649,819 @@ DecoderStatus NavtexDecoder::status() const
     return st;
 }
 
+// --- APRS / AX.25 1200 baud AFSK ---
+
+namespace {
+
+std::string aprsTrim(const std::string& s)
+{
+    size_t b = 0;
+    while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+bool aprsDigits(const std::string& s, size_t pos, size_t count)
+{
+    if (pos + count > s.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(s[pos + i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint16_t aprsCrc16(const uint8_t* bytes, size_t len)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<uint16_t>(bytes[i] & 0xFF);
+        for (int j = 0; j < 8; ++j) {
+            if ((crc & 1U) != 0) {
+                crc = static_cast<uint16_t>((crc >> 1) ^ 0x8408U);
+            } else {
+                crc = static_cast<uint16_t>(crc >> 1);
+            }
+        }
+    }
+    return static_cast<uint16_t>(~crc & 0xFFFFU);
+}
+
+bool aprsBitsToBytes(const std::vector<uint8_t>& bits, std::vector<uint8_t>* out)
+{
+    if (bits.size() < 8 || (bits.size() & 7U) != 0) {
+        return false;
+    }
+    out->assign(bits.size() / 8, 0);
+    for (size_t i = 0; i < out->size(); ++i) {
+        uint8_t v = 0;
+        for (int j = 0; j < 8; ++j) {
+            v = static_cast<uint8_t>(v | ((bits[i * 8 + static_cast<size_t>(j)] & 1U) << j));
+        }
+        (*out)[i] = v;
+    }
+    return true;
+}
+
+bool aprsParseWeather(const std::string& text, bool force, AprsWeather* out)
+{
+    if (text.empty()) {
+        return false;
+    }
+    AprsWeather w;
+    int count = 0;
+    size_t i = 0;
+    while (i < text.size()) {
+        const char key = text[i];
+        const bool is_key = key == 'g' || key == 't' || key == 'r' || key == 'p' ||
+                            key == 'P' || key == 'h' || key == 'b';
+        if (is_key) {
+            size_t j = i + 1;
+            bool neg = false;
+            if (j < text.size() && text[j] == '-') {
+                neg = true;
+                ++j;
+            }
+            const size_t digits_start = j;
+            while (j < text.size() &&
+                   std::isdigit(static_cast<unsigned char>(text[j])) &&
+                   j - digits_start < 5) {
+                ++j;
+            }
+            const size_t dlen = j - digits_start;
+            if (dlen >= 2) {
+                int val = 0;
+                for (size_t k = digits_start; k < j; ++k) {
+                    val = val * 10 + (text[k] - '0');
+                }
+                if (neg) {
+                    val = -val;
+                }
+                bool used = false;
+                if (key == 'g' && val >= 0 && val <= 999) {
+                    w.has_gust_mph = true;
+                    w.gust_mph = val;
+                    used = true;
+                } else if (key == 't' && val >= -100 && val <= 150) {
+                    w.has_temp_f = true;
+                    w.temp_f = val;
+                    used = true;
+                } else if (key == 'r' && val >= 0 && val <= 999) {
+                    w.has_rain_1h = true;
+                    w.rain_1h = val;
+                    used = true;
+                } else if (key == 'p' && val >= 0 && val <= 999) {
+                    w.has_rain_24h = true;
+                    w.rain_24h = val;
+                    used = true;
+                } else if (key == 'P' && val >= 0 && val <= 999) {
+                    w.has_rain_midnight = true;
+                    w.rain_midnight = val;
+                    used = true;
+                } else if (key == 'h' && val >= 0 && val <= 100) {
+                    w.has_humidity = true;
+                    w.humidity = val;
+                    used = true;
+                } else if (key == 'b' && dlen >= 4) {
+                    w.has_pressure_hpa = true;
+                    w.pressure_hpa = dlen >= 5 ? static_cast<double>(val) / 10.0
+                                               : static_cast<double>(val);
+                    used = true;
+                }
+                if (used) {
+                    ++count;
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        ++i;
+    }
+    if (count == 0 || (!force && count < 2)) {
+        return false;
+    }
+    *out = w;
+    return true;
+}
+
+std::string aprsWeatherSummary(const AprsWeather& w)
+{
+    std::string out;
+    auto add = [&out](const std::string& part) {
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += part;
+    };
+    char buf[64];
+    if (w.has_temp_f) {
+        const double c = (static_cast<double>(w.temp_f) - 32.0) * 5.0 / 9.0;
+        std::snprintf(buf, sizeof(buf), "%.1fC/%dF", c, w.temp_f);
+        add(buf);
+    }
+    if (w.has_humidity) {
+        std::snprintf(buf, sizeof(buf), "hum=%d%%", w.humidity);
+        add(buf);
+    }
+    if (w.has_pressure_hpa) {
+        std::snprintf(buf, sizeof(buf), "%.1fhPa", w.pressure_hpa);
+        add(buf);
+    }
+    if (w.has_gust_mph) {
+        std::snprintf(buf, sizeof(buf), "gust=%dmph", w.gust_mph);
+        add(buf);
+    }
+    if (w.has_rain_1h) {
+        std::snprintf(buf, sizeof(buf), "r1h=%.2fin", static_cast<double>(w.rain_1h) / 100.0);
+        add(buf);
+    }
+    if (w.has_rain_24h) {
+        std::snprintf(buf, sizeof(buf), "r24h=%.2fin", static_cast<double>(w.rain_24h) / 100.0);
+        add(buf);
+    }
+    if (w.has_rain_midnight) {
+        std::snprintf(buf, sizeof(buf), "rmid=%.2fin",
+                      static_cast<double>(w.rain_midnight) / 100.0);
+        add(buf);
+    }
+    return out;
+}
+
+bool aprsParsePosition(const std::string& info, AprsPosition* out)
+{
+    if (info.empty()) {
+        return false;
+    }
+    const char type = info[0];
+    if (type != '!' && type != '=' && type != '/' && type != '@') {
+        return false;
+    }
+    std::string s = info.substr(1);
+    std::string timestamp;
+    if (type == '/' || type == '@') {
+        if (s.size() < 7) {
+            return false;
+        }
+        timestamp = s.substr(0, 7);
+        s = s.substr(7);
+    }
+    if (s.size() >= 19 && aprsDigits(s, 0, 2) && aprsDigits(s, 2, 2) && s[4] == '.' &&
+        aprsDigits(s, 5, 2) && (s[7] == 'N' || s[7] == 'S') &&
+        aprsDigits(s, 9, 3) && aprsDigits(s, 12, 2) && s[14] == '.' &&
+        aprsDigits(s, 15, 2) && (s[17] == 'E' || s[17] == 'W')) {
+        double lat = static_cast<double>(std::stoi(s.substr(0, 2))) +
+                     std::stod(s.substr(2, 5)) / 60.0;
+        double lon = static_cast<double>(std::stoi(s.substr(9, 3))) +
+                     std::stod(s.substr(12, 5)) / 60.0;
+        if (s[7] == 'S') {
+            lat = -lat;
+        }
+        if (s[17] == 'W') {
+            lon = -lon;
+        }
+        AprsPosition pos;
+        pos.lat = lat;
+        pos.lon = lon;
+        pos.compressed = false;
+        pos.table = s[8];
+        pos.symbol = s[18];
+        pos.comment = s.substr(19);
+        pos.timestamp = timestamp;
+        pos.has_weather = aprsParseWeather(pos.comment, pos.symbol == '_', &pos.weather);
+        *out = pos;
+        return true;
+    }
+    // APRS compressed position: table + 4 base-91 lat + 4 base-91 lon + symbol.
+    if (s.size() >= 10) {
+        bool ok = true;
+        for (size_t i = 1; i <= 8; ++i) {
+            const unsigned char code = static_cast<unsigned char>(s[i]);
+            if (code < 33 || code > 123) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            long long latv = 0;
+            long long lonv = 0;
+            for (int i = 0; i < 4; ++i) {
+                latv = latv * 91 +
+                       (static_cast<unsigned char>(s[1 + static_cast<size_t>(i)]) - 33);
+                lonv = lonv * 91 +
+                       (static_cast<unsigned char>(s[5 + static_cast<size_t>(i)]) - 33);
+            }
+            const double lat = 90.0 - static_cast<double>(latv) / 380926.0;
+            const double lon = -180.0 + static_cast<double>(lonv) / 190463.0;
+            if (lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+                AprsPosition pos;
+                pos.lat = lat;
+                pos.lon = lon;
+                pos.compressed = true;
+                pos.table = s[0];
+                pos.symbol = s[9];
+                pos.comment = s.substr(10);
+                pos.timestamp = timestamp;
+                pos.has_weather = aprsParseWeather(pos.comment, pos.symbol == '_', &pos.weather);
+                *out = pos;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool aprsParseMessage(const std::string& info, AprsMessage* out)
+{
+    if (info.size() < 11 || info[0] != ':' || info[10] != ':') {
+        return false;
+    }
+    const std::string to = aprsTrim(info.substr(1, 9));
+    if (to.empty()) {
+        return false;
+    }
+    std::string text = info.substr(11);
+    std::string msg_id;
+    const size_t brace = text.rfind('{');
+    if (brace != std::string::npos) {
+        msg_id = aprsTrim(text.substr(brace + 1));
+        text = text.substr(0, brace);
+    }
+    text = aprsTrim(text);
+    std::string kind = "msg";
+    auto startsWithNoCase = [&text](const char* prefix) {
+        const size_t n = std::strlen(prefix);
+        if (text.size() < n) {
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (std::tolower(static_cast<unsigned char>(text[i])) != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (startsWithNoCase("ack")) {
+        kind = "ack";
+    } else if (startsWithNoCase("rej")) {
+        kind = "rej";
+    }
+    out->to = to;
+    out->text = text;
+    out->msg_id = msg_id;
+    out->kind = kind;
+    return true;
+}
+
+bool aprsParseObject(const std::string& info, AprsObject* out)
+{
+    if (info.empty()) {
+        return false;
+    }
+    if (info[0] == ';') {
+        if (info.size() < 18) {
+            return false;
+        }
+        const std::string name = aprsTrim(info.substr(1, 9));
+        if (name.empty()) {
+            return false;
+        }
+        AprsPosition pos;
+        if (!aprsParsePosition("!" + info.substr(18), &pos)) {
+            return false;
+        }
+        out->name = name;
+        out->alive = info[10];
+        out->position = pos;
+        return true;
+    }
+    if (info[0] == ')') {
+        size_t end = std::string::npos;
+        for (size_t i = 1; i < info.size(); ++i) {
+            if (info[i] == '!' || info[i] == '_') {
+                end = i;
+                break;
+            }
+        }
+        if (end == std::string::npos || end <= 1) {
+            return false;
+        }
+        const std::string name = aprsTrim(info.substr(1, end - 1));
+        if (name.empty()) {
+            return false;
+        }
+        AprsPosition pos;
+        if (!aprsParsePosition("!" + info.substr(end + 1), &pos)) {
+            return false;
+        }
+        out->name = name;
+        out->alive = info[end] == '!';
+        out->position = pos;
+        return true;
+    }
+    return false;
+}
+
+bool aprsParseTelemetry(const std::string& info, AprsTelemetry* out)
+{
+    if (info.rfind("T#", 0) != 0) {
+        return false;
+    }
+    const std::string body = info.substr(2);
+    const size_t hash = body.find('#');
+    const std::string values = hash == std::string::npos ? body : body.substr(0, hash);
+    const std::string digital = hash == std::string::npos ? std::string()
+                                                          : aprsTrim(body.substr(hash + 1));
+    std::vector<int> analog;
+    size_t start = 0;
+    while (start <= values.size()) {
+        const size_t comma = values.find(',', start);
+        const std::string tok = aprsTrim(comma == std::string::npos
+                                             ? values.substr(start)
+                                             : values.substr(start, comma - start));
+        if (!tok.empty()) {
+            char* endp = nullptr;
+            const long val = std::strtol(tok.c_str(), &endp, 10);
+            if (endp != nullptr && *endp == '\0') {
+                analog.push_back(static_cast<int>(val));
+            }
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    if (analog.empty()) {
+        return false;
+    }
+    out->analog = analog;
+    out->digital = digital;
+    return true;
+}
+
+struct AprsAx25 {
+    std::string src;
+    std::string dest;
+    std::vector<std::string> path;
+    std::string info;
+};
+
+bool aprsParseAx25(const std::vector<uint8_t>& bytes, AprsAx25* out)
+{
+    if (bytes.size() < 18) {
+        return false;
+    }
+    const size_t fcs_start = bytes.size() - 2;
+    struct Addr {
+        std::string call;
+        int ssid = 0;
+        bool last = false;
+        bool has_repeated = false;
+    };
+    std::vector<Addr> addrs;
+    size_t pos = 0;
+    while (pos + 7 <= fcs_start && addrs.size() < 12) {
+        std::string call(6, ' ');
+        for (size_t i = 0; i < 6; ++i) {
+            call[i] = static_cast<char>(bytes[pos + i] >> 1);
+        }
+        call = aprsTrim(call);
+        const uint8_t ssid_byte = bytes[pos + 6];
+        Addr addr;
+        addr.call = call;
+        addr.ssid = (ssid_byte >> 1) & 0x0F;
+        addr.last = (ssid_byte & 1U) != 0;
+        addr.has_repeated = (ssid_byte & 0x80U) != 0;
+        addrs.push_back(addr);
+        pos += 7;
+        if (addr.last) {
+            break;
+        }
+    }
+    if (addrs.size() < 2 || pos + 2 > fcs_start) {
+        return false;
+    }
+    const uint8_t ctrl = bytes[pos++];
+    const uint8_t pid = bytes[pos++];
+    if ((ctrl & 0xEFU) != 0x03U || pid != 0xF0U) {
+        return false;
+    }
+    auto label = [](const Addr& addr) {
+        std::string text = addr.call;
+        if (addr.ssid != 0) {
+            text += "-" + std::to_string(addr.ssid);
+        }
+        return text;
+    };
+    AprsAx25 frame;
+    frame.dest = label(addrs[0]);
+    frame.src = label(addrs[1]);
+    for (size_t i = 2; i < addrs.size(); ++i) {
+        frame.path.push_back(label(addrs[i]) + (addrs[i].has_repeated ? "*" : ""));
+    }
+    for (size_t i = pos; i < fcs_start; ++i) {
+        frame.info.push_back(static_cast<char>(bytes[i] & 0x7FU));
+    }
+    *out = frame;
+    return true;
+}
+
+} // namespace
+
+AprsDecoder::AprsDecoder()
+    : Decoder(DecoderMode::APRS)
+{
+    reset();
+}
+
+void AprsDecoder::reset()
+{
+    running_ = false;
+    dc_ = 0.0;
+    nco_phase_ = 0.0;
+    alpha_ = 1.0 - std::exp(-2.0 * kPi * 1200.0 / sample_rate_);
+    lp_i1_ = lp_i2_ = lp_q1_ = lp_q2_ = 0.0;
+    prev_phase_ = 0.0;
+    freq_avg_ = 1700.0;
+    env_peak_ = 0.0001;
+    time_ms_ = 0.0;
+    bit_ms_ = 1000.0 / 1200.0;
+    tone_ = -1;
+    prev_sample_tone_ = 1;
+    locked_ = false;
+    next_sample_time_ = 0.0;
+    last_trans_time_ = -1.0;
+    raw_shift_ = 0;
+    in_frame_ = false;
+    frame_bits_.clear();
+    ones_count_ = 0;
+    frames_ok_ = 0;
+    crc_errors_ = 0;
+    dropped_frames_ = 0;
+    last_packet_ = AprsPacket {};
+    messages_.clear();
+    stations_.clear();
+}
+
+void AprsDecoder::processSample(double x, double t, double dt)
+{
+    dc_ += (x - dc_) * 0.0005;
+    const double xs = x - dc_;
+    const double c = std::cos(nco_phase_);
+    const double s = std::sin(nco_phase_);
+    nco_phase_ += 2.0 * kPi * 1700.0 / sample_rate_;
+    if (nco_phase_ >= 2.0 * kPi) {
+        nco_phase_ -= 2.0 * kPi;
+    }
+    const double a = alpha_;
+    lp_i1_ += (xs * c - lp_i1_) * a;
+    lp_i2_ += (lp_i1_ - lp_i2_) * a;
+    lp_q1_ += (-xs * s - lp_q1_) * a;
+    lp_q2_ += (lp_q1_ - lp_q2_) * a;
+    const double I = lp_i2_;
+    const double Q = lp_q2_;
+    const double env = std::hypot(I, Q);
+    if (env > env_peak_) {
+        env_peak_ = env;
+    } else {
+        env_peak_ *= 0.99995;
+    }
+    const double phase = std::atan2(Q, I);
+    double dphi = phase - prev_phase_;
+    if (dphi > kPi) {
+        dphi -= 2.0 * kPi;
+    } else if (dphi < -kPi) {
+        dphi += 2.0 * kPi;
+    }
+    prev_phase_ = phase;
+    const bool valid = env > std::max(env_peak_ * 0.15, 0.0005);
+    if (valid) {
+        const double f = 1700.0 + dphi * sample_rate_ / (2.0 * kPi);
+        if (f > 500.0 && f < 3000.0) {
+            freq_avg_ += (f - freq_avg_) * 0.35;
+            int tone = tone_;
+            if (tone == -1) {
+                tone = freq_avg_ < 1700.0 ? 1 : 0;
+            } else if (tone == 1 && freq_avg_ > 1850.0) {
+                tone = 0;
+            } else if (tone == 0 && freq_avg_ < 1550.0) {
+                tone = 1;
+            }
+            if (tone_ == -1) {
+                tone_ = tone;
+            } else if (tone != tone_) {
+                const double tc = t - dt * 0.5;
+                if (!locked_) {
+                    locked_ = true;
+                    next_sample_time_ = tc + bit_ms_ * 0.5;
+                    last_trans_time_ = tc;
+                    prev_sample_tone_ = tone_;
+                } else if (tc - last_trans_time_ > bit_ms_ * 0.4) {
+                    const double base = next_sample_time_ - bit_ms_ * 0.5;
+                    const double k = std::llround((tc - base) / bit_ms_);
+                    const double expected = base + k * bit_ms_;
+                    double err = tc - expected;
+                    err = std::clamp(err, -bit_ms_ * 0.4, bit_ms_ * 0.4);
+                    next_sample_time_ += err * 0.3;
+                    last_trans_time_ = tc;
+                }
+                tone_ = tone;
+            }
+        }
+    }
+    if (locked_) {
+        int guard = 0;
+        while (t >= next_sample_time_ && guard++ < 4) {
+            const int sampled = tone_;
+            const int bit = (sampled == prev_sample_tone_) ? 1 : 0;
+            prev_sample_tone_ = sampled;
+            feedBit(bit);
+            next_sample_time_ += bit_ms_;
+        }
+    }
+}
+
+void AprsDecoder::feedBit(int bit)
+{
+    raw_shift_ = static_cast<uint8_t>(((raw_shift_ << 1) | (bit & 1)) & 0xFF);
+    if (raw_shift_ == 0x7E) {
+        if (in_frame_ && frame_bits_.size() > 7) {
+            frame_bits_.resize(frame_bits_.size() - 7);
+            finishFrame(frame_bits_);
+        }
+        in_frame_ = true;
+        frame_bits_.clear();
+        ones_count_ = 0;
+        return;
+    }
+    if (!in_frame_) {
+        return;
+    }
+    if (bit != 0) {
+        ++ones_count_;
+        if (ones_count_ >= 7) {
+            in_frame_ = false;
+            frame_bits_.clear();
+            ones_count_ = 0;
+            return;
+        }
+        frame_bits_.push_back(1);
+    } else {
+        if (ones_count_ == 5) {
+            // Drop the HDLC stuffed zero after five consecutive ones.
+            ones_count_ = 0;
+            return;
+        }
+        ones_count_ = 0;
+        frame_bits_.push_back(0);
+    }
+    if (frame_bits_.size() > 4096) {
+        in_frame_ = false;
+        frame_bits_.clear();
+        ones_count_ = 0;
+    }
+}
+
+void AprsDecoder::finishFrame(const std::vector<uint8_t>& bits)
+{
+    std::vector<uint8_t> bytes;
+    if (!aprsBitsToBytes(bits, &bytes) || bytes.size() < 18) {
+        ++dropped_frames_;
+        return;
+    }
+    const size_t n = bytes.size();
+    const uint16_t fcs = static_cast<uint16_t>(bytes[n - 2] |
+                                               (static_cast<uint16_t>(bytes[n - 1]) << 8));
+    if (aprsCrc16(bytes.data(), n - 2) != fcs) {
+        ++crc_errors_;
+        return;
+    }
+    AprsAx25 frame;
+    if (!aprsParseAx25(bytes, &frame)) {
+        ++dropped_frames_;
+        return;
+    }
+    ++frames_ok_;
+
+    AprsPacket packet;
+    packet.src = frame.src;
+    packet.dest = frame.dest;
+    packet.path = frame.path;
+    packet.info = frame.info;
+
+    bool has_weather = false;
+    AprsWeather weather;
+    if (aprsParsePosition(packet.info, &packet.position)) {
+        packet.has_position = true;
+        if (packet.position.has_weather) {
+            has_weather = true;
+            weather = packet.position.weather;
+        }
+    }
+    if (aprsParseMessage(packet.info, &packet.message)) {
+        packet.has_message = true;
+        packet.message.from = packet.src;
+    }
+    if (aprsParseObject(packet.info, &packet.object)) {
+        packet.has_object = true;
+    }
+    if (aprsParseTelemetry(packet.info, &packet.telemetry)) {
+        packet.has_telemetry = true;
+    }
+    if (!packet.info.empty() && packet.info[0] == '>') {
+        packet.has_status = true;
+        packet.status_text = packet.info.substr(1);
+    }
+    if (!has_weather && !packet.info.empty() &&
+        (packet.info[0] == '_' || packet.info[0] == '#')) {
+        AprsWeather w;
+        if (aprsParseWeather(packet.info.substr(1), true, &w)) {
+            has_weather = true;
+            weather = w;
+        }
+    }
+
+    std::string line = packet.src + ">" + packet.dest;
+    if (!packet.path.empty()) {
+        line += ",";
+        for (size_t i = 0; i < packet.path.size(); ++i) {
+            if (i > 0) {
+                line += ",";
+            }
+            line += packet.path[i];
+        }
+    }
+    line += ": " + packet.info;
+    if (packet.has_position) {
+        char posbuf[64];
+        std::snprintf(posbuf, sizeof(posbuf), "  [%.5f, %.5f]",
+                      packet.position.lat, packet.position.lon);
+        line += posbuf;
+    }
+    if (has_weather) {
+        line += "  {weather: " + aprsWeatherSummary(weather) + "}";
+    }
+    appendText(line + "\n");
+    handlePacket(packet, has_weather, weather);
+    last_packet_ = packet;
+}
+
+void AprsDecoder::handlePacket(const AprsPacket& packet, bool has_weather,
+                               const AprsWeather& weather)
+{
+    auto upsert = [this, &packet](const std::string& key, const std::string& name,
+                                  bool is_object, const AprsPosition& pos,
+                                  bool override_weather, const AprsWeather& override_w) {
+        AprsStation* station = nullptr;
+        for (AprsStation& existing : stations_) {
+            if (existing.key == key) {
+                station = &existing;
+                break;
+            }
+        }
+        if (station == nullptr) {
+            stations_.push_back(AprsStation {});
+            station = &stations_.back();
+            station->key = key;
+            station->name = name;
+            station->object = is_object;
+        }
+        ++station->count;
+        station->has_position = true;
+        station->position = pos;
+        if (is_object) {
+            station->owner = packet.src;
+        }
+        if (override_weather) {
+            station->has_weather = true;
+            station->weather = override_w;
+        } else if (pos.has_weather) {
+            station->has_weather = true;
+            station->weather = pos.weather;
+        }
+    };
+
+    if (packet.has_position) {
+        const bool pos_has_weather = packet.position.has_weather;
+        upsert(packet.src, packet.src, false, packet.position,
+               has_weather && !pos_has_weather, weather);
+    }
+    if (packet.has_object) {
+        const std::string key = "obj:" + packet.object.name;
+        upsert(key, packet.object.name, true, packet.object.position,
+               packet.object.position.has_weather, packet.object.position.weather);
+    }
+    if (packet.has_message) {
+        bool duplicate = false;
+        for (const AprsMessage& existing : messages_) {
+            if (existing.from == packet.message.from &&
+                existing.to == packet.message.to &&
+                existing.text == packet.message.text &&
+                existing.msg_id == packet.message.msg_id &&
+                existing.kind == packet.message.kind) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            messages_.push_back(packet.message);
+            if (messages_.size() > 200) {
+                messages_.erase(messages_.begin());
+            }
+        }
+    }
+    if (has_weather && !packet.has_position && !packet.has_object) {
+        for (AprsStation& station : stations_) {
+            if (station.key == packet.src) {
+                station.has_weather = true;
+                station.weather = weather;
+            }
+        }
+    }
+    if (stations_.size() > 200) {
+        stations_.erase(stations_.begin());
+    }
+}
+
+void AprsDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    running_ = true;
+    const double dt = 1000.0 / sample_rate_;
+    for (size_t i = 0; i < count; ++i) {
+        time_ms_ += dt;
+        processSample(static_cast<double>(mono[i]), time_ms_, dt);
+    }
+}
+
+DecoderStatus AprsDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::APRS;
+    st.running = running_;
+    st.baud = 1200.0;
+    st.tone_hz = 1700.0;
+    st.shift_hz = 1000.0;
+    st.status = std::string(running_ ? (locked_ ? "decoding" : "searching") : "idle") +
+                " ok=" + std::to_string(frames_ok_) +
+                " crc=" + std::to_string(crc_errors_) +
+                " drop=" + std::to_string(dropped_frames_);
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -1658,7 +2472,7 @@ DecoderEngine::DecoderEngine()
     navtex_ = std::make_unique<NavtexDecoder>();
     placeholder_wspr_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WSPR, "WSPR decoder pending");
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
-    placeholder_aprs_ = std::make_unique<PlaceholderDecoder>(DecoderMode::APRS, "APRS decoder pending");
+    aprs_ = std::make_unique<AprsDecoder>();
     placeholder_sstv_ = std::make_unique<PlaceholderDecoder>(DecoderMode::SSTV, "SSTV decoder pending");
     placeholder_wefax_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WEFAX, "WEFAX decoder pending");
     placeholder_drm_ = std::make_unique<PlaceholderDecoder>(
@@ -1674,7 +2488,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::NAVTEX: return navtex_.get();
     case DecoderMode::WSPR: return placeholder_wspr_.get();
     case DecoderMode::FT8: return placeholder_ft8_.get();
-    case DecoderMode::APRS: return placeholder_aprs_.get();
+    case DecoderMode::APRS: return aprs_.get();
     case DecoderMode::SSTV: return placeholder_sstv_.get();
     case DecoderMode::WEFAX: return placeholder_wefax_.get();
     case DecoderMode::DRM: return placeholder_drm_.get();

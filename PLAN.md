@@ -43,8 +43,9 @@ Work rules for each nightly slot:
       raw IQ (`@MODE,cw|rtty|psk|usb|nfm`, `@IQ,lowif12,12` for DRM30) via
       shared core routing used by desktop + Android; DRM+ documented as
       external-SDR only.
-- [ ] APRS 1200 baud AFSK: Bell 202 demod, HDLC bit/frame sync, AX.25 UI
-      decode, position/weather/object/message parser; synthetic test.
+- [x] APRS 1200 baud AFSK: Bell 202 demod (quadrature discriminator + NRZI
+      bit clock), HDLC bit/frame sync + destuffing, CRC-16 X.25, AX.25 UI
+      decode, position/weather/object/message/telemetry parser; synthetic test.
 - [ ] SSTV: VIS detection + Martin/Scottie modes, RGB line decode to image
       buffer, gallery hook; synthetic test.
 - [ ] WEFAX: 120/240 LPM, IOC 576, start/stop tone handling, grayscale image

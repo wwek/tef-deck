@@ -33,4 +33,11 @@
   `@IQ,lowif12,12` stereo IQ/IF source (placeholder status until stereo ingest
   + OFDM decoder), documented DRM+ as external-SDR only. Tests expanded to
   158 checks. Verified desktop build + ctest + Android assembleDebug.
-- Next: Phase 1 APRS 1200 baud AFSK decoder; then DRM30 stereo ingest/OFDM.
+- 2026-12-30 slot 4: implemented APRS / AX.25 1200 baud AFSK decoder
+  (`AprsDecoder`): quadrature tone discriminator around 1700 Hz with mark/space
+  hysteresis, NRZI bit clock recovery, HDLC flag/bit-unstuffing/abort handling,
+  CRC-16 X.25, AX.25 UI address/control/PID parsing, and APRS position
+  (uncompressed/compressed), weather, object/item, message/ack/rej, telemetry
+  and status parsers with station/message tables. Synthetic 6-frame Bell 202
+  AFSK test passes (166 checks). Verified desktop build + ctest.
+- Next: Phase 1 SSTV or WEFAX decoder; then DRM30 stereo ingest/OFDM.

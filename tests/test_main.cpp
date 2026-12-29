@@ -722,6 +722,189 @@ void testNavtexDecoder()
           "NAVTEX status baud/shift", st.status);
 }
 
+void testAprsDecoder()
+{
+    auto buildAx25 = [](const std::string& dest, int dest_ssid,
+                        const std::string& src, int src_ssid,
+                        const std::vector<std::string>& path,
+                        const std::string& info) {
+        std::vector<uint8_t> bytes;
+        auto appendAddr = [&bytes](const std::string& call, int ssid, bool last,
+                                   bool has_repeated) {
+            for (size_t i = 0; i < 6; ++i) {
+                const char c = i < call.size() ? call[i] : ' ';
+                bytes.push_back(static_cast<uint8_t>(static_cast<unsigned char>(c) << 1));
+            }
+            uint8_t b = static_cast<uint8_t>(0x60 | ((ssid & 0x0F) << 1) |
+                                             (has_repeated ? 0x80 : 0) |
+                                             (last ? 1 : 0));
+            bytes.push_back(b);
+        };
+        const bool no_path = path.empty();
+        appendAddr(dest, dest_ssid, false, false);
+        appendAddr(src, src_ssid, no_path, false);
+        for (size_t i = 0; i < path.size(); ++i) {
+            std::string p = path[i];
+            bool repeated = false;
+            if (!p.empty() && p.back() == '*') {
+                repeated = true;
+                p.pop_back();
+            }
+            int ssid = 0;
+            const size_t dash = p.find('-');
+            if (dash != std::string::npos) {
+                ssid = std::stoi(p.substr(dash + 1));
+                p = p.substr(0, dash);
+            }
+            appendAddr(p, ssid, i + 1 == path.size(), repeated);
+        }
+        bytes.push_back(0x03);
+        bytes.push_back(0xF0);
+        for (char c : info) {
+            bytes.push_back(static_cast<uint8_t>(static_cast<unsigned char>(c) & 0x7F));
+        }
+        uint16_t crc = 0xFFFF;
+        for (uint8_t b : bytes) {
+            crc ^= static_cast<uint16_t>(b);
+            for (int j = 0; j < 8; ++j) {
+                if ((crc & 1U) != 0) {
+                    crc = static_cast<uint16_t>((crc >> 1) ^ 0x8408U);
+                } else {
+                    crc = static_cast<uint16_t>(crc >> 1);
+                }
+            }
+        }
+        crc = static_cast<uint16_t>(~crc & 0xFFFFU);
+        bytes.push_back(static_cast<uint8_t>(crc & 0xFF));
+        bytes.push_back(static_cast<uint8_t>((crc >> 8) & 0xFF));
+        return bytes;
+    };
+
+    std::vector<std::vector<uint8_t>> frames;
+    frames.push_back(buildAx25(
+        "APRS", 0, "N0CALL", 9, {"WIDE1-1*", "WIDE2-1"},
+        "!2301.00N/11412.00E_TEST COMMENT"));
+    frames.push_back(buildAx25(
+        "APRS", 0, "N0CALL", 9, {"WIDE1-1*"},
+        "!2301.00N/11412.00E_g005t068r000p000P000h55b10132"));
+    frames.push_back(buildAx25(
+        "APRS", 0, "N0CALL", 9, {"WIDE1-1*"},
+        ":TEST     :HELLO{12"));
+    frames.push_back(buildAx25(
+        "APRS", 0, "BA1ABC", 0, {},
+        ":N0CALL   :ack12"));
+    frames.push_back(buildAx25(
+        "APRS", 0, "N0CALL", 9, {"WIDE1-1*"},
+        ";OBJECT   *123456z2301.00N/11412.00E>Obj"));
+    frames.push_back(buildAx25(
+        "APRS", 0, "N0CALL", 9, {"WIDE1-1*"},
+        "T#123,456,789,000,000,000#10101"));
+
+    // HDLC bitstream: preamble flags, then each frame bracketed by flags.
+    std::vector<uint8_t> bits;
+    auto pushFlag = [&bits]() {
+        for (int j = 7; j >= 0; --j) {
+            bits.push_back(static_cast<uint8_t>((0x7E >> j) & 1));
+        }
+    };
+    for (int i = 0; i < 6; ++i) {
+        pushFlag();
+    }
+    for (const auto& frame : frames) {
+        pushFlag();
+        int ones = 0;
+        for (uint8_t byte : frame) {
+            for (int j = 0; j < 8; ++j) {
+                const uint8_t bit = static_cast<uint8_t>((byte >> j) & 1);
+                bits.push_back(bit);
+                if (bit != 0) {
+                    ++ones;
+                    if (ones == 5) {
+                        bits.push_back(0);
+                        ones = 0;
+                    }
+                } else {
+                    ones = 0;
+                }
+            }
+        }
+        pushFlag();
+    }
+
+    // Bell 202 AFSK: mark 1200 Hz, space 2200 Hz, NRZI, 1200 baud.
+    const double sr = 48000.0;
+    const int bit_samples = 40;
+    std::vector<float> audio;
+    audio.reserve(bits.size() * static_cast<size_t>(bit_samples));
+    double phase = 0.0;
+    double freq = 1200.0;
+    for (uint8_t bit : bits) {
+        if (bit == 0) {
+            freq = freq == 1200.0 ? 2200.0 : 1200.0;
+        }
+        for (int s = 0; s < bit_samples; ++s) {
+            audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+            phase += 2.0 * 3.14159265358979323846 * freq / sr;
+        }
+    }
+
+    decode::AprsDecoder aprs;
+    aprs.process(audio.data(), audio.size(), 48000);
+    check(aprs.framesOk() == 6 && aprs.crcErrors() == 0 && aprs.droppedFrames() == 0,
+          "APRS decodes 6 AX.25 frames",
+          "ok=" + std::to_string(aprs.framesOk()) +
+              " crc=" + std::to_string(aprs.crcErrors()) +
+              " drop=" + std::to_string(aprs.droppedFrames()));
+    const auto& stations = aprs.stations();
+    const decode::AprsStation* pos_station = nullptr;
+    const decode::AprsStation* obj_station = nullptr;
+    for (const auto& st : stations) {
+        if (st.key == "N0CALL-9") {
+            pos_station = &st;
+        }
+        if (st.key == "obj:OBJECT") {
+            obj_station = &st;
+        }
+    }
+    check(pos_station != nullptr && pos_station->has_position &&
+              std::fabs(pos_station->position.lat - (23.0 + 1.0 / 60.0)) < 1e-4 &&
+              std::fabs(pos_station->position.lon - (114.0 + 12.0 / 60.0)) < 1e-4 &&
+              pos_station->position.symbol == '_',
+          "APRS position parsed");
+    check(pos_station != nullptr && pos_station->has_weather &&
+              pos_station->weather.has_temp_f && pos_station->weather.temp_f == 68 &&
+              pos_station->weather.has_humidity && pos_station->weather.humidity == 55 &&
+              pos_station->weather.has_gust_mph && pos_station->weather.gust_mph == 5 &&
+              pos_station->weather.has_pressure_hpa &&
+              std::fabs(pos_station->weather.pressure_hpa - 1013.2) < 0.01,
+          "APRS weather parsed");
+    check(obj_station != nullptr && obj_station->object &&
+              obj_station->owner == "N0CALL-9" && obj_station->has_position &&
+              obj_station->position.comment == "Obj",
+          "APRS object parsed", obj_station ? obj_station->position.comment : "");
+    const auto& messages = aprs.messages();
+    check(messages.size() == 2 &&
+              messages[0].from == "N0CALL-9" && messages[0].to == "TEST" &&
+              messages[0].text == "HELLO" && messages[0].msg_id == "12" &&
+              messages[0].kind == "msg" && messages[1].kind == "ack",
+          "APRS messages parsed",
+          std::to_string(messages.size()) +
+              (messages.empty() ? "" : (" " + messages[0].kind + ":" + messages[0].text)));
+    const auto& last = aprs.lastPacket();
+    check(last.has_telemetry && last.telemetry.analog.size() == 6 &&
+              last.telemetry.analog[0] == 123 && last.telemetry.digital == "10101",
+          "APRS telemetry parsed", last.telemetry.digital);
+    const std::string decoded = aprs.text();
+    check(decoded.find("N0CALL-9>APRS,WIDE1-1*,WIDE2-1:") != std::string::npos &&
+              decoded.find("{weather:") != std::string::npos &&
+              decoded.find("HB9?") == std::string::npos,
+          "APRS text output", decoded.substr(0, 120));
+    const auto st = aprs.status();
+    check(std::fabs(st.baud - 1200.0) < 0.01 && std::fabs(st.shift_hz - 1000.0) < 0.5 &&
+              st.status.find("ok=6") != std::string::npos,
+          "APRS status baud/shift/count", st.status);
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -926,6 +1109,7 @@ int main()
     testRttyDecoder();
     testPsk31Decoder();
     testNavtexDecoder();
+    testAprsDecoder();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

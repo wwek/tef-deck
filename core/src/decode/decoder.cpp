@@ -3245,6 +3245,465 @@ bool WefaxDecoder::takeCompletedImage(WefaxImage* out)
     return true;
 }
 
+// --- WSPR ---
+
+namespace {
+
+const int kWsprSync[162] = {
+    1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1,
+    0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+    1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1,
+    1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0,
+};
+static_assert(sizeof(kWsprSync) / sizeof(kWsprSync[0]) == 162, "WSPR sync length");
+
+constexpr uint32_t kWsprPoly0 = 0xF2D05351U;
+constexpr uint32_t kWsprPoly1 = 0xE4613C47U;
+constexpr const char* kWsprCallChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ";
+constexpr double kWsprBinHz = 375.0 / 4096.0;
+constexpr int kWsprBinSpacing = 16;
+
+uint32_t wsprParity32(uint32_t v)
+{
+    v ^= v >> 16;
+    v ^= v >> 8;
+    v ^= v >> 4;
+    v &= 0x0fU;
+    return (0x6996U >> v) & 1U;
+}
+
+int wsprReverse8(int v)
+{
+    int r = 0;
+    for (int i = 0; i < 8; ++i) {
+        r = (r << 1) | ((v >> i) & 1);
+    }
+    return r;
+}
+
+bool wsprUnpack(const int* bits, std::string* callsign, std::string* locator, int* power_out)
+{
+    uint32_t call = 0;
+    for (int i = 0; i < 28; ++i) {
+        call = (call * 2U + static_cast<uint32_t>(bits[i] & 1)) & 0xFFFFFFFFU;
+    }
+    uint32_t locpow = 0;
+    for (int i = 28; i < 50; ++i) {
+        locpow = (locpow * 2U + static_cast<uint32_t>(bits[i] & 1)) & 0xFFFFFFFFU;
+    }
+    uint32_t x = call;
+    int ci[6];
+    ci[5] = static_cast<int>(x % 27U) + 10;
+    x /= 27U;
+    ci[4] = static_cast<int>(x % 27U) + 10;
+    x /= 27U;
+    ci[3] = static_cast<int>(x % 27U) + 10;
+    x /= 27U;
+    ci[2] = static_cast<int>(x % 10U);
+    x /= 10U;
+    ci[1] = static_cast<int>(x % 36U);
+    ci[0] = static_cast<int>(x / 36U);
+    const size_t call_chars_len = std::strlen(kWsprCallChars);
+    std::string call_text;
+    for (int i = 0; i < 6; ++i) {
+        if (ci[i] < 0 || static_cast<size_t>(ci[i]) >= call_chars_len) {
+            return false;
+        }
+        call_text.push_back(kWsprCallChars[ci[i]]);
+    }
+    // Trim leading and trailing spaces.
+    size_t b = 0;
+    while (b < call_text.size() && call_text[b] == ' ') {
+        ++b;
+    }
+    size_t e = call_text.size();
+    while (e > b && call_text[e - 1] == ' ') {
+        --e;
+    }
+    call_text = call_text.substr(b, e - b);
+    if (call_text.empty()) {
+        return false;
+    }
+
+    const int power = static_cast<int>(locpow & 127U) - 64;
+    if (power < 0 || power > 60) {
+        return false;
+    }
+    const uint32_t locator_val = locpow / 128U;
+    const int d = static_cast<int>(locator_val % 10U);
+    const uint32_t m = (locator_val - static_cast<uint32_t>(d)) / 10U;
+    const int b_letter = static_cast<int>(m % 18U);
+    const uint32_t n = (m - static_cast<uint32_t>(b_letter)) / 18U;
+    const int xx = 179 - static_cast<int>(n);
+    const int c = xx % 10;
+    const int a = (xx - c) / 10;
+    if (a < 0 || a > 17 || b_letter < 0 || b_letter > 17 || c < 0 || c > 9 ||
+        d < 0 || d > 9) {
+        return false;
+    }
+    std::string loc_text;
+    loc_text.push_back(static_cast<char>('A' + a));
+    loc_text.push_back(static_cast<char>('A' + b_letter));
+    loc_text.push_back(static_cast<char>('0' + c));
+    loc_text.push_back(static_cast<char>('0' + d));
+    *callsign = call_text;
+    *locator = loc_text;
+    *power_out = power;
+    return true;
+}
+
+} // namespace
+
+uint64_t wsprNextSlotStartMs(uint64_t now_ms)
+{
+    const uint64_t period_ms = 120000U;
+    uint64_t candidate = (now_ms / period_ms) * period_ms + 1000U;
+    if (now_ms > candidate + 500U) {
+        candidate += period_ms;
+    }
+    return candidate;
+}
+
+WsprDecodeOutput wsprDecodeSlot(const float* samples, size_t count, uint32_t sample_rate)
+{
+    WsprDecodeOutput output;
+    if (samples == nullptr || sample_rate != 48000U) {
+        output.error = "WSPR needs 48000 Hz audio";
+        return output;
+    }
+    const size_t slot_len = 162U * 256U * 128U;
+    if (count < slot_len) {
+        output.error = "audio length too short for WSPR slot";
+        return output;
+    }
+    const size_t base_len = 162U * 256U;
+    std::vector<float> bi(base_len, 0.0f);
+    std::vector<float> bq(base_len, 0.0f);
+    float cos_tab[32];
+    float sin_tab[32];
+    for (int i = 0; i < 32; ++i) {
+        const double ang = 2.0 * kPi * static_cast<double>(i) / 32.0;
+        cos_tab[i] = static_cast<float>(std::cos(ang));
+        sin_tab[i] = static_cast<float>(std::sin(ang));
+    }
+    const double alpha = 1.0 - std::exp(-2.0 * kPi * 140.0 / 48000.0);
+    double i1 = 0.0, i2 = 0.0, q1 = 0.0, q2 = 0.0;
+    size_t out_idx = 0;
+    for (size_t n = 0; n < slot_len; ++n) {
+        const double x = static_cast<double>(samples[n]);
+        const int idx = static_cast<int>(n & 31U);
+        const double mi = x * cos_tab[idx];
+        const double mq = -x * sin_tab[idx];
+        i1 += (mi - i1) * alpha;
+        i2 += (i1 - i2) * alpha;
+        q1 += (mq - q1) * alpha;
+        q2 += (q1 - q2) * alpha;
+        if ((n & 127U) == 127U) {
+            if (out_idx < base_len) {
+                bi[out_idx] = static_cast<float>(i2);
+                bq[out_idx] = static_cast<float>(q2);
+                ++out_idx;
+            }
+        }
+    }
+
+    constexpr int nfft = 4096;
+    const double bin_hz = kWsprBinHz;
+    std::vector<float> spec(162U * static_cast<size_t>(nfft), 0.0f);
+    std::vector<std::complex<float>> work(static_cast<size_t>(nfft));
+    for (int s = 0; s < 162; ++s) {
+        std::fill(work.begin(), work.end(), std::complex<float>(0.0f, 0.0f));
+        const size_t off = static_cast<size_t>(s) * 256U;
+        for (size_t k = 0; k < 256U; ++k) {
+            work[k] = std::complex<float>(bi[off + k], bq[off + k]);
+        }
+        dsp::fft(work, false);
+        const size_t out_off = static_cast<size_t>(s) * static_cast<size_t>(nfft);
+        for (int b = 0; b < nfft; ++b) {
+            spec[out_off + static_cast<size_t>(b)] =
+                std::norm(work[static_cast<size_t>(b)]);
+        }
+    }
+
+    const int max_c = static_cast<int>(std::floor(100.0 / bin_hz));
+    const int spacing = kWsprBinSpacing;
+    double total_power = 0.0;
+    for (float p : spec) {
+        total_power += p;
+    }
+    const double avg_bin_power = total_power / static_cast<double>(162U * nfft);
+
+    struct Peak {
+        int c;
+        int score;
+        double power;
+    };
+    std::vector<Peak> peaks;
+    const int min_peak_score = 84;
+    for (int c = -max_c; c <= max_c; ++c) {
+        int score = 0;
+        double cand_power = 0.0;
+        for (int s = 0; s < 162; ++s) {
+            const size_t off = static_cast<size_t>(s) * static_cast<size_t>(nfft);
+            double bp = -1.0;
+            int bt = 0;
+            for (int k = 0; k < 4; ++k) {
+                int b = (c + k * spacing) % nfft;
+                if (b < 0) {
+                    b += nfft;
+                }
+                const double p = spec[off + static_cast<size_t>(b)];
+                if (p > bp) {
+                    bp = p;
+                    bt = k;
+                }
+            }
+            cand_power += bp;
+            if ((bt & 1) == kWsprSync[s]) {
+                ++score;
+            }
+        }
+        if (score >= min_peak_score) {
+            peaks.push_back(Peak{c, score, cand_power});
+        }
+    }
+    std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        return a.power > b.power;
+    });
+    output.peaks = static_cast<int>(peaks.size());
+
+    std::vector<uint8_t> coded(162, 0);
+    uint8_t data_bits[162];
+    int msg_bits[81];
+    struct Candidate {
+        bool ok = false;
+        bool has_msg = false;
+        WsprResult result;
+        int sync = 0;
+        double base_freq = 0.0;
+        int parity_ok = 0;
+        int tail_ones = 0;
+        double snr_est = 0.0;
+    };
+    auto tryCandidate = [&](int c, int score) {
+        Candidate cand;
+        double sig_sum = 0.0;
+        for (int s = 0; s < 162; ++s) {
+            const size_t off = static_cast<size_t>(s) * static_cast<size_t>(nfft);
+            const int sync_bit = kWsprSync[s];
+            int b0 = (c + sync_bit * spacing) % nfft;
+            if (b0 < 0) {
+                b0 += nfft;
+            }
+            int b1 = (c + (sync_bit + 2) * spacing) % nfft;
+            if (b1 < 0) {
+                b1 += nfft;
+            }
+            const double p0 = spec[off + static_cast<size_t>(b0)];
+            const double p1 = spec[off + static_cast<size_t>(b1)];
+            if (p1 > p0) {
+                data_bits[s] = 1;
+                sig_sum += p1;
+            } else {
+                data_bits[s] = 0;
+                sig_sum += p0;
+            }
+        }
+        int src = 0;
+        for (int i = 0; i < 256 && src < 162; ++i) {
+            const int dest = wsprReverse8(i);
+            if (dest < 162) {
+                coded[static_cast<size_t>(src)] = data_bits[dest];
+                ++src;
+            }
+        }
+        uint32_t reg = 0;
+        int parity_ok = 0;
+        for (int i = 0; i < 81; ++i) {
+            const uint32_t c1 = coded[static_cast<size_t>(2 * i)];
+            const uint32_t c2 = coded[static_cast<size_t>(2 * i + 1)];
+            const uint32_t known = (reg << 1) & 0xFFFFFFFFU;
+            const uint32_t p1 = wsprParity32(known & kWsprPoly0);
+            const uint32_t p2 = wsprParity32(known & kWsprPoly1);
+            const uint32_t b = c1 ^ p1;
+            if ((p2 ^ b) == c2) {
+                ++parity_ok;
+            }
+            reg = (known | b) & 0xFFFFFFFFU;
+            msg_bits[i] = static_cast<int>(b);
+        }
+        int tail_ones = 0;
+        for (int i = 50; i < 81; ++i) {
+            tail_ones += msg_bits[i];
+        }
+        const double avg_sig = sig_sum / 162.0;
+        const double snr_est =
+            10.0 * std::log10(std::max(avg_sig, 1e-12) / std::max(avg_bin_power, 1e-12));
+        const double base_freq = 1500.0 + static_cast<double>(c) * bin_hz;
+        std::string callsign;
+        std::string locator;
+        int power = 0;
+        const bool has_msg = wsprUnpack(msg_bits, &callsign, &locator, &power);
+        cand.ok = has_msg && score >= 88 && parity_ok >= 50 && tail_ones <= 12;
+        cand.has_msg = has_msg;
+        cand.sync = score;
+        cand.base_freq = base_freq;
+        cand.parity_ok = parity_ok;
+        cand.tail_ones = tail_ones;
+        cand.snr_est = snr_est;
+        if (has_msg) {
+            cand.result.callsign = callsign;
+            cand.result.locator = locator;
+            cand.result.power_dbm = power;
+            cand.result.base_freq_hz = base_freq;
+            cand.result.sync = score;
+            cand.result.parity_ok = parity_ok;
+            cand.result.snr_est_db = snr_est;
+        }
+        return cand;
+    };
+
+    const int min_sep_bins = 40;
+    int tried = 0;
+    bool have_best = false;
+    int best_sync = 0;
+    double best_freq = 0.0;
+    std::vector<int> tried_centers;
+    for (const Peak& pk : peaks) {
+        if (tried >= 60) {
+            break;
+        }
+        bool near = false;
+        for (int tc : tried_centers) {
+            if (std::abs(tc - pk.c) < min_sep_bins) {
+                near = true;
+                break;
+            }
+        }
+        if (near) {
+            continue;
+        }
+        tried_centers.push_back(pk.c);
+        ++tried;
+        Candidate cand = tryCandidate(pk.c, pk.score);
+        if (!have_best || cand.sync > best_sync) {
+            have_best = true;
+            best_sync = cand.sync;
+            best_freq = cand.base_freq;
+        }
+        if (cand.ok && cand.has_msg) {
+            bool seen = false;
+            for (const WsprResult& existing : output.results) {
+                if (existing.callsign == cand.result.callsign) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) {
+                output.results.push_back(cand.result);
+            }
+        }
+    }
+    output.tried = tried;
+    output.best_sync = best_sync;
+    output.best_freq_hz = best_freq;
+    std::sort(output.results.begin(), output.results.end(),
+              [](const WsprResult& a, const WsprResult& b) {
+                  return a.base_freq_hz < b.base_freq_hz;
+              });
+    return output;
+}
+
+WsprDecoder::WsprDecoder()
+    : Decoder(DecoderMode::WSPR)
+{
+    reset();
+}
+
+void WsprDecoder::reset()
+{
+    running_ = false;
+    std::vector<float>().swap(slot_buffer_);
+    fill_ = 0;
+    slots_decoded_ = 0;
+    last_slot_results_ = 0;
+    results_.clear();
+}
+
+void WsprDecoder::decodeCollectedSlot()
+{
+    const WsprDecodeOutput output =
+        wsprDecodeSlot(slot_buffer_.data(), slot_buffer_.size(), 48000U);
+    results_ = output.results;
+    last_slot_results_ = static_cast<int>(results_.size());
+    ++slots_decoded_;
+    if (!output.error.empty()) {
+        appendText("WSPR error: " + output.error + "\n");
+        return;
+    }
+    for (const WsprResult& item : results_) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "%s %s %d dBm  |  %.1f Hz  sync %d/162  SNR~%.1f dB\n",
+                      item.callsign.c_str(), item.locator.c_str(), item.power_dbm,
+                      item.base_freq_hz, item.sync, item.snr_est_db);
+        appendText(buf);
+    }
+    if (results_.empty() && output.best_sync > 0) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "WSPR no decode: sync %d/162 %.1f Hz\n",
+                      output.best_sync, output.best_freq_hz);
+        appendText(buf);
+    }
+}
+
+void WsprDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0 || sample_rate != 48000U) {
+        return;
+    }
+    if (slot_buffer_.empty()) {
+        slot_buffer_.assign(slotSamples(), 0.0f);
+    }
+    running_ = true;
+    size_t offset = 0;
+    while (offset < count) {
+        const size_t remaining = slotSamples() - fill_;
+        const size_t chunk = std::min(remaining, count - offset);
+        std::memcpy(slot_buffer_.data() + fill_, mono + offset, chunk * sizeof(float));
+        fill_ += chunk;
+        offset += chunk;
+        if (fill_ >= slotSamples()) {
+            decodeCollectedSlot();
+            fill_ = 0;
+        }
+    }
+}
+
+DecoderStatus WsprDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::WSPR;
+    st.running = running_;
+    st.tone_hz = 1500.0;
+    st.baud = 1.46484375;
+    if (!running_) {
+        st.status = "idle";
+    } else if (slots_decoded_ > 0 && fill_ == 0) {
+        st.status = "decoded " + std::to_string(last_slot_results_) +
+                    " in last slot (slots=" + std::to_string(slots_decoded_) + ")";
+    } else {
+        const int pct = static_cast<int>(fill_ * 100U / slotSamples());
+        st.status = "collecting " + std::to_string(pct) + "% (slot 110.6 s)";
+    }
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -3253,7 +3712,7 @@ DecoderEngine::DecoderEngine()
     rtty_ = std::make_unique<RttyDecoder>();
     psk31_ = std::make_unique<Psk31Decoder>();
     navtex_ = std::make_unique<NavtexDecoder>();
-    placeholder_wspr_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WSPR, "WSPR decoder pending");
+    wspr_ = std::make_unique<WsprDecoder>();
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
     aprs_ = std::make_unique<AprsDecoder>();
     sstv_ = std::make_unique<SstvDecoder>();
@@ -3269,7 +3728,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::RTTY: return rtty_.get();
     case DecoderMode::PSK31: return psk31_.get();
     case DecoderMode::NAVTEX: return navtex_.get();
-    case DecoderMode::WSPR: return placeholder_wspr_.get();
+    case DecoderMode::WSPR: return wspr_.get();
     case DecoderMode::FT8: return placeholder_ft8_.get();
     case DecoderMode::APRS: return aprs_.get();
     case DecoderMode::SSTV: return sstv_.get();

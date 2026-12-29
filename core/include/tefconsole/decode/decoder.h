@@ -621,6 +621,55 @@ private:
     uint32_t image_counter_ = 0;
 };
 
+struct WsprResult {
+    std::string callsign;
+    std::string locator;
+    int power_dbm = 0;
+    double base_freq_hz = 0.0;
+    int sync = 0;
+    int parity_ok = 0;
+    double snr_est_db = 0.0;
+};
+
+struct WsprDecodeOutput {
+    std::vector<WsprResult> results;
+    int peaks = 0;
+    int tried = 0;
+    int best_sync = 0;
+    double best_freq_hz = 0.0;
+    std::string error;
+};
+
+// WSPR: 162-symbol 4-FSK slot at 48000 Hz (110.592 s), 162-bit sync vector,
+// convolutional K=32 decoding, callsign/locator/power unpack.
+WsprDecodeOutput wsprDecodeSlot(const float* samples, size_t count, uint32_t sample_rate);
+// UTC even-minute slot start (at second 1) for WSPR.
+uint64_t wsprNextSlotStartMs(uint64_t now_ms);
+
+// Streaming WSPR decoder: collects one 110.592 s slot at 48 kHz then decodes
+// it into a decoded-message list.
+class WsprDecoder final : public Decoder {
+public:
+    WsprDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    const std::vector<WsprResult>& results() const { return results_; }
+    uint64_t slotsDecoded() const { return slots_decoded_; }
+    size_t slotFill() const { return fill_; }
+    static constexpr size_t slotSamples() { return 162U * 256U * 128U; }
+
+private:
+    void decodeCollectedSlot();
+
+    std::vector<float> slot_buffer_;
+    size_t fill_ = 0;
+    uint64_t slots_decoded_ = 0;
+    int last_slot_results_ = 0;
+    std::vector<WsprResult> results_;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -644,7 +693,7 @@ private:
     std::unique_ptr<RttyDecoder> rtty_;
     std::unique_ptr<Psk31Decoder> psk31_;
     std::unique_ptr<NavtexDecoder> navtex_;
-    std::unique_ptr<Decoder> placeholder_wspr_;
+    std::unique_ptr<WsprDecoder> wspr_;
     std::unique_ptr<Decoder> placeholder_ft8_;
     std::unique_ptr<AprsDecoder> aprs_;
     std::unique_ptr<SstvDecoder> sstv_;

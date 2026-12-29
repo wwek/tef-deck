@@ -53,4 +53,12 @@
   grayscale image buffer and `takeCompletedImage()` gallery hook. Synthetic
   120 LPM 4-line and 240 LPM 1-line tests pass (189 checks). Verified desktop
   build + ctest.
-- Next: Phase 1 FT8/WSPR or DRM30 stereo ingest/OFDM; Decoder UI panels.
+- 2026-12-30 slot 7: implemented WSPR decoder (`WsprDecoder` + `wsprDecodeSlot`):
+  48 kHz quadrature downconvert/decimate to 375 Hz, 162x4096-pt FFT symbol
+  spectra, sync-vector candidate search, bit-reversal deinterleave, K=32
+  convolutional parity decode, callsign/locator/power unpack, streaming
+  110.592 s slot collector, UTC even-minute+1s slot scheduler and decoded
+  message text. Synthetic "K1ABC FN42 30 dBm" slot decodes with sync 162/162,
+  parity 81/81 (194 checks). Verified desktop build + ctest.
+- Next: FT8 (vendor ft8_lib when source available) or DRM30 stereo ingest/OFDM;
+  Decoder UI panels.

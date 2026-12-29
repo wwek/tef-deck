@@ -52,8 +52,13 @@ Work rules for each nightly slot:
 - [x] WEFAX: 120/240 LPM (plus 60 LPM), IOC 576 (1809 px/line), 300 Hz
       start tone, 1500-2300 Hz grayscale scan, 450 Hz stop tone with partial
       tail line discard, grayscale image buffer + gallery hook; synthetic test.
-- [ ] FT8/WSPR: evaluate vendoring ft8_lib C sources or WASM-free C port;
-      15 s / 2 min UTC slot scheduler and decoded-message list; synthetic test.
+- [x] WSPR: 162-symbol 4-FSK slot decoder (48 kHz, 110.592 s), sync-vector
+      FFT candidate search, K=32 convolutional parity decoding, callsign/
+      locator/power unpack, streaming slot collector, UTC even-minute scheduler
+      (`wsprNextSlotStartMs`), decoded-message list; synthetic test.
+- [ ] FT8: vendor MIT ft8_lib C sources into `third_party/` (no source
+      available offline this round) or implement compatible 8-GFSK/CRC/LDPC
+      decoder; 15 s UTC slot scheduler and decoded-message list; synthetic test.
 - [ ] DRM30 decoder: OFDM acquisition + FAC/SDC/MSC on IQ/IF stereo source
       (12 kHz low-IF or L=I/R=Q); prerequisite: stereo ingest in ConsoleEngine
       and Android AudioRecord; DRM+ (~96 kHz) stays external-SDR only.

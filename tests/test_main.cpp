@@ -1155,6 +1155,144 @@ void testWefaxDecoder()
           "lines=" + std::to_string(wefax240.linesReceived()));
 }
 
+void testWsprDecoder()
+{
+    check(decode::wsprNextSlotStartMs(0) == 1000U &&
+              decode::wsprNextSlotStartMs(1400) == 1000U &&
+              decode::wsprNextSlotStartMs(1501) == 121000U &&
+              decode::wsprNextSlotStartMs(60000) == 121000U &&
+              decode::wsprNextSlotStartMs(121000) == 121000U &&
+              decode::wsprNextSlotStartMs(121501) == 241000U,
+          "WSPR UTC even-minute slot scheduler");
+
+    static const int kSync[162] = {
+        1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1,
+        0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+        1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1,
+        1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1,
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0,
+    };
+    auto parity32 = [](uint32_t v) {
+        v ^= v >> 16;
+        v ^= v >> 8;
+        v ^= v >> 4;
+        v &= 0x0fU;
+        return (0x6996U >> v) & 1U;
+    };
+    auto reverse8 = [](int v) {
+        int r = 0;
+        for (int i = 0; i < 8; ++i) {
+            r = (r << 1) | ((v >> i) & 1);
+        }
+        return r;
+    };
+    auto callIndex = [](char ch) -> int {
+        static const char* chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ";
+        const char* p = std::strchr(chars, ch);
+        return p != nullptr ? static_cast<int>(p - chars) : -1;
+    };
+
+    const std::string call6 = " K1ABC";
+    int ci[6];
+    for (int i = 0; i < 6; ++i) {
+        ci[i] = callIndex(call6[static_cast<size_t>(i)]);
+    }
+    uint64_t call_val = static_cast<uint64_t>(ci[0]);
+    call_val = call_val * 36U + static_cast<uint64_t>(ci[1]);
+    call_val = call_val * 10U + static_cast<uint64_t>(ci[2]);
+    call_val = call_val * 27U + static_cast<uint64_t>(ci[3] - 10);
+    call_val = call_val * 27U + static_cast<uint64_t>(ci[4] - 10);
+    call_val = call_val * 27U + static_cast<uint64_t>(ci[5] - 10);
+    const int loc_a = 'F' - 'A';
+    const int loc_b = 'N' - 'A';
+    const int loc_c = 4;
+    const int loc_d = 2;
+    const int xx = loc_a * 10 + loc_c;
+    const int n = 179 - xx;
+    const int m = n * 18 + loc_b;
+    const int locator_val = m * 10 + loc_d;
+    const int power = 30;
+    const uint64_t locpow = static_cast<uint64_t>(locator_val) * 128U + (power + 64);
+
+    int msg_bits[81];
+    for (int i = 0; i < 28; ++i) {
+        msg_bits[i] = static_cast<int>((call_val >> (27 - i)) & 1U);
+    }
+    for (int i = 0; i < 22; ++i) {
+        msg_bits[28 + i] = static_cast<int>((locpow >> (21 - i)) & 1U);
+    }
+    for (int i = 50; i < 81; ++i) {
+        msg_bits[i] = 0;
+    }
+    uint8_t coded[162];
+    uint32_t reg = 0;
+    for (int i = 0; i < 81; ++i) {
+        const uint32_t known = (reg << 1) & 0xFFFFFFFFU;
+        const uint32_t p1 = parity32(known & 0xF2D05351U);
+        const uint32_t p2 = parity32(known & 0xE4613C47U);
+        const uint32_t b = static_cast<uint32_t>(msg_bits[i] & 1);
+        coded[2 * i] = static_cast<uint8_t>(b ^ p1);
+        coded[2 * i + 1] = static_cast<uint8_t>(b ^ p2);
+        reg = (known | b) & 0xFFFFFFFFU;
+    }
+    uint8_t data_bits[162] = {};
+    int src = 0;
+    for (int i = 0; i < 256 && src < 162; ++i) {
+        const int dest = reverse8(i);
+        if (dest < 162) {
+            data_bits[dest] = coded[src++];
+        }
+    }
+
+    const double sr = 48000.0;
+    const double two_pi = 2.0 * 3.14159265358979323846;
+    const double bin_hz = 375.0 / 4096.0;
+    const double base_freq = 1500.0 + 100.0 * bin_hz;
+    const double tone_spacing = 1.46484375;
+    const size_t slot_len = 162U * 256U * 128U;
+    std::vector<float> audio(slot_len);
+    double phase = 0.0;
+    size_t pos = 0;
+    for (int s = 0; s < 162; ++s) {
+        const int tone = kSync[s] + 2 * data_bits[s];
+        const double freq = base_freq + static_cast<double>(tone) * tone_spacing;
+        const size_t symbol_samples = 32768U;
+        const double step = two_pi * freq / sr;
+        const double amp = 0.7;
+        for (size_t k = 0; k < symbol_samples && pos < slot_len; ++k) {
+            audio[pos++] = static_cast<float>(amp * std::cos(phase));
+            phase += step;
+        }
+    }
+
+    decode::WsprDecoder wspr;
+    wspr.process(audio.data(), audio.size(), 48000);
+    check(wspr.slotsDecoded() == 1 && wspr.results().size() == 1,
+          "WSPR slot decoded",
+          "slots=" + std::to_string(wspr.slotsDecoded()) +
+              " results=" + std::to_string(wspr.results().size()) +
+              " status=" + wspr.status().status);
+    if (!wspr.results().empty()) {
+        const auto& r = wspr.results()[0];
+        check(r.callsign == "K1ABC" && r.locator == "FN42" &&
+                  r.power_dbm == 30 && std::fabs(r.base_freq_hz - base_freq) < 0.1 &&
+                  r.sync == 162 && r.parity_ok == 81 && r.snr_est_db > 0.0,
+              "WSPR callsign/locator/power/freq",
+              r.callsign + " " + r.locator + " " + std::to_string(r.power_dbm) +
+                  " " + std::to_string(r.base_freq_hz) + " sync=" +
+                  std::to_string(r.sync) + " parity=" + std::to_string(r.parity_ok) +
+                  " snr=" + std::to_string(r.snr_est_db));
+    }
+    check(wspr.text().find("K1ABC FN42 30 dBm") != std::string::npos &&
+              wspr.text().find("sync 162/162") != std::string::npos,
+          "WSPR decoded text", wspr.text());
+    const auto st = wspr.status();
+    check(st.status.find("decoded 1") != std::string::npos &&
+              st.status.find("slots=1") != std::string::npos,
+          "WSPR status decoded", st.status);
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1362,6 +1500,7 @@ int main()
     testAprsDecoder();
     testSstvDecoder();
     testWefaxDecoder();
+    testWsprDecoder();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

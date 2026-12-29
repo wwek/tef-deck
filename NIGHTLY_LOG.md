@@ -18,4 +18,12 @@
   purity squelch, 8192-pt FFT auto tone, AFC, SNR estimate; wired into
   DecoderEngine). Added synthetic "CQ PSK31" decode, status, and auto-tone
   tests (140 checks). Verified desktop build + ctest + Android assembleDebug.
-- Next: Phase 1 NAVTEX / SITOR-B decoder.
+- 2026-12-30 slot 2: implemented NAVTEX / SITOR-B decoder (`NavtexDecoder`):
+  100 baud FSK zero-crossing discriminator with auto mark/space detection,
+  bit clock recovery, 7-bit constant-ratio framing with soft-decision parity
+  correction, SITOR-B 5-slot time-diversity phase lock, ITA2 letters/figures,
+  ZCZC ... NNNN message parser with station/serial/type and keyword priority
+  alerts (`NavtexMessage`). Synthetic 3-message test passes (147 checks).
+  Verified desktop build + ctest.
+- Next: mode organization (signal-path vs data-decoder presets) and DRM
+  routing; then Phase 1 APRS.

@@ -69,8 +69,10 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   RMS level.
 - Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot),
   PSK31 (31.25 baud BPSK differential phase/clock tracking, varicode,
-  auto-tone + AFC); NAVTEX/WSPR/FT8/APRS/SSTV/WEFAX are wired UI placeholders
-  to be completed in the overnight plan.
+  auto-tone + AFC), NAVTEX/SITOR-B (100 baud FSK, 7-bit constant-ratio
+  framing, time diversity, ZCZC/NNNN message parser with priority alerts);
+  WSPR/FT8/APRS/SSTV/WEFAX/DRM30 are wired placeholders to be completed in
+  the overnight plan.
 - WAV recorder (PCM16 stereo).
 - Desktop UI: connection toolbar, tuner controls, signal/RDS charts, spectral
   scan, audio capture/monitor/record, spectrum + waterfall, decoder text,

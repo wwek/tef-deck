@@ -200,6 +200,105 @@ private:
     std::vector<float> hann_;
 };
 
+enum class NavtexPriority {
+    Info = 0,
+    Warning,
+    Critical,
+};
+
+struct NavtexMessage {
+    std::string station;
+    char type = '?';
+    std::string serial;
+    std::string body;
+    std::string type_title;
+    NavtexPriority priority = NavtexPriority::Info;
+    int repeats = 1;
+};
+
+// NAVTEX / SITOR-B: 100 baud FSK (mark 1615 / space 1785 Hz by default),
+// 7-bit constant-ratio framing with soft-decision error correction,
+// SITOR-B time diversity across 5 slots, ITA2 letters/figures and
+// ZCZC ... NNNN message parsing with keyword based priority alerts.
+class NavtexDecoder final : public Decoder {
+public:
+    NavtexDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    void setMarkHz(double hz);
+    void setSpaceHz(double hz);
+    void setAutoTone(bool enabled);
+    void setInvert(bool invert);
+
+    const std::vector<NavtexMessage>& messages() const { return messages_; }
+    void clearMessages() { messages_.clear(); }
+    double markHz() const { return mark_hz_; }
+    double spaceHz() const { return space_hz_; }
+
+private:
+    struct Word {
+        uint8_t code = 0;
+        bool raw_valid = false;
+    };
+
+    void processSample(double x, double t, double dt);
+    void processSoft(double soft, double t, double dt);
+    void feedBit(int bit, double soft);
+    bool decodeWord(const double* softs, size_t count, uint8_t* out_code, bool* out_valid) const;
+    void slot(uint8_t code, bool raw_valid);
+    void outputCode(uint8_t code);
+    char translateCode(uint8_t code) const;
+    void feedParser(char ch);
+    void handleMessage(std::string raw);
+    void autoDetectTone();
+
+    double sample_rate_ = 48000.0;
+    double mark_hz_ = 1615.0;
+    double space_hz_ = 1785.0;
+    bool auto_tone_ = true;
+    bool invert_ = false;
+
+    std::vector<uint32_t> freq_hist_;
+    int hist_tick_ = 0;
+    int hist_blocks_ = 0;
+
+    double dc_ = 0.0;
+    double amp_ = 0.01;
+    int sign_ = 1;
+    double prev_y_ = 0.0;
+    double last_cross_time_ = -1.0;
+    double freq_ = 700.0;
+    double freq_smoothed_ = 700.0;
+    double time_ms_ = 0.0;
+    double bit_ms_ = 10.0;
+
+    int prev_line_ = 1;
+    double last_soft_ = 0.0;
+    bool bit_locked_ = false;
+    double next_bit_time_ = 0.0;
+    double last_trans_time_ = -1.0;
+
+    uint64_t total_bits_ = 0;
+    uint8_t shift_ = 0;
+    double softs_[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    size_t soft_count_ = 0;
+    int phase_runs_[7] = {0, 0, 0, 0, 0, 0, 0};
+    int phase_locked_ = -1;
+
+    std::vector<Word> history_;
+    uint64_t slot_index_ = 0;
+    uint32_t block_match_count_[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int emit_phase_ = -1;
+    bool fig_ = false;
+
+    bool rx_active_ = false;
+    std::string rx_buf_;
+    std::vector<NavtexMessage> messages_;
+    size_t block_samples_ = 0;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -222,7 +321,7 @@ private:
     std::unique_ptr<CwDecoder> cw_;
     std::unique_ptr<RttyDecoder> rtty_;
     std::unique_ptr<Psk31Decoder> psk31_;
-    std::unique_ptr<Decoder> placeholder_navtex_;
+    std::unique_ptr<NavtexDecoder> navtex_;
     std::unique_ptr<Decoder> placeholder_wspr_;
     std::unique_ptr<Decoder> placeholder_ft8_;
     std::unique_ptr<Decoder> placeholder_aprs_;

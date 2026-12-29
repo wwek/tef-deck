@@ -34,9 +34,10 @@ Work rules for each nightly slot:
 - [x] PSK31 decoder: 31.25 baud BPSK, differential phase/clock tracking,
       varicode table, auto tone around 1000 Hz + AFC, status SNR; synthetic
       decode + auto-tone tests.
-- [ ] NAVTEX / SITOR-B: 100 baud FSK (mark 1615 / space 1785), 7-bit framing,
-      ZCZC ... NNNN message parser, station/serial/type/keyword alerts;
-      synthetic test.
+- [x] NAVTEX / SITOR-B: 100 baud FSK (mark 1615 / space 1785), 7-bit
+      constant-ratio framing with soft correction, SITOR-B 5-slot time
+      diversity, ITA2 letters/figures, ZCZC ... NNNN message parser,
+      station/serial/type/keyword alerts; synthetic test.
 - [ ] APRS 1200 baud AFSK: Bell 202 demod, HDLC bit/frame sync, AX.25 UI
       decode, position/weather/object/message parser; synthetic test.
 - [ ] SSTV: VIS detection + Martin/Scottie modes, RGB line decode to image

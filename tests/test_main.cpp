@@ -586,6 +586,141 @@ void testPsk31Decoder()
           std::to_string(auto_psk.status().tone_hz));
 }
 
+void testNavtexDecoder()
+{
+    struct NavtexCode {
+        uint8_t code;
+        char ch;
+    };
+    static const NavtexCode kLtrs[] = {
+        {0x47, 'A'}, {0x72, 'B'}, {0x1D, 'C'}, {0x53, 'D'}, {0x56, 'E'}, {0x1B, 'F'},
+        {0x35, 'G'}, {0x69, 'H'}, {0x4D, 'I'}, {0x17, 'J'}, {0x1E, 'K'}, {0x65, 'L'},
+        {0x39, 'M'}, {0x59, 'N'}, {0x71, 'O'}, {0x2D, 'P'}, {0x2E, 'Q'}, {0x55, 'R'},
+        {0x4B, 'S'}, {0x74, 'T'}, {0x4E, 'U'}, {0x3C, 'V'}, {0x27, 'W'}, {0x3A, 'X'},
+        {0x2B, 'Y'}, {0x63, 'Z'}, {0x78, '\n'}, {0x6C, '\n'}, {0x5C, ' '},
+    };
+    static const NavtexCode kFigs[] = {
+        {0x2D, '0'}, {0x2E, '1'}, {0x27, '2'}, {0x56, '3'}, {0x55, '4'}, {0x74, '5'},
+        {0x2B, '6'}, {0x4E, '7'}, {0x4D, '8'}, {0x71, '9'}, {0x17, '\''}, {0x1B, '!'},
+        {0x1D, ':'}, {0x1E, '('}, {0x35, '&'}, {0x39, '.'}, {0x3A, '/'}, {0x3C, '='},
+        {0x47, '-'}, {0x53, '$'}, {0x59, ','}, {0x63, '+'}, {0x65, ')'}, {0x69, '#'},
+        {0x72, '?'}, {0x78, '\n'}, {0x6C, '\n'}, {0x5C, ' '},
+    };
+    auto findCode = [](const NavtexCode* table, size_t count, char ch, uint8_t* out) {
+        for (size_t i = 0; i < count; ++i) {
+            if (table[i].ch == ch) {
+                *out = table[i].code;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const std::string text =
+        "ZCZC SA01 TEST MESSAGE NNNN"
+        "ZCZC EB02 GALE WARNING NNNN"
+        "ZCZC EC03 MAYDAY RELAY NNNN";
+    std::vector<uint8_t> codes;
+    // Preamble uses varied constant-weight codes so the 7-bit phase lock can
+    // only settle on the true character boundary.
+    for (char ch : std::string("NAVTEXPREAMBLEOK")) {
+        uint8_t code = 0;
+        if (findCode(kLtrs, sizeof(kLtrs) / sizeof(kLtrs[0]), ch, &code)) {
+            codes.push_back(code);
+        }
+    }
+    bool fig = false;
+    for (char ch : text) {
+        if (ch >= 'A' && ch <= 'Z') {
+            if (fig) {
+                codes.push_back(0x5A);
+                fig = false;
+            }
+            uint8_t code = 0;
+            if (findCode(kLtrs, sizeof(kLtrs) / sizeof(kLtrs[0]), ch, &code)) {
+                codes.push_back(code);
+            }
+        } else if (ch >= '0' && ch <= '9') {
+            if (!fig) {
+                codes.push_back(0x36);
+                fig = true;
+            }
+            uint8_t code = 0;
+            if (findCode(kFigs, sizeof(kFigs) / sizeof(kFigs[0]), ch, &code)) {
+                codes.push_back(code);
+            }
+        } else if (ch == ' ') {
+            codes.push_back(0x5C);
+        } else if (ch == '\n') {
+            codes.push_back(0x6C);
+        }
+    }
+    while (codes.size() % 5 != 0) {
+        codes.push_back(0x5A);
+    }
+
+    // SITOR-B: blocks of five characters followed by their five repeats.
+    std::vector<uint8_t> slots;
+    for (size_t base = 0; base < codes.size(); base += 5) {
+        const size_t end = std::min(base + 5, codes.size());
+        for (size_t i = base; i < end; ++i) {
+            slots.push_back(codes[i]);
+        }
+        for (size_t i = base; i < end; ++i) {
+            slots.push_back(codes[i]);
+        }
+    }
+
+    const double sr = 48000.0;
+    const int bit_samples = 480; // 100 baud
+    std::vector<float> audio;
+    audio.reserve(slots.size() * 7 * bit_samples);
+    double phase = 0.0;
+    for (uint8_t code : slots) {
+        for (int bi = 6; bi >= 0; --bi) {
+            const int bit = (code >> bi) & 1;
+            const double f = bit ? 1615.0 : 1785.0;
+            for (int s = 0; s < bit_samples; ++s) {
+                audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+                phase += 2.0 * 3.14159265358979323846 * f / sr;
+            }
+        }
+    }
+
+    decode::NavtexDecoder navtex;
+    navtex.setAutoTone(false);
+    navtex.setMarkHz(1615.0);
+    navtex.setSpaceHz(1785.0);
+    navtex.process(audio.data(), audio.size(), 48000);
+
+    const auto& msgs = navtex.messages();
+    check(msgs.size() == 3, "NAVTEX decodes 3 ZCZC messages",
+          std::to_string(msgs.size()));
+    if (msgs.size() == 3) {
+        check(msgs[0].station == "S" && msgs[0].type == 'A' &&
+                  msgs[0].serial == "01" &&
+                  msgs[0].body.find("TEST MESSAGE") != std::string::npos,
+              "NAVTEX message header/body parsed", msgs[0].body);
+        check(msgs[0].priority == decode::NavtexPriority::Warning &&
+                  msgs[0].type_title.find("Navigational") != std::string::npos,
+              "NAVTEX type A parsed as navigational warning");
+        check(msgs[1].station == "E" && msgs[1].type == 'B' &&
+                  msgs[1].priority == decode::NavtexPriority::Warning,
+              "NAVTEX body keyword marks warning");
+        check(msgs[2].station == "E" && msgs[2].type == 'C' &&
+                  msgs[2].priority == decode::NavtexPriority::Critical,
+              "NAVTEX MAYDAY body marks critical");
+    }
+    const std::string decoded = navtex.text();
+    check(decoded.find("ZCZC SA01") != std::string::npos &&
+              decoded.find("NNNN") != std::string::npos,
+          "NAVTEX raw text contains ZCZC/NNNN", decoded);
+    const auto st = navtex.status();
+    check(std::fabs(st.baud - 100.0) < 0.01 && std::fabs(st.shift_hz - 170.0) < 0.5 &&
+              st.running,
+          "NAVTEX status baud/shift", st.status);
+}
+
 void testWavRecorder()
 {
     const std::string path = "/tmp/tef_console_test.wav";
@@ -720,6 +855,7 @@ int main()
     testCwDecoder();
     testRttyDecoder();
     testPsk31Decoder();
+    testNavtexDecoder();
     testWavRecorder();
     testControllerLoopback();
 

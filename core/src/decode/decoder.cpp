@@ -3,6 +3,7 @@
 #include "tefconsole/dsp/spectrum.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -911,6 +912,740 @@ DecoderStatus Psk31Decoder::status() const
     return st;
 }
 
+// --- NAVTEX / SITOR-B ---
+
+namespace {
+
+struct NavtexCodeChar {
+    uint8_t code;
+    char ch;
+};
+
+const NavtexCodeChar kNavtexLtrs[] = {
+    {0x47, 'A'}, {0x72, 'B'}, {0x1D, 'C'}, {0x53, 'D'}, {0x56, 'E'}, {0x1B, 'F'},
+    {0x35, 'G'}, {0x69, 'H'}, {0x4D, 'I'}, {0x17, 'J'}, {0x1E, 'K'}, {0x65, 'L'},
+    {0x39, 'M'}, {0x59, 'N'}, {0x71, 'O'}, {0x2D, 'P'}, {0x2E, 'Q'}, {0x55, 'R'},
+    {0x4B, 'S'}, {0x74, 'T'}, {0x4E, 'U'}, {0x3C, 'V'}, {0x27, 'W'}, {0x3A, 'X'},
+    {0x2B, 'Y'}, {0x63, 'Z'}, {0x78, '\n'}, {0x6C, '\n'}, {0x5C, ' '},
+};
+
+const NavtexCodeChar kNavtexFigs[] = {
+    {0x2D, '0'}, {0x2E, '1'}, {0x27, '2'}, {0x56, '3'}, {0x55, '4'}, {0x74, '5'},
+    {0x2B, '6'}, {0x4E, '7'}, {0x4D, '8'}, {0x71, '9'}, {0x17, '\''}, {0x1B, '!'},
+    {0x1D, ':'}, {0x1E, '('}, {0x35, '&'}, {0x39, '.'}, {0x3A, '/'}, {0x3C, '='},
+    {0x47, '-'}, {0x53, '$'}, {0x59, ','}, {0x63, '+'}, {0x65, ')'}, {0x69, '#'},
+    {0x72, '?'}, {0x78, '\n'}, {0x6C, '\n'}, {0x5C, ' '},
+};
+
+int navtexPopcount7(uint8_t v)
+{
+    int c = 0;
+    uint8_t x = static_cast<uint8_t>(v & 0x7FU);
+    while (x != 0) {
+        c += x & 1;
+        x >>= 1;
+    }
+    return c;
+}
+
+const char* navtexTypeTitle(char type)
+{
+    switch (type) {
+    case 'A': return "Navigational warning";
+    case 'B': return "Meteorological warning";
+    case 'C': return "Ice report";
+    case 'D': return "Search and rescue";
+    case 'E': return "Meteorological forecast";
+    case 'F': return "Pilot service";
+    case 'G': return "AIS service";
+    case 'H': return "LORAN-C";
+    case 'J': return "SATNAV";
+    case 'K': return "Other navigational";
+    default: return "Other message";
+    }
+}
+
+NavtexPriority navtexTypePriority(char type)
+{
+    if (type == 'D') {
+        return NavtexPriority::Critical;
+    }
+    if (type == 'A' || type == 'B' || type == 'K') {
+        return NavtexPriority::Warning;
+    }
+    return NavtexPriority::Info;
+}
+
+std::string navtexUpper(std::string text)
+{
+    for (char& c : text) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return text;
+}
+
+bool navtexHasWord(const std::string& upper, const char* word)
+{
+    const std::string w(word);
+    size_t pos = 0;
+    while ((pos = upper.find(w, pos)) != std::string::npos) {
+        const bool left_ok = pos == 0 ||
+            !std::isalnum(static_cast<unsigned char>(upper[pos - 1]));
+        const size_t end = pos + w.size();
+        const bool right_ok = end >= upper.size() ||
+            !std::isalnum(static_cast<unsigned char>(upper[end]));
+        if (left_ok && right_ok) {
+            return true;
+        }
+        pos = end;
+    }
+    return false;
+}
+
+void navtexTrimRight(std::string& s)
+{
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) {
+        s.pop_back();
+    }
+}
+
+std::string navtexNormalizeBody(const std::string& body)
+{
+    std::vector<std::string> lines;
+    std::string cur;
+    for (char c : body) {
+        if (c == '\n') {
+            navtexTrimRight(cur);
+            lines.push_back(cur);
+            cur.clear();
+        } else if (c != '\r') {
+            cur.push_back(c);
+        }
+    }
+    navtexTrimRight(cur);
+    lines.push_back(cur);
+
+    std::string out;
+    int empty_run = 0;
+    for (const std::string& line : lines) {
+        if (line.empty()) {
+            ++empty_run;
+            if (empty_run > 1) {
+                continue;
+            }
+        } else {
+            empty_run = 0;
+        }
+        if (!out.empty()) {
+            out.push_back('\n');
+        }
+        out += line;
+    }
+    while (!out.empty() && out.back() == '\n') {
+        out.pop_back();
+    }
+    return out;
+}
+
+} // namespace
+
+NavtexDecoder::NavtexDecoder()
+    : Decoder(DecoderMode::NAVTEX)
+{
+    freq_hist_.assign(640, 0);
+    reset();
+}
+
+void NavtexDecoder::reset()
+{
+    running_ = false;
+    std::fill(freq_hist_.begin(), freq_hist_.end(), 0);
+    hist_tick_ = 0;
+    hist_blocks_ = 0;
+    dc_ = 0.0;
+    amp_ = 0.01;
+    sign_ = 1;
+    prev_y_ = 0.0;
+    last_cross_time_ = -1.0;
+    freq_ = 700.0;
+    freq_smoothed_ = 700.0;
+    time_ms_ = 0.0;
+    bit_ms_ = 10.0;
+    prev_line_ = 1;
+    last_soft_ = 0.0;
+    bit_locked_ = false;
+    next_bit_time_ = 0.0;
+    last_trans_time_ = -1.0;
+    total_bits_ = 0;
+    shift_ = 0;
+    std::fill(std::begin(softs_), std::end(softs_), 0.0);
+    soft_count_ = 0;
+    std::fill(std::begin(phase_runs_), std::end(phase_runs_), 0);
+    phase_locked_ = -1;
+    history_.clear();
+    slot_index_ = 0;
+    std::fill(std::begin(block_match_count_), std::end(block_match_count_), 0);
+    emit_phase_ = -1;
+    fig_ = false;
+    rx_active_ = false;
+    rx_buf_.clear();
+    block_samples_ = 0;
+}
+
+void NavtexDecoder::setMarkHz(double hz)
+{
+    mark_hz_ = std::clamp(hz, 200.0, 5000.0);
+}
+
+void NavtexDecoder::setSpaceHz(double hz)
+{
+    space_hz_ = std::clamp(hz, 200.0, 5000.0);
+}
+
+void NavtexDecoder::setAutoTone(bool enabled)
+{
+    auto_tone_ = enabled;
+}
+
+void NavtexDecoder::setInvert(bool invert)
+{
+    invert_ = invert;
+}
+
+bool NavtexDecoder::decodeWord(const double* softs, size_t count, uint8_t* out_code, bool* out_valid) const
+{
+    if (count < 7) {
+        return false;
+    }
+    int bits[7];
+    int ones = 0;
+    for (int i = 0; i < 7; ++i) {
+        bits[i] = softs[i] >= 0.0 ? 1 : 0;
+        ones += bits[i];
+    }
+    bool raw_valid = false;
+    if (ones == 4) {
+        raw_valid = true;
+    } else if (ones == 3) {
+        int idx = -1;
+        double best = -1e300;
+        for (int i = 0; i < 7; ++i) {
+            if (bits[i] == 0 && softs[i] > best) {
+                best = softs[i];
+                idx = i;
+            }
+        }
+        if (idx < 0) {
+            return false;
+        }
+        bits[idx] = 1;
+    } else if (ones == 5) {
+        int idx = -1;
+        double best = 1e300;
+        for (int i = 0; i < 7; ++i) {
+            if (bits[i] == 1 && softs[i] < best) {
+                best = softs[i];
+                idx = i;
+            }
+        }
+        if (idx < 0) {
+            return false;
+        }
+        bits[idx] = 0;
+    } else {
+        return false;
+    }
+    uint8_t code = 0;
+    for (int i = 0; i < 7; ++i) {
+        code = static_cast<uint8_t>((code << 1) | bits[i]);
+    }
+    *out_code = static_cast<uint8_t>(code & 0x7FU);
+    *out_valid = raw_valid;
+    return true;
+}
+
+void NavtexDecoder::slot(uint8_t code, bool raw_valid)
+{
+    // SITOR-B sends every character twice: blocks of five characters are
+    // followed by their five repeats, so matches with the word 5 slots back
+    // are dense during the repeat half (5 consecutive residues mod 10) and
+    // only accidental during the first half. Lock onto the repeat half and
+    // emit each character exactly once.
+    bool match = false;
+    if (history_.size() >= 5) {
+        const Word& prev = history_[0];
+        if (prev.code == code && (prev.raw_valid || raw_valid)) {
+            match = true;
+        }
+    }
+    const uint64_t k = slot_index_;
+    if (match) {
+        ++block_match_count_[k % 10];
+    }
+    if (emit_phase_ < 0 && k + 1 >= 20) {
+        int best_p = -1;
+        uint32_t best_sum = 0;
+        for (int p = 0; p < 10; ++p) {
+            uint32_t sum = 0;
+            for (int i = 0; i < 5; ++i) {
+                sum += block_match_count_[(p + i) % 10];
+            }
+            if (sum > best_sum) {
+                best_sum = sum;
+                best_p = p;
+            }
+        }
+        if (best_p >= 0 && best_sum >= 10) {
+            emit_phase_ = best_p;
+        }
+    }
+    if (match && emit_phase_ >= 0) {
+        const uint64_t offset = (k % 10 + 10 - static_cast<uint64_t>(emit_phase_)) % 10;
+        if (offset < 5) {
+            outputCode(code);
+        }
+    }
+    history_.push_back(Word{code, raw_valid});
+    if (history_.size() > 5) {
+        history_.erase(history_.begin());
+    }
+    ++slot_index_;
+}
+
+char NavtexDecoder::translateCode(uint8_t code) const
+{
+    const NavtexCodeChar* table = fig_ ? kNavtexFigs : kNavtexLtrs;
+    const size_t count = fig_ ? (sizeof(kNavtexFigs) / sizeof(kNavtexFigs[0]))
+                              : (sizeof(kNavtexLtrs) / sizeof(kNavtexLtrs[0]));
+    for (size_t i = 0; i < count; ++i) {
+        if (table[i].code == code) {
+            return table[i].ch;
+        }
+    }
+    return '\0';
+}
+
+void NavtexDecoder::outputCode(uint8_t code)
+{
+    if (code == 0x5A) {
+        fig_ = false;
+        return;
+    }
+    if (code == 0x36) {
+        fig_ = true;
+        return;
+    }
+    if (code == 0x0F || code == 0x33 || code == 0x66) {
+        return;
+    }
+    const char ch = translateCode(code);
+    if (ch == '\0') {
+        return;
+    }
+    appendChar(ch);
+    feedParser(ch);
+}
+
+void NavtexDecoder::feedParser(char ch)
+{
+    const char up = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (!rx_active_) {
+        rx_buf_.push_back(up);
+        if (rx_buf_.size() > 16) {
+            rx_buf_.erase(0, rx_buf_.size() - 16);
+        }
+        const size_t idx = rx_buf_.find("ZCZC");
+        if (idx != std::string::npos) {
+            rx_active_ = true;
+            rx_buf_ = rx_buf_.substr(idx + 4);
+        }
+        return;
+    }
+    rx_buf_.push_back(up);
+    if (rx_buf_.size() > 6000) {
+        rx_active_ = false;
+        rx_buf_.clear();
+        return;
+    }
+    const size_t restart = rx_buf_.find("ZCZC");
+    if (restart != std::string::npos) {
+        rx_buf_ = rx_buf_.substr(restart + 4);
+        return;
+    }
+    const size_t end = rx_buf_.find("NNNN");
+    if (end != std::string::npos) {
+        const std::string raw = rx_buf_.substr(0, end);
+        rx_active_ = false;
+        rx_buf_.clear();
+        handleMessage(raw);
+    }
+}
+
+void NavtexDecoder::handleMessage(std::string raw)
+{
+    raw.erase(std::remove(raw.begin(), raw.end(), '\r'), raw.end());
+    size_t first = 0;
+    while (first < raw.size() &&
+           std::isspace(static_cast<unsigned char>(raw[first]))) {
+        ++first;
+    }
+    const std::string s = first < raw.size() ? raw.substr(first) : std::string();
+
+    std::string station = "?";
+    char type = '?';
+    std::string serial;
+    std::string body = s;
+    bool parsed = false;
+    size_t i = 0;
+    if (i < s.size() && std::isupper(static_cast<unsigned char>(s[i]))) {
+        station.assign(1, s[i]);
+        ++i;
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) {
+            ++i;
+        }
+        if (i < s.size() && std::isupper(static_cast<unsigned char>(s[i]))) {
+            type = s[i];
+            ++i;
+            while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) {
+                ++i;
+            }
+            if (i + 1 < s.size() &&
+                std::isdigit(static_cast<unsigned char>(s[i])) &&
+                std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+                serial = s.substr(i, 2);
+                i += 2;
+                body = s.substr(i);
+                parsed = true;
+            }
+        }
+    }
+    if (!parsed) {
+        std::string compact;
+        for (char c : s) {
+            if (std::isalnum(static_cast<unsigned char>(c))) {
+                compact.push_back(static_cast<char>(
+                    std::toupper(static_cast<unsigned char>(c))));
+            }
+        }
+        if (compact.size() >= 4 && std::isupper(static_cast<unsigned char>(compact[0])) &&
+            std::isupper(static_cast<unsigned char>(compact[1])) &&
+            std::isdigit(static_cast<unsigned char>(compact[2])) &&
+            std::isdigit(static_cast<unsigned char>(compact[3]))) {
+            station.assign(1, compact[0]);
+            type = compact[1];
+            serial = compact.substr(2, 2);
+            const size_t pos = s.find(serial);
+            body = pos != std::string::npos ? s.substr(pos + serial.size()) : s;
+        }
+    }
+
+    size_t b0 = 0;
+    while (b0 < body.size() && (body[b0] == ' ' || body[b0] == '\t' || body[b0] == '\n')) {
+        ++b0;
+    }
+    body = b0 < body.size() ? body.substr(b0) : std::string();
+    body = navtexNormalizeBody(body);
+    if (body.empty()) {
+        body = "(no body)";
+    }
+
+    NavtexPriority priority = navtexTypePriority(type);
+    const std::string upper_body = navtexUpper(body);
+    if (upper_body.find("MAYDAY") != std::string::npos ||
+        upper_body.find("DISTRESS") != std::string::npos ||
+        upper_body.find("SEARCH AND RESCUE") != std::string::npos ||
+        upper_body.find("PAN PAN") != std::string::npos ||
+        upper_body.find("TSUNAMI") != std::string::npos ||
+        upper_body.find("URGENT") != std::string::npos ||
+        navtexHasWord(upper_body, "SAR")) {
+        priority = NavtexPriority::Critical;
+    } else if (priority != NavtexPriority::Critical &&
+               (navtexHasWord(upper_body, "GALE") ||
+                navtexHasWord(upper_body, "STORM") ||
+                navtexHasWord(upper_body, "HURRICANE") ||
+                navtexHasWord(upper_body, "TYPHOON") ||
+                navtexHasWord(upper_body, "CYCLONE") ||
+                navtexHasWord(upper_body, "WARNING"))) {
+        priority = NavtexPriority::Warning;
+    }
+
+    for (NavtexMessage& existing : messages_) {
+        if (existing.station == station && existing.type == type &&
+            existing.serial == serial && existing.body == body) {
+            ++existing.repeats;
+            return;
+        }
+    }
+    NavtexMessage msg;
+    msg.station = station;
+    msg.type = type;
+    msg.serial = serial;
+    msg.body = body;
+    msg.type_title = navtexTypeTitle(type);
+    msg.priority = priority;
+    msg.repeats = 1;
+    messages_.push_back(msg);
+    if (messages_.size() > 100) {
+        messages_.erase(messages_.begin());
+    }
+}
+
+void NavtexDecoder::feedBit(int bit, double soft)
+{
+    ++total_bits_;
+    for (int i = 0; i < 6; ++i) {
+        softs_[i] = softs_[i + 1];
+    }
+    softs_[6] = soft;
+    if (soft_count_ < 7) {
+        ++soft_count_;
+    }
+    shift_ = static_cast<uint8_t>(((shift_ << 1) | (bit ? 1 : 0)) & 0x7F);
+    if (total_bits_ < 7) {
+        return;
+    }
+    const int phase = static_cast<int>(total_bits_ % 7);
+    const int weight = navtexPopcount7(shift_);
+    if (phase_locked_ < 0) {
+        if (weight == 4) {
+            ++phase_runs_[phase];
+        } else {
+            phase_runs_[phase] = 0;
+        }
+        if (phase_runs_[phase] >= 8) {
+            phase_locked_ = phase;
+            uint8_t code = 0;
+            bool valid = false;
+            if (decodeWord(softs_, 7, &code, &valid)) {
+                slot(code, valid);
+            }
+        }
+    } else if (phase == phase_locked_) {
+        uint8_t code = 0;
+        bool valid = false;
+        if (decodeWord(softs_, 7, &code, &valid)) {
+            slot(code, valid);
+        }
+    }
+}
+
+void NavtexDecoder::processSoft(double soft, double t, double dt)
+{
+    const int bit = soft >= 0.0 ? 1 : 0;
+    if (prev_line_ != bit) {
+        const double tc = t - dt * 0.5;
+        if (!bit_locked_) {
+            bit_locked_ = true;
+            next_bit_time_ = tc + bit_ms_ * 0.5;
+            last_trans_time_ = tc;
+        } else if (tc - last_trans_time_ > bit_ms_ * 0.4) {
+            const double base = next_bit_time_ - bit_ms_ * 0.5;
+            const double k = std::llround((tc - base) / bit_ms_);
+            const double expected = base + k * bit_ms_;
+            double err = tc - expected;
+            err = std::clamp(err, -bit_ms_ * 0.4, bit_ms_ * 0.4);
+            next_bit_time_ += err * 0.3;
+            last_trans_time_ = tc;
+        }
+    }
+    prev_line_ = bit;
+    if (!bit_locked_) {
+        return;
+    }
+    int guard = 0;
+    while (t >= next_bit_time_ && guard++ < 4) {
+        feedBit(bit, soft);
+        next_bit_time_ += bit_ms_;
+    }
+}
+
+void NavtexDecoder::processSample(double x, double t, double dt)
+{
+    dc_ += (x - dc_) * 0.0005;
+    const double y = x - dc_;
+    const double a = std::fabs(y);
+    if (a > amp_) {
+        amp_ = a;
+    } else {
+        amp_ *= 0.99995;
+    }
+    const double thr = std::max(amp_ * 0.25, 0.003);
+
+    if (sign_ < 0) {
+        if (y > thr) {
+            const double prev = prev_y_;
+            const double denom = y - prev;
+            const double t_cross = std::fabs(denom) > 1e-12
+                                       ? t - dt * y / denom
+                                       : t;
+            if (last_cross_time_ >= 0.0) {
+                const double period = t_cross - last_cross_time_;
+                if (period > 0.15 && period < 6.0) {
+                    const double f = 1000.0 / period;
+                    freq_ = f;
+                    freq_smoothed_ += (f - freq_smoothed_) * 0.45;
+                }
+            }
+            last_cross_time_ = t_cross;
+            sign_ = 1;
+        }
+    } else if (y < -thr) {
+        sign_ = -1;
+    }
+    prev_y_ = y;
+
+    const bool valid = last_cross_time_ >= 0.0 && (t - last_cross_time_) < 8.0 &&
+                       amp_ > 0.003;
+    if (auto_tone_ && valid) {
+        ++hist_tick_;
+        if (hist_tick_ >= 64) {
+            hist_tick_ = 0;
+            const double fh = freq_smoothed_;
+            if (fh >= 300.0 && fh < 3500.0) {
+                const size_t idx = static_cast<size_t>((fh - 300.0) / 5.0);
+                if (idx < freq_hist_.size()) {
+                    ++freq_hist_[idx];
+                }
+            }
+        }
+    }
+    double soft = last_soft_;
+    if (valid) {
+        const double f = freq_smoothed_;
+        const double d_mark = std::fabs(f - mark_hz_);
+        const double d_space = std::fabs(f - space_hz_);
+        const double shift = std::fabs(space_hz_ - mark_hz_);
+        if (std::min(d_mark, d_space) <= std::max(shift, 250.0)) {
+            soft = (d_space - d_mark) / std::max(shift, 1.0);
+            soft = std::clamp(soft, -1.0, 1.0);
+            if (invert_) {
+                soft = -soft;
+            }
+            last_soft_ = soft;
+        }
+    }
+    processSoft(soft, t, dt);
+}
+
+void NavtexDecoder::autoDetectTone()
+{
+    if (!auto_tone_) {
+        return;
+    }
+    constexpr double kBinHz = 5.0;
+    const size_t n = freq_hist_.size();
+    std::vector<double> sm(n, 0.0);
+    double total = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const double v = static_cast<double>(freq_hist_[i]) +
+                         (i > 0 ? freq_hist_[i - 1] : 0) +
+                         (i + 1 < n ? freq_hist_[i + 1] : 0);
+        sm[i] = v;
+        total += static_cast<double>(freq_hist_[i]);
+    }
+    std::fill(freq_hist_.begin(), freq_hist_.end(), 0);
+    if (total < 24.0) {
+        return;
+    }
+    size_t best_i = 0;
+    double best_v = 0.0;
+    for (size_t i = 2; i + 2 < n; ++i) {
+        if (sm[i] > best_v) {
+            best_v = sm[i];
+            best_i = i;
+        }
+    }
+    if (best_v < total * 0.12) {
+        return;
+    }
+    const size_t min_d = std::max<size_t>(2, static_cast<size_t>(std::llround(110.0 / kBinHz)));
+    const size_t max_d = static_cast<size_t>(std::llround(240.0 / kBinHz));
+    size_t second_i = 0;
+    double second_v = 0.0;
+    bool found_second = false;
+    for (size_t d = min_d; d <= max_d; ++d) {
+        for (long long sign : {-1LL, 1LL}) {
+            long long j = static_cast<long long>(best_i) + sign * static_cast<long long>(d);
+            if (j < 2 || static_cast<size_t>(j) + 2 >= n) {
+                continue;
+            }
+            if (sm[static_cast<size_t>(j)] > second_v) {
+                second_v = sm[static_cast<size_t>(j)];
+                second_i = static_cast<size_t>(j);
+                found_second = true;
+            }
+        }
+    }
+    if (!found_second || second_v < total * 0.08) {
+        return;
+    }
+    auto centroid = [&](size_t idx) {
+        double sw = 0.0;
+        double sf = 0.0;
+        const size_t lo = idx > 3 ? idx - 3 : 0;
+        const size_t hi = std::min(n - 1, idx + 3);
+        for (size_t k = lo; k <= hi; ++k) {
+            sw += static_cast<double>(freq_hist_[k]);
+            sf += static_cast<double>(freq_hist_[k]) * static_cast<double>(k);
+        }
+        return (sw > 0.0 ? sf / sw : static_cast<double>(idx)) * kBinHz + 300.0;
+    };
+    const double f1 = centroid(best_i);
+    const double f2 = centroid(second_i);
+    const double lo = std::min(f1, f2);
+    const double hi = std::max(f1, f2);
+    if (hi - lo < 110.0 || hi - lo > 340.0) {
+        return;
+    }
+    const double mark = mark_hz_ <= space_hz_ ? lo : hi;
+    const double space = mark_hz_ <= space_hz_ ? hi : lo;
+    mark_hz_ = std::clamp(std::round(mark), 200.0, 5000.0);
+    space_hz_ = std::clamp(std::round(space), 200.0, 5000.0);
+}
+
+void NavtexDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    running_ = true;
+    const double dt = 1000.0 / sample_rate_;
+    for (size_t i = 0; i < count; ++i) {
+        time_ms_ += dt;
+        processSample(static_cast<double>(mono[i]), time_ms_, dt);
+        ++block_samples_;
+        if (block_samples_ >= 1024) {
+            block_samples_ = 0;
+            ++hist_blocks_;
+            if (auto_tone_ && (hist_blocks_ % 48) == 0) {
+                autoDetectTone();
+            }
+        }
+    }
+}
+
+DecoderStatus NavtexDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::NAVTEX;
+    st.running = running_;
+    st.tone_hz = 0.5 * (mark_hz_ + space_hz_);
+    st.baud = 100.0;
+    st.shift_hz = std::fabs(space_hz_ - mark_hz_);
+    if (!running_) {
+        st.status = "idle";
+    } else if (phase_locked_ < 0) {
+        st.status = "searching";
+    } else {
+        st.status = "decoding (framed)";
+    }
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -918,7 +1653,7 @@ DecoderEngine::DecoderEngine()
     cw_ = std::make_unique<CwDecoder>();
     rtty_ = std::make_unique<RttyDecoder>();
     psk31_ = std::make_unique<Psk31Decoder>();
-    placeholder_navtex_ = std::make_unique<PlaceholderDecoder>(DecoderMode::NAVTEX, "NAVTEX decoder pending");
+    navtex_ = std::make_unique<NavtexDecoder>();
     placeholder_wspr_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WSPR, "WSPR decoder pending");
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
     placeholder_aprs_ = std::make_unique<PlaceholderDecoder>(DecoderMode::APRS, "APRS decoder pending");
@@ -932,7 +1667,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::CW: return cw_.get();
     case DecoderMode::RTTY: return rtty_.get();
     case DecoderMode::PSK31: return psk31_.get();
-    case DecoderMode::NAVTEX: return placeholder_navtex_.get();
+    case DecoderMode::NAVTEX: return navtex_.get();
     case DecoderMode::WSPR: return placeholder_wspr_.get();
     case DecoderMode::FT8: return placeholder_ft8_.get();
     case DecoderMode::APRS: return placeholder_aprs_.get();

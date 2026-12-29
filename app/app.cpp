@@ -160,6 +160,44 @@ ImVec4 decodeLineColor(const std::string& line)
     return ImVec4(0.88f, 0.92f, 0.95f, 1.0f);
 }
 
+std::string utcHmsText(uint64_t epoch_ms)
+{
+    const uint64_t seconds = (epoch_ms / 1000U) % 86400U;
+    const unsigned hh = static_cast<unsigned>(seconds / 3600U);
+    const unsigned mm = static_cast<unsigned>((seconds / 60U) % 60U);
+    const unsigned ss = static_cast<unsigned>(seconds % 60U);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u", hh, mm, ss);
+    return buf;
+}
+
+void drawDashedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 color, float dash, float gap)
+{
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len <= 1.0f) {
+        return;
+    }
+    const float ux = dx / len;
+    const float uy = dy / len;
+    float pos = 0.0f;
+    while (pos < len) {
+        const float end = std::min(pos + dash, len);
+        dl->AddLine(ImVec2(a.x + ux * pos, a.y + uy * pos),
+                    ImVec2(a.x + ux * end, a.y + uy * end), color, 1.0f);
+        pos += dash + gap;
+    }
+}
+
+uint64_t nowUtcMs()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+}
+
 void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
 {
     if (text.empty()) {
@@ -330,9 +368,15 @@ bool DesktopApp::init(const char* title, int width, int height)
 
 void DesktopApp::shutdown()
 {
-    if (image_texture_ != 0 && gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
-        glDeleteTextures(1, &image_texture_);
-        image_texture_ = 0;
+    if (gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
+        if (image_texture_ != 0) {
+            glDeleteTextures(1, &image_texture_);
+            image_texture_ = 0;
+        }
+        if (waterfall_texture_ != 0) {
+            glDeleteTextures(1, &waterfall_texture_);
+            waterfall_texture_ = 0;
+        }
     }
     if (ImGui::GetCurrentContext() != nullptr) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -1004,15 +1048,52 @@ void DesktopApp::drawSpectrumPanel()
 {
     ImGui::SeparatorText("Audio Spectrum & Waterfall");
     auto spec = engine_.spectrum().snapshot();
-    float peak = spec.peak_db;
-    float peak_f = spec.peak_freq_hz;
-    ImGui::Text("FFT %d @ %.0f Hz   Peak %.1f dB @ %.0f Hz", spec.fft_size, spec.sample_rate,
-                peak, peak_f);
+    static const int kRangeValues[] = {2000, 4000, 6000, 12000, 24000};
+    static const char* const kRangeNames[] = {"0-2 kHz", "0-4 kHz", "0-6 kHz", "0-12 kHz",
+                                              "0-24 kHz"};
+    wf_range_index_ = std::clamp(wf_range_index_, 0, 4);
+    ImGui::SetNextItemWidth(110);
+    ImGui::Combo("Range", &wf_range_index_, kRangeNames, 5);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(130);
+    ImGui::SliderInt("Gain dB", &wf_gain_db_, -20, 40);
+    ImGui::SameLine();
+    ImGui::Checkbox("FT8 slots", &wf_mark_ft8_);
+    ImGui::SameLine();
+    ImGui::Checkbox("WSPR slots", &wf_mark_wspr_);
+    if (wf_marker_hz_ > 0) {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear marker")) {
+            wf_marker_hz_ = 0;
+        }
+    }
+    const float max_freq = static_cast<float>(kRangeValues[wf_range_index_]);
+    ImGui::Text("FFT %d @ %.0f Hz   Peak %.1f dB @ %.0f Hz   Marker: %s", spec.fft_size,
+                spec.sample_rate, spec.peak_db, spec.peak_freq_hz,
+                wf_marker_hz_ > 0 ? (std::to_string(wf_marker_hz_) + " Hz").c_str() : "--");
+
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    ImVec2 spec_size(avail.x, 150.0f);
+    ImVec2 spec_size(avail.x, 140.0f);
     if (spec_size.x < 20.0f) {
         return;
     }
+    int visible_cols = spec.waterfall_cols;
+    if (spec.frequencies_hz.size() == static_cast<size_t>(spec.waterfall_cols) &&
+        spec.waterfall_cols > 0) {
+        visible_cols = 0;
+        for (float f : spec.frequencies_hz) {
+            if (f <= max_freq) {
+                ++visible_cols;
+            }
+        }
+        visible_cols = std::max(2, std::min(visible_cols, spec.waterfall_cols));
+    }
+    const float max_bin_freq =
+        visible_cols > 1 && spec.frequencies_hz.size() >= static_cast<size_t>(visible_cols)
+            ? spec.frequencies_hz[static_cast<size_t>(visible_cols - 1)]
+            : max_freq;
+    const float freq_scale = max_bin_freq > 1.0f ? max_bin_freq : max_freq;
+
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Dummy(spec_size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1020,18 +1101,25 @@ void DesktopApp::drawSpectrumPanel()
                       IM_COL32(10, 14, 18, 255), 4.0f);
     dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y),
                 IM_COL32(45, 55, 65, 255), 4.0f);
-    if (spec.bins_db.size() >= 2) {
-        const float min_db = -110.0f;
-        const float max_db = 0.0f;
-        const size_t bins = spec.bins_db.size();
-        const size_t max_cols = static_cast<size_t>(std::max(2.0f, spec_size.x));
-        const size_t stride = std::max<size_t>(1, bins / max_cols);
+    for (int i = 1; i <= 3; ++i) {
+        const float x = p0.x + spec_size.x * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(x, p0.y + 1), ImVec2(x, p0.y + spec_size.y - 1),
+                    IM_COL32(28, 36, 44, 180));
+    }
+    if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
+        const float min_db = -110.0f + static_cast<float>(wf_gain_db_) * 0.5f;
+        const float max_db = 0.0f + static_cast<float>(wf_gain_db_) * 0.5f;
+        const size_t bins = std::min(spec.bins_db.size(), spec.frequencies_hz.size());
         bool first = true;
         ImVec2 prev;
-        for (size_t i = 0; i < bins; i += stride) {
-            float x = p0.x + spec_size.x * static_cast<float>(i) / static_cast<float>(bins - 1);
-            float y = p0.y + spec_size.y - 3 -
-                      (spec_size.y - 10) * levelToNorm(spec.bins_db[i], min_db, max_db);
+        for (size_t i = 1; i < bins; ++i) {
+            const float f = spec.frequencies_hz[i];
+            if (f > freq_scale) {
+                break;
+            }
+            const float x = p0.x + spec_size.x * (f / freq_scale);
+            const float y = p0.y + spec_size.y - 3 -
+                            (spec_size.y - 10) * levelToNorm(spec.bins_db[i], min_db, max_db);
             ImVec2 cur(x, y);
             if (!first) {
                 dl->AddLine(prev, cur, IM_COL32(58, 210, 159, 255), 1.4f);
@@ -1039,36 +1127,186 @@ void DesktopApp::drawSpectrumPanel()
             first = false;
             prev = cur;
         }
+        char label[32];
+        std::snprintf(label, sizeof(label), "%.1f kHz", static_cast<double>(freq_scale) / 1000.0);
+        dl->AddText(ImVec2(p0.x + spec_size.x - 62, p0.y + spec_size.y - 15),
+                    IM_COL32(111, 131, 148, 255), label);
+        dl->AddText(ImVec2(p0.x + 4, p0.y + spec_size.y - 15),
+                    IM_COL32(111, 131, 148, 255), "0 Hz");
     } else {
         dl->AddText(ImVec2(p0.x + 8, p0.y + 8), IM_COL32(110, 122, 134, 255),
                     "Start audio capture to see spectrum");
     }
 
-    ImVec2 wf_size(avail.x, 96.0f);
+    ImVec2 wf_size(avail.x, 140.0f);
     if (wf_size.x < 20.0f) {
         return;
     }
     ImVec2 w0 = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(wf_size);
+    ImGui::SetCursorScreenPos(w0);
+    ImGui::InvisibleButton("waterfall_interact", wf_size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
     dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
                       IM_COL32(8, 11, 15, 255), 4.0f);
-    if (spec.waterfall_rows > 0 && spec.waterfall_cols > 1) {
-        const int rows = std::min(spec.waterfall_rows, 64);
-        const int cols = std::min(spec.waterfall_cols, 160);
-        const float cw = wf_size.x / static_cast<float>(cols);
-        const float ch = wf_size.y / static_cast<float>(std::max(1, rows));
-        for (int r = 0; r < rows; ++r) {
-            int src_row = spec.waterfall_rows - rows + r;
-            for (int c = 0; c < cols; ++c) {
-                int src_col = static_cast<int>(static_cast<long long>(c) * spec.waterfall_cols / cols);
-                float db = spec.waterfall_db[static_cast<size_t>(src_row) * spec.waterfall_cols + src_col];
-                float x0 = w0.x + cw * c;
-                float y0 = w0.y + wf_size.y - ch * (r + 1);
-                dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + cw + 0.5f, y0 + ch + 0.5f),
-                                  heatColor(db, -110.0f, 0.0f));
+    dl->AddRect(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
+                IM_COL32(45, 55, 65, 255), 4.0f);
+    const bool have_wf = spec.waterfall_rows > 0 && spec.waterfall_cols > 1 &&
+                         visible_cols >= 2 &&
+                         spec.waterfall_db.size() >=
+                             static_cast<size_t>(spec.waterfall_rows) *
+                                 static_cast<size_t>(spec.waterfall_cols);
+    if (have_wf) {
+        const int rows = spec.waterfall_rows;
+        const int cols = visible_cols;
+        const bool dims_changed = wf_tex_cols_ != cols || wf_tex_rows_ != rows;
+        const uint64_t now = nowMs();
+        const bool frame_changed = wf_tex_frame_ != spec.frames_analyzed;
+        if (dims_changed || (frame_changed && now - wf_tex_last_upload_ms_ >= 30U)) {
+            wf_rgba_scratch_.resize(static_cast<size_t>(rows) * static_cast<size_t>(cols) * 4U);
+            const float lo = -100.0f - static_cast<float>(wf_gain_db_);
+            const float hi = -static_cast<float>(wf_gain_db_);
+            for (int r = 0; r < rows; ++r) {
+                const size_t src_row = static_cast<size_t>(r) *
+                                       static_cast<size_t>(spec.waterfall_cols);
+                for (int c = 0; c < cols; ++c) {
+                    const float db = spec.waterfall_db[src_row + static_cast<size_t>(c)];
+                    const ImU32 color = heatColor(db, lo, hi);
+                    uint8_t* dst = wf_rgba_scratch_.data() +
+                                   (static_cast<size_t>(r) * static_cast<size_t>(cols) +
+                                    static_cast<size_t>(c)) *
+                                       4U;
+                    dst[0] = static_cast<uint8_t>(color & 0xFFU);
+                    dst[1] = static_cast<uint8_t>((color >> 8) & 0xFFU);
+                    dst[2] = static_cast<uint8_t>((color >> 16) & 0xFFU);
+                    dst[3] = 255;
+                }
+            }
+            if (waterfall_texture_ == 0) {
+                glGenTextures(1, &waterfall_texture_);
+            }
+            glBindTexture(GL_TEXTURE_2D, waterfall_texture_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cols, rows, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, wf_rgba_scratch_.data());
+            wf_tex_cols_ = cols;
+            wf_tex_rows_ = rows;
+            wf_tex_frame_ = spec.frames_analyzed;
+            wf_tex_last_upload_ms_ = now;
+        }
+        if (waterfall_texture_ != 0) {
+            dl->AddImage(reinterpret_cast<ImTextureID>(
+                             static_cast<uintptr_t>(waterfall_texture_)),
+                         w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
+                         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+        }
+
+        // FT8 / WSPR slot marker lines aligned to waterfall row timestamps.
+        const bool have_times =
+            spec.waterfall_times_ms.size() == static_cast<size_t>(rows) && rows >= 2 &&
+            spec.waterfall_times_ms.back() > spec.waterfall_times_ms.front() + 1000U;
+        if (have_times && (wf_mark_ft8_ || wf_mark_wspr_)) {
+            const uint64_t newest = spec.waterfall_times_ms.back();
+            const uint64_t oldest = spec.waterfall_times_ms.front();
+            const uint64_t now_utc = nowUtcMs();
+            auto drawSlots = [&](uint64_t period, uint64_t offset, const char* label,
+                                 ImU32 color, int max_lines) {
+                uint64_t t = now_utc >= offset
+                                 ? ((now_utc - offset) / period) * period + offset
+                                 : 0;
+                for (int i = 0; i < max_lines && t >= oldest; ++i) {
+                    if (t <= newest) {
+                        const double frac = static_cast<double>(newest - t) /
+                                            static_cast<double>(newest - oldest);
+                        const float y = w0.y + static_cast<float>(frac) * wf_size.y;
+                        if (y >= w0.y + 1 && y <= w0.y + wf_size.y - 1) {
+                            drawDashedLine(dl, ImVec2(w0.x + 1, y),
+                                           ImVec2(w0.x + wf_size.x - 1, y), color, 5.0f,
+                                           3.0f);
+                            const std::string text =
+                                std::string(label) + " " + utcHmsText(t) + " UTC";
+                            dl->AddText(ImVec2(w0.x + wf_size.x - 126, y - 12), color,
+                                        text.c_str());
+                        }
+                    }
+                    if (t < period) {
+                        break;
+                    }
+                    t -= period;
+                }
+            };
+            if (wf_mark_ft8_) {
+                drawSlots(15000U, 0U, "FT8", IM_COL32(61, 220, 132, 235), 12);
+            }
+            if (wf_mark_wspr_) {
+                drawSlots(120000U, 1000U, "WSPR", IM_COL32(90, 176, 255, 235), 6);
             }
         }
+    } else {
+        dl->AddText(ImVec2(w0.x + 8, w0.y + 8), IM_COL32(110, 122, 134, 255),
+                    "Start audio capture to see waterfall");
+    }
+
+    // Hover cursor, click marker and click-to-tune for decoder tone params.
+    wf_hover_hz_ = -1.0f;
+    if (hovered && wf_size.x > 0.0f) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const float frac = std::clamp((mouse.x - w0.x) / wf_size.x, 0.0f, 1.0f);
+        const float hz = frac * freq_scale;
+        wf_hover_hz_ = hz;
+        if (clicked) {
+            const int marker = std::clamp(static_cast<int>(std::lround(hz)), 0, 24000);
+            wf_marker_hz_ = marker;
+            const decode::DecoderMode mode = engine_.decoders().activeMode();
+            if (mode == decode::DecoderMode::CW) {
+                cw_tone_hz_ = std::clamp(marker, 300, 1500);
+                engine_.decoders().configureCw(cw_tone_hz_, cw_wpm_);
+            } else if (mode == decode::DecoderMode::PSK31) {
+                psk_tone_hz_ = std::clamp(marker, 200, 4000);
+                engine_.decoders().configurePsk31(psk_tone_hz_, psk_auto_tone_, psk_afc_,
+                                                  psk_invert_);
+            } else if (mode == decode::DecoderMode::RTTY) {
+                const int shift = std::max(10, std::abs(rtty_space_hz_ - rtty_mark_hz_));
+                rtty_mark_hz_ = std::clamp(marker - shift / 2, 200, 4000);
+                rtty_space_hz_ = std::clamp(marker + shift / 2, 200, 4000);
+                static const double kBauds[] = {45.45, 50.0, 75.0, 110.0};
+                engine_.decoders().configureRtty(
+                    static_cast<double>(rtty_mark_hz_),
+                    static_cast<double>(rtty_space_hz_),
+                    kBauds[std::clamp(rtty_baud_index_, 0, 3)], rtty_reverse_);
+            } else if (mode == decode::DecoderMode::NAVTEX) {
+                const int shift = std::max(10, std::abs(navtex_space_hz_ - navtex_mark_hz_));
+                navtex_mark_hz_ = std::clamp(marker - shift / 2, 200, 5000);
+                navtex_space_hz_ = std::clamp(marker + shift / 2, 200, 5000);
+                engine_.decoders().configureNavtex(navtex_mark_hz_, navtex_space_hz_,
+                                                   navtex_auto_tone_, navtex_invert_);
+            }
+            status_message_ = "Audio marker " + std::to_string(marker) + " Hz";
+        }
+    }
+    const ImVec2 total_min(p0.x, p0.y);
+    const ImVec2 total_max(w0.x + wf_size.x, w0.y + wf_size.y);
+    if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= freq_scale && wf_size.x > 0) {
+        const float x = p0.x + spec_size.x * (static_cast<float>(wf_marker_hz_) / freq_scale);
+        drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
+                       IM_COL32(255, 210, 63, 220), 4.0f, 3.0f);
+        const std::string label = std::to_string(wf_marker_hz_) + " Hz";
+        dl->AddText(ImVec2(std::min(x + 3.0f, total_max.x - 60.0f), total_min.y + 2),
+                    IM_COL32(255, 210, 63, 255), label.c_str());
+    }
+    if (wf_hover_hz_ >= 0.0f && wf_size.x > 0) {
+        const float x = p0.x + spec_size.x * (wf_hover_hz_ / freq_scale);
+        drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
+                       IM_COL32(180, 210, 240, 140), 3.0f, 3.0f);
+        char label[32];
+        std::snprintf(label, sizeof(label), "%.0f Hz", static_cast<double>(wf_hover_hz_));
+        dl->AddText(ImVec2(std::min(x + 4.0f, total_max.x - 54.0f), total_max.y - 15),
+                    IM_COL32(180, 210, 240, 220), label);
     }
 }
 

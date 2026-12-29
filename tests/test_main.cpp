@@ -423,6 +423,13 @@ void testSpectrum()
     check(std::fabs(freq - 1000.0f) <= 50.0f, "spectrum 1 kHz tone peak",
           std::to_string(freq));
     check(snap.waterfall_rows > 0, "spectrum waterfall populated");
+    check(snap.frames_analyzed >= static_cast<uint64_t>(snap.waterfall_rows) &&
+              snap.waterfall_times_ms.size() ==
+                  static_cast<size_t>(snap.waterfall_rows) &&
+              snap.waterfall_times_ms.front() > 1000000000000ULL &&
+              snap.waterfall_times_ms.back() >= snap.waterfall_times_ms.front(),
+          "spectrum waterfall frame counter and UTC row timestamps",
+          "frames=" + std::to_string(snap.frames_analyzed));
 }
 
 void testCwDecoder()

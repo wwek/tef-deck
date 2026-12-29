@@ -147,6 +147,19 @@ private:
     int texture_key_mode_ = -1;
     std::vector<uint8_t> image_rgba_scratch_;
 
+    unsigned int waterfall_texture_ = 0;
+    int wf_tex_cols_ = 0;
+    int wf_tex_rows_ = 0;
+    uint64_t wf_tex_frame_ = 0;
+    uint64_t wf_tex_last_upload_ms_ = 0;
+    int wf_range_index_ = 2;
+    int wf_gain_db_ = 10;
+    bool wf_mark_ft8_ = true;
+    bool wf_mark_wspr_ = true;
+    int wf_marker_hz_ = 0;
+    float wf_hover_hz_ = -1.0f;
+    std::vector<uint8_t> wf_rgba_scratch_;
+
     std::deque<float> signal_history_;
     std::deque<float> audio_history_;
     std::string status_message_;

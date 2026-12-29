@@ -1,6 +1,7 @@
 #include "tefconsole/dsp/spectrum.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace tefconsole::dsp {
@@ -86,6 +87,8 @@ void SpectrumAnalyzer::configure(const SpectrumConfig& config)
     }
     latest_bins_.assign(static_cast<size_t>(config_.fft_size / 2 + 1), config_.min_db);
     waterfall_.clear();
+    waterfall_times_ms_.clear();
+    frames_analyzed_ = 0;
     has_frame_ = false;
     peak_db_ = 0.0f;
     peak_freq_hz_ = 0.0f;
@@ -125,6 +128,8 @@ void SpectrumAnalyzer::clear()
     ring_write_ = 0;
     hop_counter_ = 0;
     waterfall_.clear();
+    waterfall_times_ms_.clear();
+    frames_analyzed_ = 0;
     std::fill(latest_bins_.begin(), latest_bins_.end(), config_.min_db);
     has_frame_ = false;
     peak_db_ = config_.min_db;
@@ -186,6 +191,15 @@ void SpectrumAnalyzer::analyzeCurrentWindow()
     while (static_cast<int>(waterfall_.size()) > config_.waterfall_rows) {
         waterfall_.pop_front();
     }
+    const uint64_t now_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    waterfall_times_ms_.push_back(now_ms);
+    while (static_cast<int>(waterfall_times_ms_.size()) > config_.waterfall_rows) {
+        waterfall_times_ms_.pop_front();
+    }
+    ++frames_analyzed_;
     has_frame_ = true;
 }
 
@@ -203,6 +217,8 @@ SpectrumSnapshot SpectrumAnalyzer::snapshot() const
     for (const auto& row : waterfall_) {
         out.waterfall_db.insert(out.waterfall_db.end(), row.begin(), row.end());
     }
+    out.waterfall_times_ms.assign(waterfall_times_ms_.begin(), waterfall_times_ms_.end());
+    out.frames_analyzed = frames_analyzed_;
     out.peak_db = peak_db_;
     out.peak_freq_hz = has_frame_ ? peak_freq_hz_ : 0.0f;
     return out;

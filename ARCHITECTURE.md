@@ -68,7 +68,9 @@ Rules:
   threshold, hold time is tracked on the audio clock, and paused blocks are
   counted/skipped rather than written.
 - `SpectrumAnalyzer`: mutex around ring/waterfall; `process()` called with
-  drained audio, `snapshot()` copies a consistent view for the renderer.
+  drained audio, `snapshot()` copies a consistent view for the renderer
+  (including UTC row timestamps and `frames_analyzed` so the desktop UI can
+  upload the waterfall as a GL texture / place FT8-WSPR slot lines).
 - Desktop decoder UI talks to `DecoderEngine` config/gallery accessors
   (`configureCw/configureRtty/configurePsk31/configureNavtex/configureWefaxLpm`,
   `sstvImage/wefaxImage`, `takeCompletedSstvImage/takeCompletedWefaxImage`)

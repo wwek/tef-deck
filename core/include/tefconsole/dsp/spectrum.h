@@ -18,8 +18,10 @@ struct SpectrumSnapshot {
     std::vector<float> frequencies_hz;
     std::vector<float> bins_db;
     std::vector<float> waterfall_db; // rows * bins, oldest row first
+    std::vector<uint64_t> waterfall_times_ms; // UTC epoch ms per row, oldest first
     int waterfall_rows = 0;
     int waterfall_cols = 0;
+    uint64_t frames_analyzed = 0;
     float peak_db = 0.0f;
     float peak_freq_hz = 0.0f;
 };
@@ -60,6 +62,8 @@ private:
     std::vector<float> frequencies_;
     std::vector<float> latest_bins_;
     std::deque<std::vector<float>> waterfall_;
+    std::deque<uint64_t> waterfall_times_ms_;
+    uint64_t frames_analyzed_ = 0;
     float peak_db_ = 0.0f;
     float peak_freq_hz_ = 0.0f;
     bool has_frame_ = false;

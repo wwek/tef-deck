@@ -89,8 +89,11 @@ Work rules for each nightly slot:
 - [x] Audio device hot-plug refresh (3 s poll, selection preserved by device
       id, running-input removal detection) and persisted input/output/monitor
       selection (`tef-console-audio.cfg` via `audio_prefs`); tests.
-- [ ] Waterfall as GL texture / ImGui image (avoid per-cell rects) and
-      click-to-tune / zoom / marker overlays; FT8/WSPR slot markers.
+- [x] Waterfall as GL RGBA8 texture (throttled upload, no per-cell rects),
+      range zoom (2/4/6/12/24 kHz), gain, hover cursor, click marker that also
+      tunes CW/PSK31/RTTY/NAVTEX tone parameters, persistent marker overlay,
+      UTC-time-aligned FT8/WSPR slot marker lines; spectrum row timestamps and
+      frame counter exposed by core `SpectrumSnapshot`; test.
 - [ ] Decoder audio input independent of monitor playback; mute/monitor test.
 
 ## Phase 3 — Control/UI parity

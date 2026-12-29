@@ -101,5 +101,11 @@
   desktop recording panel shows explicit WAV-only/MP3-disabled notice. No
   LGPL encoder vendored. Tests updated (228 checks). Verified desktop build +
   ctest + Android assembleDebug.
-- Next: waterfall GL texture + click-to-tune/zoom/slot markers;
+- 2026-12-30 slot 14: waterfall parity: core SpectrumSnapshot now exposes UTC
+  row timestamps + frames_analyzed; desktop waterfall renders via throttled
+  RGBA8 GL texture (no per-cell rects), adds 2/4/6/12/24 kHz zoom, gain,
+  hover cursor, click audio marker (also updates CW/PSK31/RTTY/NAVTEX tone
+  parameters), persistent marker and UTC-aligned FT8/WSPR slot lines. Tests
+  updated (229 checks). Verified desktop build + ctest.
+- Next: decoder audio input independent of monitor playback;
   favorites/history; Android parity.

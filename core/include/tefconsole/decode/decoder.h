@@ -670,6 +670,49 @@ private:
     std::vector<WsprResult> results_;
 };
 
+struct Ft8Message {
+    std::string text;
+    std::string type;    // CQ / REPORT / GRID / RRR / RR73 / 73 / FREETEXT / OTHER
+    std::string from;
+    std::string to;
+    std::string grid;
+    std::string report;
+    std::string payload;
+    float db = 0.0f;
+    float dt = 0.0f;
+    float df = 0.0f;
+};
+
+// UTC 15-second FT8 slot boundary (within 0.5 s tolerance).
+uint64_t ft8NextSlotStartMs(uint64_t now_ms);
+
+// FT8 decoder backed by vendored ft8_lib (MIT): resamples 48/24/12 kHz input
+// to 12 kHz, builds a 14.88 s STFT waterfall via common/monitor.c, runs
+// Costas sync candidate search + LDPC/CRC decode and unpacks messages.
+class Ft8Decoder final : public Decoder {
+public:
+    Ft8Decoder();
+    ~Ft8Decoder() override;
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    const std::vector<Ft8Message>& messages() const { return messages_; }
+    uint64_t slotsDecoded() const { return slots_decoded_; }
+    size_t slotBlocks() const { return blocks_processed_; }
+    static constexpr int maxBlocks() { return 93; }
+
+private:
+    struct Impl;
+    void decodeCurrentSlot();
+
+    std::unique_ptr<Impl> impl_;
+    size_t blocks_processed_ = 0;
+    uint64_t slots_decoded_ = 0;
+    int last_slot_messages_ = 0;
+    std::vector<Ft8Message> messages_;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -694,7 +737,7 @@ private:
     std::unique_ptr<Psk31Decoder> psk31_;
     std::unique_ptr<NavtexDecoder> navtex_;
     std::unique_ptr<WsprDecoder> wspr_;
-    std::unique_ptr<Decoder> placeholder_ft8_;
+    std::unique_ptr<Ft8Decoder> ft8_;
     std::unique_ptr<AprsDecoder> aprs_;
     std::unique_ptr<SstvDecoder> sstv_;
     std::unique_ptr<WefaxDecoder> wefax_;

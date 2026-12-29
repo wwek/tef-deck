@@ -39,13 +39,13 @@ Rules:
 | `core/include/tefconsole/engine/` | `controller.h`, `console_engine.h` |
 | `core/include/tefconsole/dsp/` | `spectrum.h` (FFT + spectrum + waterfall) |
 | `core/include/tefconsole/audio/` | `audio_engine.h`, `recorder.h` |
-| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR implemented, others planned) |
+| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8 implemented, DRM planned) |
 | `core/src/<folder>/` | matching implementation files |
 | `app/` | desktop entrypoint and ImGui UI |
 | `android/app/src/main/java/cn/tefconsole/app/` | Compose Activity, USB and AudioRecord bridges |
 | `android/app/src/main/cpp/` | JNI bridge and Android native CMake |
 | `tests/` | host regression tests (CTest) |
-| `third_party/` | Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT) |
+| `third_party/` | Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT) |
 | `scripts/` | build helpers and future packaging |
 
 ## Threading model

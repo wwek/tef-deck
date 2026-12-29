@@ -2,6 +2,11 @@
 
 #include "tefconsole/dsp/spectrum.h"
 
+#include <common/monitor.h>
+#include <ft8/constants.h>
+#include <ft8/decode.h>
+#include <ft8/message.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -3704,6 +3709,360 @@ DecoderStatus WsprDecoder::status() const
     return st;
 }
 
+// --- FT8 (vendored ft8_lib) ---
+
+namespace {
+
+constexpr int kFt8MinScore = 10;
+constexpr int kFt8MaxCandidates = 140;
+constexpr int kFt8LdpcIterations = 25;
+
+bool ft8IsGrid(const std::string& token)
+{
+    if (token.size() != 4 && token.size() != 6) {
+        return false;
+    }
+    if (token[0] < 'A' || token[0] > 'R' || token[1] < 'A' || token[1] > 'R' ||
+        !std::isdigit(static_cast<unsigned char>(token[2])) ||
+        !std::isdigit(static_cast<unsigned char>(token[3]))) {
+        return false;
+    }
+    if (token.size() == 6 &&
+        (!std::isalpha(static_cast<unsigned char>(token[4])) ||
+         !std::isalpha(static_cast<unsigned char>(token[5])))) {
+        return false;
+    }
+    return true;
+}
+
+bool ft8IsReport(const std::string& token)
+{
+    size_t i = 0;
+    if (i < token.size() && token[i] == 'R') {
+        ++i;
+    }
+    if (i < token.size() && (token[i] == '+' || token[i] == '-')) {
+        ++i;
+    }
+    size_t digits = 0;
+    while (i < token.size() && std::isdigit(static_cast<unsigned char>(token[i]))) {
+        ++i;
+        ++digits;
+    }
+    return i == token.size() && digits >= 1 && digits <= 2 && token.size() >= 2;
+}
+
+void ft8ParseText(const std::string& text, Ft8Message* out)
+{
+    std::vector<std::string> tokens;
+    std::string cur;
+    for (char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            if (!cur.empty()) {
+                tokens.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+    }
+    if (!cur.empty()) {
+        tokens.push_back(cur);
+    }
+    if (tokens.empty()) {
+        out->type = "OTHER";
+        return;
+    }
+    auto findGrid = [&](size_t start) -> std::string {
+        for (size_t i = start; i < tokens.size(); ++i) {
+            if (ft8IsGrid(tokens[i])) {
+                return tokens[i];
+            }
+        }
+        return {};
+    };
+    if (tokens[0] == "CQ") {
+        out->type = "CQ";
+        size_t i = 1;
+        if (i < tokens.size() &&
+            (tokens[i] == "DX" || tokens[i] == "TEST" || tokens[i] == "NA" ||
+             tokens[i] == "SA" || tokens[i] == "EU" || tokens[i] == "AS" ||
+             tokens[i] == "AF" || tokens[i] == "OC")) {
+            ++i;
+        }
+        if (i < tokens.size()) {
+            out->from = tokens[i++];
+        }
+        out->grid = findGrid(i);
+        for (size_t j = i; j < tokens.size(); ++j) {
+            if (!out->payload.empty()) {
+                out->payload += " ";
+            }
+            out->payload += tokens[j];
+        }
+        return;
+    }
+    if (tokens.size() == 1) {
+        out->from = tokens[0];
+        out->type = "OTHER";
+        return;
+    }
+    out->from = tokens[0];
+    out->to = tokens[1];
+    out->grid = findGrid(2);
+    for (size_t i = 2; i < tokens.size(); ++i) {
+        if (out->report.empty() && ft8IsReport(tokens[i])) {
+            out->report = tokens[i];
+        }
+        if (!out->payload.empty()) {
+            out->payload += " ";
+        }
+        out->payload += tokens[i];
+    }
+    bool rr73 = false, rrr = false, seventy_three = false;
+    for (size_t i = 2; i < tokens.size(); ++i) {
+        if (tokens[i] == "RR73") {
+            rr73 = true;
+        } else if (tokens[i] == "RRR") {
+            rrr = true;
+        } else if (tokens[i] == "73") {
+            seventy_three = true;
+        }
+    }
+    if (rr73) {
+        out->type = "RR73";
+    } else if (rrr) {
+        out->type = "RRR";
+    } else if (seventy_three) {
+        out->type = "73";
+    } else if (!out->report.empty()) {
+        out->type = "REPORT";
+    } else if (!out->grid.empty()) {
+        out->type = "GRID";
+    } else if (tokens.size() > 2) {
+        out->type = "FREETEXT";
+    } else {
+        out->type = "OTHER";
+    }
+}
+
+} // namespace
+
+uint64_t ft8NextSlotStartMs(uint64_t now_ms)
+{
+    const uint64_t period_ms = 15000U;
+    uint64_t candidate = (now_ms / period_ms) * period_ms;
+    if (now_ms > candidate + 500U) {
+        candidate += period_ms;
+    }
+    return candidate;
+}
+
+struct Ft8Decoder::Impl {
+    monitor_t mon {};
+    bool monitor_ready = false;
+    int down_ratio = 4;
+    int down_pos = 0;
+    double down_sum = 0.0;
+    std::vector<float> block;
+    size_t block_fill = 0;
+    size_t slot_samples = 0;
+
+    ~Impl()
+    {
+        if (monitor_ready) {
+            monitor_free(&mon);
+        }
+    }
+
+    bool initMonitor(int ratio)
+    {
+        down_ratio = ratio;
+        slot_samples = 0;
+        monitor_config_t cfg {};
+        cfg.f_min = 200.0f;
+        cfg.f_max = 3000.0f;
+        cfg.sample_rate = 12000;
+        cfg.time_osr = 2;
+        cfg.freq_osr = 2;
+        cfg.protocol = FTX_PROTOCOL_FT8;
+        monitor_init(&mon, &cfg);
+        monitor_ready = true;
+        block.assign(static_cast<size_t>(mon.block_size), 0.0f);
+        block_fill = 0;
+        down_pos = 0;
+        down_sum = 0.0;
+        return mon.block_size > 0 && mon.wf.max_blocks > 0;
+    }
+};
+
+Ft8Decoder::Ft8Decoder()
+    : Decoder(DecoderMode::FT8)
+{
+    reset();
+}
+
+Ft8Decoder::~Ft8Decoder() = default;
+
+void Ft8Decoder::reset()
+{
+    running_ = false;
+    impl_.reset();
+    blocks_processed_ = 0;
+    slots_decoded_ = 0;
+    last_slot_messages_ = 0;
+    messages_.clear();
+}
+
+void Ft8Decoder::decodeCurrentSlot()
+{
+    messages_.clear();
+    if (!impl_ || !impl_->monitor_ready) {
+        return;
+    }
+    const ftx_waterfall_t* wf = &impl_->mon.wf;
+    ftx_candidate_t candidates[kFt8MaxCandidates];
+    const int num_candidates = ftx_find_candidates(wf, kFt8MaxCandidates, candidates,
+                                                   kFt8MinScore);
+    std::vector<ftx_message_t> decoded;
+    for (int i = 0; i < num_candidates; ++i) {
+        const ftx_candidate_t* cand = &candidates[i];
+        ftx_message_t msg;
+        ftx_decode_status_t status {};
+        if (!ftx_decode_candidate(wf, cand, kFt8LdpcIterations, &msg, &status)) {
+            continue;
+        }
+        bool duplicate = false;
+        for (const ftx_message_t& existing : decoded) {
+            if (existing.hash == msg.hash &&
+                std::memcmp(existing.payload, msg.payload, FTX_PAYLOAD_LENGTH_BYTES) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            continue;
+        }
+        decoded.push_back(msg);
+        char text[FTX_MAX_MESSAGE_LENGTH];
+        ftx_message_offsets_t offsets;
+        if (ftx_message_decode(&msg, nullptr, text, &offsets) != FTX_MESSAGE_RC_OK) {
+            continue;
+        }
+        Ft8Message item;
+        item.text = text;
+        ft8ParseText(item.text, &item);
+        item.db = static_cast<float>(cand->score) * 0.5f;
+        item.dt = (static_cast<float>(cand->time_offset) +
+                   static_cast<float>(cand->time_sub) / static_cast<float>(wf->time_osr)) *
+                  impl_->mon.symbol_period;
+        item.df = (static_cast<float>(impl_->mon.min_bin) +
+                   static_cast<float>(cand->freq_offset) +
+                   static_cast<float>(cand->freq_sub) / static_cast<float>(wf->freq_osr)) /
+                  impl_->mon.symbol_period;
+        messages_.push_back(item);
+        char line[192];
+        std::snprintf(line, sizeof(line), "%s  |  %.1f Hz  dt %+.2f s  %+.1f dB\n",
+                      item.text.c_str(), static_cast<double>(item.df),
+                      static_cast<double>(item.dt), static_cast<double>(item.db));
+        appendText(line);
+    }
+    last_slot_messages_ = static_cast<int>(messages_.size());
+    ++slots_decoded_;
+}
+
+void Ft8Decoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    int ratio = 0;
+    if (sample_rate == 48000U) {
+        ratio = 4;
+    } else if (sample_rate == 24000U) {
+        ratio = 2;
+    } else if (sample_rate == 12000U) {
+        ratio = 1;
+    } else {
+        return;
+    }
+    if (!impl_) {
+        impl_ = std::make_unique<Impl>();
+    }
+    if (!impl_->monitor_ready) {
+        if (!impl_->initMonitor(ratio)) {
+            return;
+        }
+    } else if (impl_->down_ratio != ratio) {
+        return;
+    }
+    running_ = true;
+    auto pushSample = [this](float sample) {
+        Impl& im = *impl_;
+        if (im.block.empty()) {
+            return;
+        }
+        ++im.slot_samples;
+        if (blocks_processed_ < static_cast<size_t>(maxBlocks())) {
+            im.block[im.block_fill++] = sample;
+            if (im.block_fill >= im.block.size()) {
+                monitor_process(&im.mon, im.block.data());
+                im.block_fill = 0;
+                ++blocks_processed_;
+            }
+        }
+        // Decode on the exact 15-second (180000 samples @ 12 kHz) boundary;
+        // monitor stores the first 93 blocks (14.88 s), the tail is ignored.
+        if (im.slot_samples >= 180000U) {
+            decodeCurrentSlot();
+            monitor_reset(&im.mon);
+            blocks_processed_ = 0;
+            im.block_fill = 0;
+            im.slot_samples = 0;
+        }
+    };
+    if (ratio == 1) {
+        for (size_t i = 0; i < count; ++i) {
+            pushSample(mono[i]);
+        }
+        return;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        impl_->down_sum += static_cast<double>(mono[i]);
+        ++impl_->down_pos;
+        if (impl_->down_pos >= ratio) {
+            const float averaged =
+                static_cast<float>(impl_->down_sum / static_cast<double>(ratio));
+            impl_->down_sum = 0.0;
+            impl_->down_pos = 0;
+            pushSample(averaged);
+        }
+    }
+}
+
+DecoderStatus Ft8Decoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::FT8;
+    st.running = running_;
+    st.tone_hz = 1000.0;
+    st.baud = 6.25;
+    if (!running_) {
+        st.status = "idle";
+    } else if (slots_decoded_ > 0 && blocks_processed_ == 0 &&
+               (impl_ == nullptr || impl_->slot_samples == 0)) {
+        st.status = "decoded " + std::to_string(last_slot_messages_) +
+                    " in last slot (slots=" + std::to_string(slots_decoded_) + ")";
+    } else {
+        const double collected = impl_ != nullptr ? static_cast<double>(impl_->slot_samples)
+                                                  : 0.0;
+        int pct = static_cast<int>(collected * 100.0 / 180000.0);
+        pct = std::clamp(pct, 0, 100);
+        st.status = "collecting " + std::to_string(pct) + "% (slot 15 s)";
+    }
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -3713,7 +4072,7 @@ DecoderEngine::DecoderEngine()
     psk31_ = std::make_unique<Psk31Decoder>();
     navtex_ = std::make_unique<NavtexDecoder>();
     wspr_ = std::make_unique<WsprDecoder>();
-    placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
+    ft8_ = std::make_unique<Ft8Decoder>();
     aprs_ = std::make_unique<AprsDecoder>();
     sstv_ = std::make_unique<SstvDecoder>();
     wefax_ = std::make_unique<WefaxDecoder>();
@@ -3729,7 +4088,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::PSK31: return psk31_.get();
     case DecoderMode::NAVTEX: return navtex_.get();
     case DecoderMode::WSPR: return wspr_.get();
-    case DecoderMode::FT8: return placeholder_ft8_.get();
+    case DecoderMode::FT8: return ft8_.get();
     case DecoderMode::APRS: return aprs_.get();
     case DecoderMode::SSTV: return sstv_.get();
     case DecoderMode::WEFAX: return wefax_.get();

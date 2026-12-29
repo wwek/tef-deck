@@ -60,5 +60,11 @@
   110.592 s slot collector, UTC even-minute+1s slot scheduler and decoded
   message text. Synthetic "K1ABC FN42 30 dBm" slot decodes with sync 162/162,
   parity 81/81 (194 checks). Verified desktop build + ctest.
-- Next: FT8 (vendor ft8_lib when source available) or DRM30 stereo ingest/OFDM;
-  Decoder UI panels.
+- 2026-12-30 slot 8: vendored MIT ft8_lib (`third_party/ft8_lib/`, commit
+  9fec6ca, monitor/kiss FFT/LDPC/CRC/message) and implemented `Ft8Decoder`:
+  48/24/12 kHz -> 12 kHz boxcar resample, 93-block STFT waterfall, Costas
+  sync candidates, LDPC/CRC decode, CQ/report/grid/RR73 message parsing, 15 s
+  UTC slot scheduler (`ft8NextSlotStartMs`), decoded-message list. Synthetic
+  GFSK "CQ K1ABC FN42" 15 s slot decodes at ~1000 Hz (201 checks). Verified
+  desktop build + ctest.
+- Next: DRM30 stereo ingest + OFDM/FAC/SDC/MSC; Decoder UI panels.

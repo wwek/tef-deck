@@ -76,8 +76,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   S1/S2 RGB line decode with image buffer and gallery hook), WEFAX (120/240
   LPM, IOC 576, start/stop tone handling, grayscale image buffer and gallery
   hook), WSPR (4-FSK slot decoder with sync/convolutional decode and UTC
-  even-minute scheduler); FT8/DRM30 are wired placeholders to be completed in
-  the overnight plan.
+  even-minute scheduler), FT8 (vendored MIT ft8_lib: STFT waterfall, Costas
+  sync, LDPC/CRC decode, message parsing, 15 s UTC slot scheduler); DRM30 is
+  a wired placeholder to be completed in the overnight plan.
 - WAV recorder (PCM16 stereo).
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/

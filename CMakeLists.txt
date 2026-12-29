@@ -14,6 +14,19 @@ option(TEF_CONSOLE_BUILD_TESTS "Build host unit tests" ON)
 
 find_package(Threads REQUIRED)
 
+set(FT8_LIB_SOURCES
+    third_party/ft8_lib/ft8/constants.c
+    third_party/ft8_lib/ft8/crc.c
+    third_party/ft8_lib/ft8/decode.c
+    third_party/ft8_lib/ft8/encode.c
+    third_party/ft8_lib/ft8/ldpc.c
+    third_party/ft8_lib/ft8/message.c
+    third_party/ft8_lib/ft8/text.c
+    third_party/ft8_lib/fft/kiss_fft.c
+    third_party/ft8_lib/fft/kiss_fftr.c
+    third_party/ft8_lib/common/monitor.c
+)
+
 add_library(tef_console_core STATIC
     core/src/protocol/protocol.cpp
     core/src/protocol/rds.cpp
@@ -27,13 +40,15 @@ add_library(tef_console_core STATIC
     core/src/audio/recorder.cpp
     core/src/decode/decoder.cpp
     third_party/miniaudio/miniaudio_impl.cpp
+    ${FT8_LIB_SOURCES}
 )
 target_include_directories(tef_console_core
     PUBLIC core/include
-    PRIVATE third_party/miniaudio
+    PRIVATE third_party/miniaudio third_party/ft8_lib
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_FLAGS "-w")
+    set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES COMPILE_FLAGS "-w" COMPILE_DEFINITIONS "FT8_LIB_SILENT")
 endif()
 target_compile_definitions(tef_console_core PUBLIC NOMINMAX)
 target_link_libraries(tef_console_core PUBLIC Threads::Threads)
@@ -102,6 +117,7 @@ endif()
 if(TEF_CONSOLE_BUILD_TESTS)
     enable_testing()
     add_executable(tef_console_tests tests/test_main.cpp)
+    target_include_directories(tef_console_tests PRIVATE third_party/ft8_lib)
     target_link_libraries(tef_console_tests PRIVATE tef_console_core)
     add_test(NAME tef_console_core_tests COMMAND tef_console_tests)
 endif()

@@ -6,6 +6,10 @@
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
 
+#include <ft8/constants.h>
+#include <ft8/encode.h>
+#include <ft8/message.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1293,6 +1297,111 @@ void testWsprDecoder()
           "WSPR status decoded", st.status);
 }
 
+void testFt8Decoder()
+{
+    check(decode::ft8NextSlotStartMs(0) == 0U &&
+              decode::ft8NextSlotStartMs(400) == 0U &&
+              decode::ft8NextSlotStartMs(501) == 15000U &&
+              decode::ft8NextSlotStartMs(15000) == 15000U &&
+              decode::ft8NextSlotStartMs(15501) == 30000U,
+          "FT8 15-second UTC slot scheduler");
+
+    ftx_message_t msg;
+    const ftx_message_rc_t rc = ftx_message_encode(&msg, nullptr, "CQ K1ABC FN42");
+    check(rc == FTX_MESSAGE_RC_OK, "FT8 test message encode");
+    uint8_t tones[FT8_NN];
+    ft8_encode(msg.payload, tones);
+
+    const double pi = 3.14159265358979323846;
+    auto synth_gfsk = [pi](const uint8_t* symbols, int n_sym, float f0, float symbol_bt,
+                           float symbol_period, int signal_rate, float* signal) {
+        const int n_spsym = static_cast<int>(0.5f + signal_rate * symbol_period);
+        const int n_wave = n_sym * n_spsym;
+        const float gfsk_k = 5.336446f;
+        std::vector<float> dphi(static_cast<size_t>(n_wave + 2 * n_spsym),
+                                2.0f * static_cast<float>(pi) * f0 / signal_rate);
+        std::vector<float> pulse(static_cast<size_t>(3 * n_spsym));
+        for (int i = 0; i < 3 * n_spsym; ++i) {
+            const float t = static_cast<float>(i) / n_spsym - 1.5f;
+            const float arg1 = gfsk_k * symbol_bt * (t + 0.5f);
+            const float arg2 = gfsk_k * symbol_bt * (t - 0.5f);
+            pulse[static_cast<size_t>(i)] =
+                (std::erf(arg1) - std::erf(arg2)) / 2.0f;
+        }
+        const float dphi_peak = 2.0f * static_cast<float>(pi) / n_spsym;
+        for (int i = 0; i < n_sym; ++i) {
+            const int ib = i * n_spsym;
+            for (int j = 0; j < 3 * n_spsym; ++j) {
+                dphi[static_cast<size_t>(j + ib)] +=
+                    dphi_peak * static_cast<float>(symbols[i]) *
+                    pulse[static_cast<size_t>(j)];
+            }
+        }
+        for (int j = 0; j < 2 * n_spsym; ++j) {
+            dphi[static_cast<size_t>(j)] +=
+                dphi_peak * pulse[static_cast<size_t>(j + n_spsym)] *
+                static_cast<float>(symbols[0]);
+            dphi[static_cast<size_t>(j + n_wave)] +=
+                dphi_peak * pulse[static_cast<size_t>(j)] *
+                static_cast<float>(symbols[n_sym - 1]);
+        }
+        float phi = 0.0f;
+        for (int k = 0; k < n_wave; ++k) {
+            signal[k] = std::sin(phi);
+            phi = std::fmod(phi + dphi[static_cast<size_t>(k + n_spsym)],
+                            2.0f * static_cast<float>(pi));
+        }
+        const int n_ramp = n_spsym / 8;
+        for (int i = 0; i < n_ramp; ++i) {
+            const float env =
+                (1.0f - std::cos(2.0f * static_cast<float>(pi) * i / (2 * n_ramp))) / 2.0f;
+            signal[i] *= env;
+            signal[n_wave - 1 - i] *= env;
+        }
+    };
+
+    const int rate12 = 12000;
+    const int slot12 = 15 * rate12;
+    const int num_samples =
+        static_cast<int>(0.5f + FT8_NN * FT8_SYMBOL_PERIOD * static_cast<float>(rate12));
+    const int silence = (slot12 - num_samples) / 2;
+    std::vector<float> audio12(static_cast<size_t>(slot12), 0.0f);
+    synth_gfsk(tones, FT8_NN, 1000.0f, 2.0f, FT8_SYMBOL_PERIOD, rate12,
+               audio12.data() + silence);
+    std::vector<float> audio48(static_cast<size_t>(slot12) * 4U);
+    for (int i = 0; i < slot12; ++i) {
+        const float v = audio12[static_cast<size_t>(i)] * 0.8f;
+        for (int k = 0; k < 4; ++k) {
+            audio48[static_cast<size_t>(i * 4 + k)] = v;
+        }
+    }
+
+    decode::Ft8Decoder ft8;
+    ft8.process(audio48.data(), audio48.size(), 48000);
+    check(ft8.slotsDecoded() == 1 && !ft8.messages().empty(),
+          "FT8 slot decoded",
+          "slots=" + std::to_string(ft8.slotsDecoded()) +
+              " messages=" + std::to_string(ft8.messages().size()) +
+              " status=" + ft8.status().status);
+    if (!ft8.messages().empty()) {
+        const auto& m = ft8.messages()[0];
+        check(m.text == "CQ K1ABC FN42" && m.df > 900.0f && m.df < 1100.0f &&
+                  std::isfinite(m.dt) && std::isfinite(m.db),
+              "FT8 message text/frequency",
+              m.text + " df=" + std::to_string(m.df) + " dt=" + std::to_string(m.dt) +
+                  " db=" + std::to_string(m.db));
+        check(m.type == "CQ" && m.from == "K1ABC" && m.grid == "FN42",
+              "FT8 parsed message fields",
+              m.type + " " + m.from + " " + m.grid);
+    }
+    check(ft8.text().find("CQ K1ABC FN42") != std::string::npos,
+          "FT8 output text", ft8.text());
+    const auto st = ft8.status();
+    check(st.status.find("decoded 1") != std::string::npos &&
+              st.status.find("slots=1") != std::string::npos,
+          "FT8 status decoded", st.status);
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1501,6 +1610,7 @@ int main()
     testSstvDecoder();
     testWefaxDecoder();
     testWsprDecoder();
+    testFt8Decoder();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

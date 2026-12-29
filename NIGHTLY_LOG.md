@@ -173,6 +173,15 @@
   reconnect stress (garbage + oversized burst recovery, 20 connect cycles,
   read-error recovery). Tests 302/302 + 2 ctest pass; Android assembleDebug
   passes.
-- Next: Phase 5 Android parity (foreground service, USB CDC control
-  transfers, AudioTrack monitor, recording share, Compose parity); then
-  Phase 6 hardware validation.
+- 2026-12-30 slot 26: Android foreground session service (Phase 5 item 1):
+  added `TefSessionService` (bound `LocalBinder` + `startForegroundService`,
+  `connectedDevice|microphone` types, notification channel/ongoing
+  notification with Stop action, partial wake lock, native handle and
+  USB/audio session ownership); `MainActivity` now binds to the service,
+  routes all controls/snapshots through it, and unbinds on destroy without
+  stopping active sessions; manifest permissions/service declaration,
+  notification permission request, status icon drawable. Verified Android
+  `assembleDebug`.
+- Next: Phase 5 Android parity (USB CDC SET_LINE_CODING control transfer,
+  AudioTrack monitor, recording share/save + permissions flow, Compose
+  parity, release APK); then Phase 6 hardware validation.

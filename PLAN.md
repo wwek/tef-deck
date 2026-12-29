@@ -145,7 +145,10 @@ Work rules for each nightly slot:
       oversized/garbage/read-error reconnect tests and 20-cycle stress.
 
 ## Phase 5 — Android parity
-- [ ] Foreground service holding USB + audio capture session; wake lock.
+- [x] Foreground service holding USB + audio capture session; wake lock:
+      `TefSessionService` (bound + started FGS, `connectedDevice|microphone`
+      types, ongoing notification with Stop action, partial wake lock,
+      native handle ownership) so sessions survive activity destruction.
 - [ ] USB CDC control transfers (SET_LINE_CODING 115200 8N1) before bulk I/O.
 - [ ] AudioTrack monitor playback mirroring desktop monitor gain/mute.
 - [ ] Recording to app external files + share/save; Android permissions flow.

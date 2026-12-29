@@ -89,6 +89,11 @@ Rules:
   `sstvImage/wefaxImage`, `takeCompletedSstvImage/takeCompletedWefaxImage`)
   and uploads completed/live RGB/gray frames as OpenGL RGBA8 textures; exports
   text/CSV/JSON via app-side file writers, keeping core free of UI/file APIs.
+- Android `TefSessionService`: foreground service (connectedDevice/microphone
+  types) owning the JNI handle, `UsbSerialSession` and `AudioCapture` plus a
+  partial wake lock and ongoing notification (Stop action). `MainActivity`
+  binds for control/snapshots and unbinds on destroy without stopping active
+  sessions.
 - Android `UsbSerialSession`: dedicated reader and writer threads; reader
   feeds JNI `nativeFeedRx`, writer drains `nativeTakeTx` via bulk OUT.
 - Android `AudioCapture`: dedicated AudioRecord reader thread captures

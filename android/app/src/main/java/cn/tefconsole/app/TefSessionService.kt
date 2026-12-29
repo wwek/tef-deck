@@ -1,0 +1,396 @@
+package cn.tefconsole.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * Foreground service that owns the native core handle, the USB CDC session and
+ * the audio capture session so tuner control and recording keep running while
+ * the activity is not in the foreground. Holds a partial wake lock while a
+ * session is active and shows an ongoing notification with a Stop action.
+ */
+class TefSessionService : Service() {
+    inner class LocalBinder : Binder() {
+        fun getService(): TefSessionService = this@TefSessionService
+    }
+
+    private val binder = LocalBinder()
+    private var handle: Long = 0L
+    private var usbSession: UsbSerialSession? = null
+    private var audioCapture: AudioCapture? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var inForeground = false
+
+    @Volatile
+    var statusMessage: String = "Disconnected"
+        private set
+
+    val isAudioRunning: Boolean
+        get() = audioCapture != null
+
+    val isUsbRunning: Boolean
+        get() = usbSession != null
+
+    val isForegroundSession: Boolean
+        get() = inForeground
+
+    override fun onCreate() {
+        super.onCreate()
+        handle = NativeBridge.nativeCreate()
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TefConsole:session").apply {
+            setReferenceCounted(false)
+        }
+        createNotificationChannel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopAllInternal()
+                statusMessage = "Session stopped"
+                stopForegroundAndSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                if (hasActiveSession()) {
+                    promoteForeground()
+                } else {
+                    stopForegroundAndSelf()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        stopAllInternal()
+        wakeLock?.let {
+            if (it.isHeld) {
+                try {
+                    it.release()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        wakeLock = null
+        if (inForeground) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Throwable) {
+            }
+            inForeground = false
+        }
+        if (handle != 0L) {
+            NativeBridge.nativeDestroy(handle)
+            handle = 0L
+        }
+        super.onDestroy()
+    }
+
+    fun connectUsb(device: UsbDevice): Boolean {
+        if (handle == 0L) {
+            statusMessage = "Native handle unavailable"
+            return false
+        }
+        stopUsbInternal()
+        if (!NativeBridge.nativeConnectQueue(handle)) {
+            statusMessage = "Native connect failed"
+            refreshForegroundState()
+            return false
+        }
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val session = UsbSerialSession(manager, device, handle)
+        if (!session.start()) {
+            NativeBridge.nativeDisconnect(handle)
+            statusMessage = "USB open failed (bulk endpoints missing)"
+            refreshForegroundState()
+            return false
+        }
+        usbSession = session
+        statusMessage = "Connected ${device.deviceName}"
+        refreshForegroundState()
+        return true
+    }
+
+    fun disconnectUsb() {
+        stopUsbInternal()
+        if (audioCapture != null) {
+            statusMessage = "Audio capture running"
+        } else {
+            statusMessage = "Disconnected"
+        }
+        refreshForegroundState()
+    }
+
+    fun startAudio(): Boolean {
+        if (handle == 0L) {
+            statusMessage = "Native handle unavailable"
+            return false
+        }
+        if (audioCapture != null) return true
+        val capture = AudioCapture(handle)
+        if (!capture.start()) {
+            statusMessage = "Audio capture failed to start"
+            refreshForegroundState()
+            return false
+        }
+        audioCapture = capture
+        statusMessage = if (usbSession != null) {
+            "Connected + audio capture running"
+        } else {
+            "Audio capture running"
+        }
+        refreshForegroundState()
+        return true
+    }
+
+    fun stopAudio() {
+        stopAudioInternal()
+        statusMessage = if (usbSession != null) "Connected" else "Disconnected"
+        refreshForegroundState()
+    }
+
+    fun stopAll() {
+        stopAudioInternal()
+        stopUsbInternal()
+        statusMessage = "Disconnected"
+        refreshForegroundState()
+    }
+
+    fun snapshot(): JSONObject {
+        if (handle == 0L) return JSONObject()
+        return try {
+            JSONObject(NativeBridge.nativeSnapshotJson(handle))
+        } catch (t: Throwable) {
+            Log.w(TAG, "snapshot failed", t)
+            JSONObject()
+        }
+    }
+
+    fun sendCommand(command: String): Boolean {
+        return handle != 0L && NativeBridge.nativeSendCommand(handle, command)
+    }
+
+    fun setVolume(value: Int): Boolean {
+        return handle != 0L && NativeBridge.nativeSetVolume(handle, value)
+    }
+
+    fun setBandwidth(value: Int): Boolean {
+        return handle != 0L && NativeBridge.nativeSetBandwidth(handle, value)
+    }
+
+    fun setDecoder(mode: Int): Boolean {
+        return handle != 0L && NativeBridge.nativeSetDecoder(handle, mode)
+    }
+
+    fun clearDecoder() {
+        if (handle != 0L) NativeBridge.nativeClearDecoder(handle)
+    }
+
+    fun setScanMaxHold(enabled: Boolean) {
+        if (handle != 0L) NativeBridge.nativeSetScanMaxHold(handle, enabled)
+    }
+
+    fun startScan(fromKhz: Int, toKhz: Int, stepKhz: Int, bwHz: Int, repeat: Boolean): Boolean {
+        return handle != 0L &&
+            NativeBridge.nativeStartScan(handle, fromKhz, toKhz, stepKhz, bwHz, repeat)
+    }
+
+    fun stopScan(): Boolean {
+        return handle != 0L && NativeBridge.nativeStopScan(handle)
+    }
+
+    private fun hasActiveSession(): Boolean = usbSession != null || audioCapture != null
+
+    private fun stopUsbInternal() {
+        usbSession?.stop()
+        usbSession = null
+        if (handle != 0L) {
+            NativeBridge.nativeDisconnect(handle)
+        }
+    }
+
+    private fun stopAudioInternal() {
+        audioCapture?.stop()
+        audioCapture = null
+    }
+
+    private fun stopAllInternal() {
+        stopAudioInternal()
+        stopUsbInternal()
+        releaseWakeLock()
+    }
+
+    private fun acquireWakeLock() {
+        val lock = wakeLock ?: return
+        if (!lock.isHeld) {
+            try {
+                lock.acquire()
+            } catch (t: Throwable) {
+                Log.w(TAG, "wake lock acquire failed", t)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        if (lock.isHeld) {
+            try {
+                lock.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "wake lock release failed", t)
+            }
+        }
+    }
+
+    private fun refreshForegroundState() {
+        if (hasActiveSession()) {
+            acquireWakeLock()
+            if (!inForeground) {
+                startSessionForegroundService()
+            }
+            promoteForeground()
+            updateNotification()
+        } else {
+            releaseWakeLock()
+            stopForegroundAndSelf()
+        }
+    }
+
+    private fun startSessionForegroundService() {
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, TefSessionService::class.java).setAction(ACTION_PROMOTE),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "startForegroundService failed", t)
+        }
+    }
+
+    private fun promoteForeground() {
+        val notification = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification, foregroundTypes())
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            inForeground = true
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed", t)
+            inForeground = false
+        }
+    }
+
+    private fun foregroundTypes(): Int {
+        var types = 0
+        if (usbSession != null) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        if (audioCapture != null) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        if (types == 0) {
+            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        return types
+    }
+
+    private fun stopForegroundAndSelf() {
+        if (inForeground) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (t: Throwable) {
+                Log.w(TAG, "stopForeground failed", t)
+            }
+            inForeground = false
+        }
+        stopSelf()
+    }
+
+    private fun updateNotification() {
+        if (!inForeground) return
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        } catch (t: Throwable) {
+            Log.w(TAG, "notification update failed", t)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Tuner session",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps USB tuner and audio capture running in background"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, TefSessionService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val detail = buildString {
+            if (usbSession != null) append("USB CDC connected")
+            if (audioCapture != null) {
+                if (isNotEmpty()) append(" · ")
+                append("Audio capture active")
+            }
+            if (isEmpty()) append(statusMessage)
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_tef)
+            .setContentTitle("TEF668X Console")
+            .setContentText(detail)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(contentIntent)
+            .addAction(R.drawable.ic_stat_tef, "Stop session", stopIntent)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "TefSessionService"
+        private const val CHANNEL_ID = "tef_session"
+        private const val NOTIFICATION_ID = 6686
+        const val ACTION_PROMOTE = "cn.tefconsole.app.action.PROMOTE"
+        const val ACTION_STOP = "cn.tefconsole.app.action.STOP"
+    }
+}

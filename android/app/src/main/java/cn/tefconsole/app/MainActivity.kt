@@ -3,15 +3,18 @@ package cn.tefconsole.app
 import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -64,12 +67,28 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
-    private var handle: Long = 0L
-    private var usbSession: UsbSerialSession? = null
-    private var audioCapture: AudioCapture? = null
+    private var sessionService: TefSessionService? = null
+    private var serviceBound = false
     private var pendingUsbDevice: UsbDevice? = null
     private var pendingConnectAfterPermission = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val local = service as? TefSessionService.LocalBinder
+            sessionService = local?.getService()
+            serviceBound = sessionService != null
+            statusText = sessionService?.statusMessage ?: "Service unavailable"
+            uiRefresh.value++
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            sessionService = null
+            serviceBound = false
+            statusText = "Session service disconnected"
+            uiRefresh.value++
+        }
+    }
 
     private var statusText by mutableStateOf("Disconnected")
     private var uiRefresh = mutableStateOf(0)
@@ -116,9 +135,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handle = NativeBridge.nativeCreate()
+        if (!bindService(
+                Intent(this, TefSessionService::class.java),
+                serviceConnection,
+                Context.BIND_AUTO_CREATE,
+            )
+        ) {
+            Log.w(TAG, "bindService failed")
+        }
         registerUsbReceiver()
         handleUsbIntent(intent)
 
@@ -130,16 +160,30 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stopAll()
+        // Active sessions continue in the foreground service after the
+        // activity goes away; only unbind here.
+        if (serviceBound) {
+            try {
+                unbindService(serviceConnection)
+            } catch (_: IllegalArgumentException) {
+            }
+            serviceBound = false
+        }
+        sessionService = null
         try {
             unregisterReceiver(usbPermissionReceiver)
         } catch (_: IllegalArgumentException) {
         }
-        if (handle != 0L) {
-            NativeBridge.nativeDestroy(handle)
-            handle = 0L
-        }
         super.onDestroy()
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun registerUsbReceiver() {
@@ -181,22 +225,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openUsbDevice(device: UsbDevice) {
-        stopUsb()
-        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!NativeBridge.nativeConnectQueue(handle)) {
-            statusText = "Native connect failed"
+        val service = sessionService
+        if (service == null) {
+            statusText = "Session service not ready"
             uiRefresh.value++
             return
         }
-        val session = UsbSerialSession(manager, device, handle)
-        if (!session.start()) {
-            NativeBridge.nativeDisconnect(handle)
-            statusText = "USB open failed (bulk endpoints missing)"
-            uiRefresh.value++
-            return
-        }
-        usbSession = session
-        statusText = "Connected ${device.deviceName}"
+        maybeRequestNotificationPermission()
+        service.connectUsb(device)
+        statusText = service.statusMessage
         uiRefresh.value++
     }
 
@@ -221,11 +258,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopUsb() {
-        usbSession?.stop()
-        usbSession = null
-        if (handle != 0L) {
-            NativeBridge.nativeDisconnect(handle)
-        }
+        val service = sessionService
+        service?.disconnectUsb()
+        statusText = service?.statusMessage ?: "Disconnected"
+        uiRefresh.value++
     }
 
     private fun startAudioCapture() {
@@ -235,33 +271,27 @@ class MainActivity : ComponentActivity() {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        audioCapture?.stop()
-        audioCapture = AudioCapture(handle)
-        if (!audioCapture?.start().let { it == true }) {
-            statusText = "Audio capture failed to start"
-        } else {
-            statusText = "Audio capture running"
+        val service = sessionService
+        if (service == null) {
+            statusText = "Session service not ready"
+            uiRefresh.value++
+            return
         }
+        maybeRequestNotificationPermission()
+        service.startAudio()
+        statusText = service.statusMessage
         uiRefresh.value++
     }
 
     private fun stopAudioCapture() {
-        audioCapture?.stop()
-        audioCapture = null
+        val service = sessionService
+        service?.stopAudio()
+        statusText = service?.statusMessage ?: "Disconnected"
         uiRefresh.value++
     }
 
-    private fun stopAll() {
-        stopAudioCapture()
-        stopUsb()
-    }
-
     private fun snapshot(): JSONObject {
-        return try {
-            JSONObject(NativeBridge.nativeSnapshotJson(handle))
-        } catch (t: Throwable) {
-            JSONObject()
-        }
+        return sessionService?.snapshot() ?: JSONObject()
     }
 
     @Composable
@@ -292,6 +322,7 @@ class MainActivity : ComponentActivity() {
                     selectedMode = json.optInt("mode", selectedMode)
                     volume = json.optInt("volume", volume.toInt()).toFloat()
                 }
+                sessionService?.let { statusText = it.statusMessage }
                 delay(120)
             }
         }
@@ -341,7 +372,7 @@ class MainActivity : ComponentActivity() {
                     bands.forEachIndexed { index, name ->
                         OutlinedButton(onClick = {
                             bandIndex = index
-                            NativeBridge.nativeSendCommand(handle, "@BAND," + bands[index])
+                            sessionService?.sendCommand("@BAND," + bands[index])
                         }) { Text(name) }
                     }
                 }
@@ -356,7 +387,7 @@ class MainActivity : ComponentActivity() {
                     modes.forEachIndexed { index, pair ->
                         OutlinedButton(onClick = {
                             selectedMode = index
-                            NativeBridge.nativeSendCommand(handle, "@MODE," + pair.second)
+                            sessionService?.sendCommand("@MODE," + pair.second)
                         }) { Text(pair.first) }
                     }
                 }
@@ -372,15 +403,15 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         val f = freqText.toIntOrNull() ?: 0
-                        if (f > 0) NativeBridge.nativeSendCommand(handle, "@TUNE," + (f * 1000))
+                        if (f > 0) sessionService?.sendCommand("@TUNE," + (f * 1000))
                     }) { Text("Tune") }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(onClick = {
-                        NativeBridge.nativeSendCommand(handle, "C1")
+                        sessionService?.sendCommand("C1")
                     }) { Text("<<") }
                     Spacer(Modifier.width(4.dp))
                     OutlinedButton(onClick = {
-                        NativeBridge.nativeSendCommand(handle, "C2")
+                        sessionService?.sendCommand("C2")
                     }) { Text(">>") }
                     Spacer(Modifier.width(12.dp))
                     Text("Vol ${volume.toInt()}", color = Color(0xFFCFD6DE))
@@ -388,13 +419,13 @@ class MainActivity : ComponentActivity() {
                     Button(onClick = {
                         val next = ((volume.toInt() - 5).coerceAtLeast(0))
                         volume = next.toFloat()
-                        NativeBridge.nativeSetVolume(handle, next)
+                        sessionService?.setVolume(next)
                     }) { Text("-5") }
                     Spacer(Modifier.width(4.dp))
                     Button(onClick = {
                         val next = ((volume.toInt() + 5).coerceAtMost(100))
                         volume = next.toFloat()
-                        NativeBridge.nativeSetVolume(handle, next)
+                        sessionService?.setVolume(next)
                     }) { Text("+5") }
                 }
                 Text(
@@ -470,16 +501,15 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = scanMaxHold, onCheckedChange = {
                             scanMaxHold = it
-                            NativeBridge.nativeSetScanMaxHold(handle, it)
+                            sessionService?.setScanMaxHold(it)
                         })
                         Text("Max hold", color = Color(0xFFCFD6DE))
                     }
                     Button(onClick = {
                         if (scanActive) {
-                            NativeBridge.nativeStopScan(handle)
+                            sessionService?.stopScan()
                         } else {
-                            NativeBridge.nativeStartScan(
-                                handle,
+                            sessionService?.startScan(
                                 scanFrom.toIntOrNull() ?: 87500,
                                 scanTo.toIntOrNull() ?: 108000,
                                 scanStep.toIntOrNull() ?: 100,
@@ -524,7 +554,7 @@ class MainActivity : ComponentActivity() {
             }
 
             Panel("Audio Spectrum & Decoder") {
-                val audioRunning = audioCapture != null
+                val audioRunning = sessionService?.isAudioRunning == true
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!audioRunning) {
                         Button(onClick = { startAudioCapture() }) { Text("Start Audio") }
@@ -578,7 +608,7 @@ class MainActivity : ComponentActivity() {
                                 onClick = {
                                     menuOpen = false
                                     decoderIndex = idx
-                                    NativeBridge.nativeSetDecoder(handle, idx)
+                                    sessionService?.setDecoder(idx)
                                     modRefresh++
                                 },
                             )
@@ -590,7 +620,7 @@ class MainActivity : ComponentActivity() {
                         color = Color(0xFF9AA5AE),
                     )
                     Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = { NativeBridge.nativeClearDecoder(handle) }) {
+                    OutlinedButton(onClick = { sessionService?.clearDecoder() }) {
                         Text("Clear")
                     }
                 }

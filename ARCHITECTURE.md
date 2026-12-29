@@ -26,9 +26,11 @@ Rules:
   endpoints; C++ owns protocol/state. Kotlin passes received bytes into
   `QueueTransport::pushRx()` through JNI and drains command bytes written by
   `RadioController::sendCommand()`.
-- Android audio capture is `AudioRecord` PCM16 mono 48 kHz fed into the same
-  spectrum/decoder pipeline via JNI; desktop capture uses miniaudio with a
-  host monitor path.
+- Android audio capture is `AudioRecord` PCM16 stereo 48 kHz (falls back to
+  mono duplicated to L/R) fed into the same spectrum/stereo-decoder pipeline
+  via JNI; desktop capture uses miniaudio interleaved stereo with a host
+  monitor path. `Decoder::processStereo` keeps L/R for IQ/DRM and defaults to
+  mono mixing for audio decoders.
 
 ## Directory layout
 
@@ -60,8 +62,9 @@ Rules:
   drained audio, `snapshot()` copies a consistent view for the renderer.
 - Android `UsbSerialSession`: dedicated reader and writer threads; reader
   feeds JNI `nativeFeedRx`, writer drains `nativeTakeTx` via bulk OUT.
-- Android `AudioCapture`: dedicated AudioRecord reader thread calls
-  `nativeFeedAudio`; JNI processes spectrum/decoders/recorder synchronously.
+- Android `AudioCapture`: dedicated AudioRecord reader thread captures
+  interleaved stereo PCM16 and calls `nativeFeedAudio`; JNI processes
+  spectrum/stereo decoders/recorder synchronously.
 
 ## Mode organization
 

@@ -61,9 +61,15 @@ Work rules for each nightly slot:
       to 12 kHz, builds 93-block STFT waterfall, decodes candidates, parses
       CQ/report/grid/RR73 message fields, 15 s UTC slot scheduler and
       decoded-message list; synthetic GFSK slot test.
-- [ ] DRM30 decoder: OFDM acquisition + FAC/SDC/MSC on IQ/IF stereo source
-      (12 kHz low-IF or L=I/R=Q); prerequisite: stereo ingest in ConsoleEngine
-      and Android AudioRecord; DRM+ (~96 kHz) stays external-SDR only.
+- [x] Stereo/IQ ingest + DRM30 front-end: `Decoder::processStereo` /
+      `DecoderEngine::processStereo` / `ConsoleEngine` stereo pipeline,
+      Android AudioRecord stereo with mono fallback + JNI interleaved stereo;
+      `DrmDecoder` auto-detects L=I/R=Q IQ stereo vs 12 kHz low-IF real,
+      downconverts low-IF, DC-blocks/low-pass filters and measures 10 kHz
+      in-band vs adjacent-noise SNR/peak offset; synthetic IQ/IF tests.
+- [ ] DRM30 full decoder: OFDM frame acquisition + FAC/SDC/MSC and audio
+      (AAC/HE-AAC) decode on the stereo IQ/IF front-end; DRM+ (~96 kHz) stays
+      external-SDR only.
 - [ ] Decoder UI: per-mode parameter panels (tone/baud/mark/space/pitch),
       keyword highlighting, auto-save timer, export TXT/CSV/JSON, gallery.
 

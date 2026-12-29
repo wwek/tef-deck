@@ -217,31 +217,43 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
         return;
     }
     std::lock_guard<std::mutex> lock(session->audio_mutex);
+    const jsize array_len = env->GetArrayLength(pcm);
+    int frame_count = frames;
+    if (array_len < frame_count * 2) {
+        frame_count = array_len / 2;
+    }
+    if (frame_count <= 0) {
+        return;
+    }
     jshort* samples = env->GetShortArrayElements(pcm, nullptr);
     if (samples == nullptr) {
         return;
     }
-    session->mono.resize(static_cast<size_t>(frames));
-    for (int i = 0; i < frames; ++i) {
-        session->mono[static_cast<size_t>(i)] = static_cast<float>(samples[i]) / 32768.0f;
+    // Interleaved stereo PCM16 (L,R,L,R...): keep both channels for IQ/DRM,
+    // derive mono for spectrum/level display.
+    session->stereo.resize(static_cast<size_t>(frame_count) * 2U);
+    session->mono.resize(static_cast<size_t>(frame_count));
+    for (int i = 0; i < frame_count; ++i) {
+        const float l = static_cast<float>(samples[i * 2]) / 32768.0f;
+        const float r = static_cast<float>(samples[i * 2 + 1]) / 32768.0f;
+        session->stereo[static_cast<size_t>(i) * 2] = l;
+        session->stereo[static_cast<size_t>(i) * 2 + 1] = r;
+        session->mono[static_cast<size_t>(i)] = 0.5f * (l + r);
     }
     env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
 
     session->audio_level_dbfs.store(
-        tefconsole::dsp::SpectrumAnalyzer::rmsDbfsMono(session->mono.data(),
-                                                       session->mono.size()));
+        tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(session->stereo.data(),
+                                                   static_cast<size_t>(frame_count)));
     session->spectrum.setSampleRate(48000.0f);
     session->spectrum.process(session->mono.data(), session->mono.size());
-    session->decoders.process(session->mono.data(), session->mono.size(), 48000);
+    session->decoders.processStereo(session->stereo.data(),
+                                    static_cast<size_t>(frame_count), 48000);
     if (session->recorder.isRecording()) {
-        session->stereo.resize(session->mono.size() * 2);
-        for (size_t i = 0; i < session->mono.size(); ++i) {
-            session->stereo[i * 2] = session->mono[i];
-            session->stereo[i * 2 + 1] = session->mono[i];
-        }
-        (void)session->recorder.writeFrames(session->stereo.data(), session->mono.size());
+        (void)session->recorder.writeFrames(session->stereo.data(),
+                                            static_cast<size_t>(frame_count));
     }
-    session->audio_frames.fetch_add(static_cast<uint64_t>(frames));
+    session->audio_frames.fetch_add(static_cast<uint64_t>(frame_count));
 }
 
 extern "C" JNIEXPORT void JNICALL

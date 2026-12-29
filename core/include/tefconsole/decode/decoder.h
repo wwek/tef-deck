@@ -1,5 +1,6 @@
 #pragma once
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -48,6 +49,9 @@ public:
 
     virtual void reset() = 0;
     virtual void process(const float* mono, size_t count, uint32_t sample_rate) = 0;
+    // Interleaved stereo input (L,R,L,R...). Default mixes to mono and calls
+    // process(); stereo/IQ decoders (DRM) override this to keep both channels.
+    virtual void processStereo(const float* interleaved, size_t frames, uint32_t sample_rate);
     virtual DecoderStatus status() const = 0;
 
     const std::string& text() const { return text_; }
@@ -713,6 +717,66 @@ private:
     std::vector<Ft8Message> messages_;
 };
 
+enum class DrmSourceMode {
+    Auto = 0,
+    LowIf12,
+    IqStereo,
+};
+
+// DRM30 front-end on stereo/IQ input: auto-detects L=I/R=Q complex IQ vs
+// 12 kHz low-IF real signal, downconverts low-IF to complex baseband, removes
+// DC, low-pass filters, and measures 10 kHz in-band vs adjacent noise SNR.
+// Full OFDM FAC/SDC/MSC + audio decoding is the next stage.
+class DrmDecoder final : public Decoder {
+public:
+    DrmDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    void processStereo(const float* interleaved, size_t frames, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    void setSourceMode(DrmSourceMode mode);
+    DrmSourceMode sourceMode() const { return source_mode_; }
+    DrmSourceMode detectedSourceMode() const { return detected_mode_; }
+    uint64_t iqSamples() const { return iq_samples_; }
+    double inbandDb() const { return inband_db_; }
+    double noiseDb() const { return noise_db_; }
+    double estimatedSnrDb() const { return snr_db_; }
+    double peakOffsetHz() const { return peak_offset_hz_; }
+    static constexpr size_t fftSize() { return 4096; }
+
+private:
+    void processPair(double l, double r, uint32_t sample_rate);
+    void analyzeSpectrum();
+
+    double sample_rate_ = 48000.0;
+    DrmSourceMode source_mode_ = DrmSourceMode::Auto;
+    DrmSourceMode detected_mode_ = DrmSourceMode::Auto;
+    bool detected_locked_ = false;
+    uint64_t detect_frames_ = 0;
+    double detect_total_ = 0.0;
+    double detect_diff_ = 0.0;
+
+    double dc_i_ = 0.0;
+    double dc_q_ = 0.0;
+    double nco_phase_ = 0.0;
+    double lp_alpha_ = 0.0;
+    double lp_i1_ = 0.0;
+    double lp_i2_ = 0.0;
+    double lp_q1_ = 0.0;
+    double lp_q2_ = 0.0;
+    std::vector<std::complex<float>> analysis_;
+    size_t analysis_pos_ = 0;
+    std::vector<std::complex<float>> work_;
+    std::vector<float> window_;
+    uint64_t iq_samples_ = 0;
+    double inband_db_ = -120.0;
+    double noise_db_ = -120.0;
+    double snr_db_ = 0.0;
+    double peak_offset_hz_ = 0.0;
+    bool has_analysis_ = false;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -721,6 +785,7 @@ public:
     void selectMode(DecoderMode mode);
     DecoderMode activeMode() const { return active_mode_; }
     void process(const float* mono, size_t count, uint32_t sample_rate);
+    void processStereo(const float* interleaved, size_t frames, uint32_t sample_rate);
     DecoderStatus status() const;
     std::string text() const;
     std::vector<std::string> takeLines();
@@ -741,7 +806,7 @@ private:
     std::unique_ptr<AprsDecoder> aprs_;
     std::unique_ptr<SstvDecoder> sstv_;
     std::unique_ptr<WefaxDecoder> wefax_;
-    std::unique_ptr<Decoder> placeholder_drm_;
+    std::unique_ptr<DrmDecoder> drm_;
 };
 
 } // namespace tefconsole::decode

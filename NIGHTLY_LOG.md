@@ -67,4 +67,12 @@
   UTC slot scheduler (`ft8NextSlotStartMs`), decoded-message list. Synthetic
   GFSK "CQ K1ABC FN42" 15 s slot decodes at ~1000 Hz (201 checks). Verified
   desktop build + ctest.
-- Next: DRM30 stereo ingest + OFDM/FAC/SDC/MSC; Decoder UI panels.
+- 2026-12-30 slot 9: stereo/IQ ingest + DRM30 front-end: added
+  `Decoder::processStereo` (default mono mix), `DecoderEngine::processStereo`,
+  ConsoleEngine stereo piping, Android interleaved stereo AudioRecord with
+  mono fallback, JNI stereo feeding; implemented `DrmDecoder` auto source
+  detection (L=I/R=Q vs 12 kHz low-IF), low-IF NCO downconvert, DC block +
+  low-pass, 4096-pt FFT 10 kHz in-band vs 6-12 kHz noise SNR and peak offset.
+  Synthetic IQ/low-IF tests + stereo mix test pass (207 checks). Verified
+  desktop build + ctest.
+- Next: DRM30 OFDM/FAC/SDC/MSC decode; Decoder UI panels.

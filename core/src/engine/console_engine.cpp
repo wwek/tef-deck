@@ -32,7 +32,7 @@ void ConsoleEngine::poll()
     }
     spectrum_.setSampleRate(static_cast<float>(sample_rate));
     spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
-    decoders_.process(mono_scratch_.data(), mono_scratch_.size(), sample_rate);
+    decoders_.processStereo(frames.data(), frame_count, sample_rate);
 
     if (recorder_.isRecording()) {
         if (!recorder_.writeFrames(frames.data(), frame_count)) {

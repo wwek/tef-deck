@@ -77,8 +77,9 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   LPM, IOC 576, start/stop tone handling, grayscale image buffer and gallery
   hook), WSPR (4-FSK slot decoder with sync/convolutional decode and UTC
   even-minute scheduler), FT8 (vendored MIT ft8_lib: STFT waterfall, Costas
-  sync, LDPC/CRC decode, message parsing, 15 s UTC slot scheduler); DRM30 is
-  a wired placeholder to be completed in the overnight plan.
+  sync, LDPC/CRC decode, message parsing, 15 s UTC slot scheduler), DRM30
+  stereo/IQ front-end (auto IQ vs 12 kHz low-IF, downconvert/filter, 10 kHz
+  in-band SNR/peak analysis; OFDM FAC/SDC/MSC decoding is the next stage).
 - WAV recorder (PCM16 stereo).
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/

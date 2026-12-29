@@ -139,6 +139,18 @@ Decoder::Decoder(DecoderMode mode)
 {
 }
 
+void Decoder::processStereo(const float* interleaved, size_t frames, uint32_t sample_rate)
+{
+    if (interleaved == nullptr || frames == 0) {
+        return;
+    }
+    std::vector<float> mono(frames);
+    for (size_t i = 0; i < frames; ++i) {
+        mono[i] = 0.5f * (interleaved[i * 2] + interleaved[i * 2 + 1]);
+    }
+    process(mono.data(), mono.size(), sample_rate);
+}
+
 std::vector<std::string> Decoder::takeLines()
 {
     std::vector<std::string> out;
@@ -4063,6 +4075,217 @@ DecoderStatus Ft8Decoder::status() const
     return st;
 }
 
+// --- DRM30 IQ/IF front-end ---
+
+DrmDecoder::DrmDecoder()
+    : Decoder(DecoderMode::DRM)
+{
+    reset();
+}
+
+void DrmDecoder::reset()
+{
+    running_ = false;
+    detected_mode_ = DrmSourceMode::Auto;
+    detected_locked_ = false;
+    detect_frames_ = 0;
+    detect_total_ = 0.0;
+    detect_diff_ = 0.0;
+    dc_i_ = 0.0;
+    dc_q_ = 0.0;
+    nco_phase_ = 0.0;
+    lp_alpha_ = 1.0 - std::exp(-2.0 * kPi * 5200.0 / sample_rate_);
+    lp_i1_ = lp_i2_ = lp_q1_ = lp_q2_ = 0.0;
+    analysis_.assign(fftSize(), std::complex<float>(0.0f, 0.0f));
+    analysis_pos_ = 0;
+    work_.assign(fftSize(), std::complex<float>(0.0f, 0.0f));
+    window_.resize(fftSize());
+    for (size_t i = 0; i < fftSize(); ++i) {
+        window_[i] = static_cast<float>(
+            0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(i) /
+                                  static_cast<double>(fftSize() - 1))));
+    }
+    iq_samples_ = 0;
+    inband_db_ = -120.0;
+    noise_db_ = -120.0;
+    snr_db_ = 0.0;
+    peak_offset_hz_ = 0.0;
+    has_analysis_ = false;
+}
+
+void DrmDecoder::setSourceMode(DrmSourceMode mode)
+{
+    if (source_mode_ == mode) {
+        return;
+    }
+    source_mode_ = mode;
+    reset();
+}
+
+void DrmDecoder::analyzeSpectrum()
+{
+    for (size_t i = 0; i < fftSize(); ++i) {
+        work_[i] = analysis_[i] * window_[i];
+    }
+    dsp::fft(work_, false);
+    const double bin_hz = sample_rate_ / static_cast<double>(fftSize());
+    const double nyquist = 0.5 * sample_rate_;
+    double inband_sum = 0.0;
+    size_t inband_count = 0;
+    double noise_sum = 0.0;
+    size_t noise_count = 0;
+    double peak_power = -1.0;
+    double peak_freq = 0.0;
+    for (size_t k = 0; k < fftSize(); ++k) {
+        const double signed_bin = k <= fftSize() / 2
+                                      ? static_cast<double>(k)
+                                      : static_cast<double>(k) - static_cast<double>(fftSize());
+        const double freq = signed_bin * bin_hz;
+        const double power = static_cast<double>(std::norm(work_[k]));
+        if (std::fabs(freq) <= 5000.0) {
+            inband_sum += power;
+            ++inband_count;
+            if (power > peak_power) {
+                peak_power = power;
+                peak_freq = freq;
+            }
+        } else if (std::fabs(freq) >= 6000.0 && std::fabs(freq) <= std::min(12000.0, nyquist)) {
+            noise_sum += power;
+            ++noise_count;
+        }
+    }
+    const double eps = 1e-20;
+    const double inband_mean = inband_count > 0 ? inband_sum / inband_count : 0.0;
+    const double noise_mean = noise_count > 0 ? noise_sum / noise_count : 0.0;
+    inband_db_ = 10.0 * std::log10(std::max(inband_mean, eps));
+    noise_db_ = noise_count > 0 ? 10.0 * std::log10(std::max(noise_mean, eps)) : -120.0;
+    snr_db_ = inband_db_ - noise_db_;
+    peak_offset_hz_ = peak_freq;
+    has_analysis_ = true;
+}
+
+void DrmDecoder::processPair(double l, double r, uint32_t sample_rate)
+{
+    const DrmSourceMode effective =
+        source_mode_ == DrmSourceMode::Auto
+            ? (detected_locked_ ? detected_mode_ : DrmSourceMode::LowIf12)
+            : source_mode_;
+    double mixed_i = 0.0;
+    double mixed_q = 0.0;
+    if (effective == DrmSourceMode::IqStereo) {
+        dc_i_ += (l - dc_i_) * 0.0005;
+        dc_q_ += (r - dc_q_) * 0.0005;
+        mixed_i = l - dc_i_;
+        mixed_q = r - dc_q_;
+    } else {
+        // 12 kHz low-IF real signal: mix down to complex baseband.
+        const double xr = 0.5 * (l + r);
+        const double c = std::cos(nco_phase_);
+        const double s = std::sin(nco_phase_);
+        nco_phase_ += 2.0 * kPi * 12000.0 / static_cast<double>(sample_rate);
+        if (nco_phase_ >= 2.0 * kPi) {
+            nco_phase_ -= 2.0 * kPi;
+        }
+        mixed_i = xr * c;
+        mixed_q = -xr * s;
+    }
+    const double a = lp_alpha_;
+    lp_i1_ += (mixed_i - lp_i1_) * a;
+    lp_i2_ += (lp_i1_ - lp_i2_) * a;
+    lp_q1_ += (mixed_q - lp_q1_) * a;
+    lp_q2_ += (lp_q1_ - lp_q2_) * a;
+    analysis_[analysis_pos_++] =
+        std::complex<float>(static_cast<float>(lp_i2_), static_cast<float>(lp_q2_));
+    ++iq_samples_;
+    if (analysis_pos_ >= fftSize()) {
+        analyzeSpectrum();
+        analysis_pos_ = 0;
+    }
+}
+
+void DrmDecoder::processStereo(const float* interleaved, size_t frames, uint32_t sample_rate)
+{
+    if (interleaved == nullptr || frames == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    if (source_mode_ == DrmSourceMode::Auto && !detected_locked_) {
+        for (size_t i = 0; i < frames; ++i) {
+            const double l = interleaved[i * 2];
+            const double r = interleaved[i * 2 + 1];
+            detect_total_ += l * l + r * r;
+            const double d = l - r;
+            detect_diff_ += d * d;
+        }
+        detect_frames_ += frames;
+        if (detect_frames_ >= 1024U) {
+            const double ratio = detect_diff_ / std::max(detect_total_, 1e-12);
+            detected_mode_ = ratio > 0.05 ? DrmSourceMode::IqStereo : DrmSourceMode::LowIf12;
+            detected_locked_ = true;
+        }
+    }
+    running_ = true;
+    for (size_t i = 0; i < frames; ++i) {
+        processPair(interleaved[i * 2], interleaved[i * 2 + 1], sample_rate);
+    }
+}
+
+void DrmDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    if (source_mode_ == DrmSourceMode::Auto && !detected_locked_) {
+        detected_mode_ = DrmSourceMode::LowIf12;
+        detected_locked_ = true;
+    }
+    running_ = true;
+    for (size_t i = 0; i < count; ++i) {
+        processPair(mono[i], mono[i], sample_rate);
+    }
+}
+
+DecoderStatus DrmDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::DRM;
+    st.running = running_;
+    const DrmSourceMode effective =
+        source_mode_ == DrmSourceMode::Auto
+            ? (detected_locked_ ? detected_mode_ : DrmSourceMode::LowIf12)
+            : source_mode_;
+    st.tone_hz = effective == DrmSourceMode::IqStereo ? 0.0 : 12000.0;
+    st.snr_db = has_analysis_ ? snr_db_ : 0.0;
+    if (!running_) {
+        st.status = "idle";
+        return st;
+    }
+    const char* source = effective == DrmSourceMode::IqStereo
+                             ? "DRM30 IQ stereo (L=I,R=Q)"
+                             : "DRM30 low-IF 12 kHz real";
+    char buf[192];
+    if (!has_analysis_) {
+        std::snprintf(buf, sizeof(buf), "%s: collecting IQ/IF...", source);
+    } else if (snr_db_ >= 3.0) {
+        std::snprintf(buf, sizeof(buf),
+                      "%s: 10 kHz OFDM detected, SNR~%.1f dB (FAC/SDC/MSC pending)",
+                      source, snr_db_);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "%s: input active, in-band SNR~%.1f dB, waiting for 10 kHz OFDM",
+                      source, snr_db_);
+    }
+    st.status = buf;
+    return st;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -4076,8 +4299,7 @@ DecoderEngine::DecoderEngine()
     aprs_ = std::make_unique<AprsDecoder>();
     sstv_ = std::make_unique<SstvDecoder>();
     wefax_ = std::make_unique<WefaxDecoder>();
-    placeholder_drm_ = std::make_unique<PlaceholderDecoder>(
-        DecoderMode::DRM, "DRM30 decoder pending: needs IQ/IF stereo source (@IQ)");
+    drm_ = std::make_unique<DrmDecoder>();
 }
 
 Decoder* DecoderEngine::activeDecoder()
@@ -4092,7 +4314,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::APRS: return aprs_.get();
     case DecoderMode::SSTV: return sstv_.get();
     case DecoderMode::WEFAX: return wefax_.get();
-    case DecoderMode::DRM: return placeholder_drm_.get();
+    case DecoderMode::DRM: return drm_.get();
     case DecoderMode::Off:
     default: return nullptr;
     }
@@ -4121,6 +4343,13 @@ void DecoderEngine::process(const float* mono, size_t count, uint32_t sample_rat
 {
     if (Decoder* decoder = activeDecoder()) {
         decoder->process(mono, count, sample_rate);
+    }
+}
+
+void DecoderEngine::processStereo(const float* interleaved, size_t frames, uint32_t sample_rate)
+{
+    if (Decoder* decoder = activeDecoder()) {
+        decoder->processStereo(interleaved, frames, sample_rate);
     }
 }
 

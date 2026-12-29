@@ -1402,6 +1402,107 @@ void testFt8Decoder()
           "FT8 status decoded", st.status);
 }
 
+void testDrmStereoFrontEnd()
+{
+    const double sr = 48000.0;
+    const double two_pi = 2.0 * 3.14159265358979323846;
+    const size_t frames = 8192;
+    const double offsets[] = {-3600.0, -2400.0, -1200.0, 0.0, 1200.0, 2400.0, 3600.0};
+
+    // Complex baseband IQ stereo (L=I, R=Q), 10 kHz OFDM-like multi-tone.
+    std::vector<float> iq(frames * 2);
+    for (size_t n = 0; n < frames; ++n) {
+        double i = 0.0;
+        double q = 0.0;
+        for (double off : offsets) {
+            const double phase = two_pi * off * static_cast<double>(n) / sr;
+            i += 0.1 * std::cos(phase);
+            q += 0.1 * std::sin(phase);
+        }
+        iq[n * 2] = static_cast<float>(i);
+        iq[n * 2 + 1] = static_cast<float>(q);
+    }
+    decode::DrmDecoder drm_iq;
+    drm_iq.setSourceMode(decode::DrmSourceMode::Auto);
+    drm_iq.processStereo(iq.data(), frames, 48000);
+    check(drm_iq.detectedSourceMode() == decode::DrmSourceMode::IqStereo &&
+              drm_iq.iqSamples() == frames,
+          "DRM stereo auto-detects IQ L=I/R=Q",
+          "mode=" + std::to_string(static_cast<int>(drm_iq.detectedSourceMode())) +
+              " iq=" + std::to_string(drm_iq.iqSamples()));
+    check(drm_iq.inbandDb() > -20.0 && drm_iq.estimatedSnrDb() > 20.0 &&
+              drm_iq.status().status.find("10 kHz OFDM detected") != std::string::npos &&
+              drm_iq.status().status.find("IQ stereo") != std::string::npos,
+          "DRM IQ in-band/SNR analysis",
+          "inband=" + std::to_string(drm_iq.inbandDb()) +
+              " noise=" + std::to_string(drm_iq.noiseDb()) +
+              " snr=" + std::to_string(drm_iq.estimatedSnrDb()) +
+              " status=" + drm_iq.status().status);
+
+    // 12 kHz low-IF real signal (L=R=IF).
+    std::vector<float> lowif(frames * 2);
+    for (size_t n = 0; n < frames; ++n) {
+        double x = 0.0;
+        for (double off : offsets) {
+            x += 0.1 * std::cos(two_pi * (12000.0 + off) * static_cast<double>(n) / sr);
+        }
+        lowif[n * 2] = static_cast<float>(x);
+        lowif[n * 2 + 1] = static_cast<float>(x);
+    }
+    decode::DrmDecoder drm_if;
+    drm_if.setSourceMode(decode::DrmSourceMode::Auto);
+    drm_if.processStereo(lowif.data(), frames, 48000);
+    check(drm_if.detectedSourceMode() == decode::DrmSourceMode::LowIf12 &&
+              drm_if.iqSamples() == frames &&
+              drm_if.estimatedSnrDb() > 20.0 &&
+              drm_if.status().status.find("low-IF 12 kHz real") != std::string::npos &&
+              drm_if.status().status.find("10 kHz OFDM detected") != std::string::npos,
+          "DRM low-IF 12 kHz downconvert + analysis",
+          "mode=" + std::to_string(static_cast<int>(drm_if.detectedSourceMode())) +
+              " snr=" + std::to_string(drm_if.estimatedSnrDb()) +
+              " status=" + drm_if.status().status);
+    check(std::fabs(drm_if.peakOffsetHz()) <= 4000.0,
+          "DRM low-IF peak within 10 kHz band",
+          std::to_string(drm_if.peakOffsetHz()));
+
+    decode::DecoderEngine engine;
+    engine.selectMode(decode::DecoderMode::DRM);
+    engine.processStereo(iq.data(), frames, 48000);
+    const auto engine_status = engine.status();
+    check(engine_status.mode == decode::DecoderMode::DRM &&
+              engine_status.status.find("DRM30 IQ stereo") != std::string::npos &&
+              engine_status.snr_db > 20.0,
+          "DecoderEngine processStereo routes DRM IQ",
+          engine_status.status);
+
+    // Default processStereo mixes to mono for existing mono decoders.
+    decode::CwDecoder cw;
+    cw.setToneHz(700.0);
+    cw.setWpm(20.0);
+    std::vector<float> mono;
+    auto add = [&](double seconds, bool tone) {
+        const size_t count = static_cast<size_t>(seconds * sr);
+        const size_t start = mono.size();
+        mono.resize(start + count);
+        for (size_t i = 0; i < count; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            mono[start + i] = tone ? static_cast<float>(0.7 * std::sin(two_pi * 700.0 * t))
+                                   : 0.0f;
+        }
+    };
+    add(0.1, false);
+    add(0.06, true); // dot = E
+    add(0.4, false);
+    std::vector<float> stereo_mono(mono.size() * 2);
+    for (size_t i = 0; i < mono.size(); ++i) {
+        stereo_mono[i * 2] = mono[i];
+        stereo_mono[i * 2 + 1] = mono[i];
+    }
+    cw.processStereo(stereo_mono.data(), mono.size(), 48000);
+    check(cw.text().find('E') != std::string::npos,
+          "Decoder default processStereo mixes to mono", cw.text());
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1455,9 +1556,8 @@ void testOperatingModePresets()
     decode::DecoderEngine decoders;
     decoders.selectMode(DecoderMode::DRM);
     const auto st = decoders.status();
-    check(st.mode == DecoderMode::DRM && st.status.find("DRM30") != std::string::npos &&
-              !st.running,
-          "DRM placeholder reports IQ/IF requirement", st.status);
+    check(st.mode == DecoderMode::DRM && !st.running && st.status == "idle",
+          "DRM decoder mode selected idle", st.status);
 }
 
 void testWavRecorder()
@@ -1611,6 +1711,7 @@ int main()
     testWefaxDecoder();
     testWsprDecoder();
     testFt8Decoder();
+    testDrmStereoFrontEnd();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

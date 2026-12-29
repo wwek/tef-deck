@@ -84,7 +84,8 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame
   counters. Audio input/output/monitor preferences persist in
   `tef-console-audio.cfg`; device lists refresh every 3 s and running input
-  loss is detected/reported.
+  loss is detected/reported. Recording format is WAV PCM16 stereo
+  (`record_format=wav`); MP3 export is not vendored.
 - Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
   are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/
   APRS/SSTV/WEFAX/DRM30); selecting a data preset routes the firmware signal

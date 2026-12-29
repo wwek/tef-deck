@@ -82,7 +82,10 @@ Work rules for each nightly slot:
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,
       threshold dBFS, hold ms, skipped-frame counter, audio-clock timer); desktop
       gate controls, MM:SS.t timer and recording/paused/low-level status; tests.
-- [ ] MP3 export via vendored encoder (LAME/lamejs native) or keep WAV + flag.
+- [x] MP3 export decision: keep WAV PCM16 stereo (`record_format=wav`
+      persisted in `tef-console-audio.cfg`, validated on load; desktop shows
+      explicit format flag/notice). No LGPL MP3 encoder vendored; optional
+      permissive encoder integration can be revisited later.
 - [x] Audio device hot-plug refresh (3 s poll, selection preserved by device
       id, running-input removal detection) and persisted input/output/monitor
       selection (`tef-console-audio.cfg` via `audio_prefs`); tests.

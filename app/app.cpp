@@ -1214,6 +1214,7 @@ void DesktopApp::drawAudioPanel()
                                          static_cast<double>(rec_gate_threshold_db_),
                                          static_cast<double>(rec_gate_hold_sec_) * 1000.0);
     }
+    ImGui::TextDisabled("Format: WAV PCM16 stereo (record_format=wav; MP3 export disabled — no encoder vendored)");
     const auto& rec = engine_.recorder();
     if (engine_.isRecording()) {
         const std::string time_text = formatRecTime(rec.elapsedSeconds());

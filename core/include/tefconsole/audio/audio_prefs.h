@@ -10,6 +10,9 @@ struct AudioPreferences {
     std::string output_id;
     bool monitor_enabled = true;
     float monitor_volume = 0.8f;
+    // Recording container flag. Only "wav" (PCM16 stereo) is supported;
+    // MP3 export is intentionally not vendored (no permissive encoder).
+    std::string record_format = "wav";
 };
 
 // Simple versioned key=value file. Missing file or invalid values fall back to

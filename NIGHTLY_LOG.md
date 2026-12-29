@@ -96,5 +96,10 @@
   `tef-console-audio.cfg`, polls device list every 3 s preserving selection,
   detects removed running input and restarts capture on device switch; tests
   added (228 checks). Verified desktop build + ctest + Android assembleDebug.
-- Next: MP3 export / WAV-only flag decision; waterfall texture + slot markers;
+- 2026-12-30 slot 13: recording format decision: kept WAV PCM16 stereo and
+  persisted `record_format=wav` in `audio_prefs` (invalid values fall back);
+  desktop recording panel shows explicit WAV-only/MP3-disabled notice. No
+  LGPL encoder vendored. Tests updated (228 checks). Verified desktop build +
+  ctest + Android assembleDebug.
+- Next: waterfall GL texture + click-to-tune/zoom/slot markers;
   favorites/history; Android parity.

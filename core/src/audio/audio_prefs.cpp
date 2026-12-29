@@ -64,6 +64,10 @@ bool loadAudioPreferences(const std::string& path, AudioPreferences* out)
             if (endp != nullptr && *endp == '\0' && std::isfinite(v)) {
                 prefs.monitor_volume = static_cast<float>(std::clamp(v, 0.0, 2.0));
             }
+        } else if (key == "record_format") {
+            if (value == "wav") {
+                prefs.record_format = "wav";
+            }
         }
     }
     *out = prefs;
@@ -84,6 +88,7 @@ bool saveAudioPreferences(const std::string& path, const AudioPreferences& prefs
     out << "output=" << sanitizeValue(prefs.output_id) << "\n";
     out << "monitor_enabled=" << (prefs.monitor_enabled ? "1" : "0") << "\n";
     out << "monitor_volume=" << volume << "\n";
+    out << "record_format=wav\n";
     return static_cast<bool>(out);
 }
 

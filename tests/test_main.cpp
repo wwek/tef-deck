@@ -1723,7 +1723,8 @@ void testAudioPrefs()
     audio::AudioPreferences prefs;
     check(!audio::loadAudioPreferences(path, &prefs) && prefs.input_id.empty() &&
               prefs.output_id.empty() && prefs.monitor_enabled &&
-              std::fabs(prefs.monitor_volume - 0.8f) < 1e-6,
+              std::fabs(prefs.monitor_volume - 0.8f) < 1e-6 &&
+              prefs.record_format == "wav",
           "audio prefs missing file defaults");
     prefs.input_id = "MacBook Mic (Built-in)";
     prefs.output_id = "External USB DAC";
@@ -1734,20 +1735,23 @@ void testAudioPrefs()
     check(audio::loadAudioPreferences(path, &loaded) &&
               loaded.input_id == prefs.input_id &&
               loaded.output_id == prefs.output_id && !loaded.monitor_enabled &&
-              std::fabs(loaded.monitor_volume - 1.25f) < 0.01f,
+              std::fabs(loaded.monitor_volume - 1.25f) < 0.01f &&
+              loaded.record_format == "wav",
           "audio prefs roundtrip",
           loaded.input_id + " / " + loaded.output_id);
 
     {
         std::ofstream out(path, std::ios::trunc);
         out << "version=1\ninput=Dev=One\noutput=\nmonitor_enabled=maybe\n"
-               "monitor_volume=9.5\n";
+               "monitor_volume=9.5\nrecord_format=mp3\n";
     }
     check(audio::loadAudioPreferences(path, &loaded) && loaded.input_id == "Dev=One" &&
               loaded.output_id.empty() && loaded.monitor_enabled &&
-              std::fabs(loaded.monitor_volume - 2.0f) < 0.01f,
+              std::fabs(loaded.monitor_volume - 2.0f) < 0.01f &&
+              loaded.record_format == "wav",
           "audio prefs malformed values fallback/clamp",
-          loaded.input_id + " vol=" + std::to_string(loaded.monitor_volume));
+          loaded.input_id + " vol=" + std::to_string(loaded.monitor_volume) +
+              " fmt=" + loaded.record_format);
     std::remove(path.c_str());
 }
 

@@ -122,7 +122,66 @@ void testProtocolEncoding()
     check(commandScanBandwidth(200000) == "Sw200000", "encode scan bw");
     check(commandScanStart(false) == "S", "encode scan single");
     check(commandScanStart(true) == "Sm", "encode scan repeat");
-    check(commandScanStop() == "x", "encode scan stop");
+    check(commandScanStop().empty(), "encode scan stop (empty line)");
+
+    // FMDX/XDR legacy extensions.
+    check(commandSeek(1) == "C1" && commandSeek(2) == "C2", "encode seek C1/C2");
+    check(commandAutoSquelch() == "H" && commandAutoSquelch(true) == "H1" &&
+              commandAutoSquelch(false) == "H0", "encode auto squelch H");
+    check(commandScanSensitivity(12) == "I12", "encode scan sensitivity I");
+    check(commandDxScan(true) == "J1" && commandDxScan() == "J", "encode dx scan J");
+    check(commandScanHold(5) == "K5", "encode scan hold K");
+    check(commandScanFilter(2) == "Sf2" && commandScanAntenna(1) == "Sz1",
+          "encode scan filter/antenna Sf/Sz");
+    check(commandFilterIndex(3) == "F3", "encode filter index F");
+    check(commandAlignmentDb(12) == "V12", "encode alignment V");
+    check(commandStatusDump() == "V?" && commandDebugSnapshot() == "VQ",
+          "encode status/debug V?/VQ");
+
+    // Phase 2C @ extension namespace.
+    check(commandExtCap() == "@CAP", "encode @CAP");
+    check(commandExtMode(Demod::WFM) == "@MODE,wfm", "encode @MODE wfm");
+    check(commandExtMode(Demod::USB) == "@MODE,usb", "encode @MODE usb");
+    check(commandExtMode(Demod::PSK) == "@MODE,psk", "encode @MODE psk");
+    check(commandExtDisc(DiscProfile::Fm28) == "@DISC,fm28", "encode @DISC");
+    check(commandExtBand(Band::AIR) == "@BAND,AIR", "encode @BAND AIR");
+    check(commandExtTuneHz(87500000) == "@TUNE,87500000", "encode @TUNE");
+    check(commandExtFilterAm(7) == "@FILTER,am:7", "encode @FILTER am");
+    check(commandExtFilterFm(32) == "@FILTER,fm:32", "encode @FILTER fm");
+    check(commandExtBandwidth(6000) == "@BW,6000", "encode @BW");
+    check(commandExtStep(1000) == "@STEP,1000", "encode @STEP");
+    check(commandExtMuteTune(true) == "@MUTE_TUNE,1", "encode @MUTE_TUNE");
+    check(commandExtSsbAgc(true) == "@SSB_AGC,fast", "encode @SSB_AGC");
+    check(commandExtSamSide(2) == "@SAM_SIDE,lsb", "encode @SAM_SIDE");
+    check(commandExtPolar(2) == "@POLAR,mono", "encode @POLAR");
+    check(commandExtFmsi(true) == "@FMSI,1" && commandExtFmsi() == "@FMSI",
+          "encode @FMSI");
+    check(commandExtDecoder("cw", 1, true, 800) == "@DECODER,cw,1,1,800",
+          "encode @DECODER");
+    check(commandExtIqLowif12(17) == "@IQ,lowif12,17", "encode @IQ lowif12");
+    check(commandExtIqOffset(8000, 17) == "@IQ,offset,8000,17", "encode @IQ offset");
+    check(commandExtIqZeroIf() == "@IQ,iq0" && commandExtIqOff() == "@IQ,off",
+          "encode @IQ zero/off");
+
+    // Pre-handshake management commands.
+    check(commandVersionInfo() == "VI" && commandAudioInfo() == "AI" &&
+              commandTefConfigInfo() == "TI" && commandSettingsInfo() == "SI" &&
+              commandWifiInfo() == "WI" && commandBleInfo() == "BI" &&
+              commandTcpInfo() == "NI" && commandNetAudioInfo() == "OI" &&
+              commandRtspInfo() == "RI", "encode management queries");
+    check(commandWifiPower(0) == "WE,0" && commandWifiMode("APSTA") == "WM,APSTA" &&
+              commandWifiCredentials("ssid", "pass") == "WF,ssid,pass" &&
+              commandWifiClear() == "WC", "encode Wi-Fi management");
+    check(commandAudioProfileSet("tef-digital-i2s") == "AS,tef-digital-i2s" &&
+              commandTefXtalSet(1) == "TS,1", "encode profile/crystal management");
+    check(commandBleEnable(true) == "BE,1" && commandTcpEnable(true) == "NE,1" &&
+              commandTcpPassword("secret") == "NP,secret" && commandTcpPort(7373) == "NT,7373",
+          "encode BLE/TCP management");
+    check(commandNetAudioEnable(true) == "OE,1" && commandNetAudioHost("1.2.3.4") == "OH,1.2.3.4" &&
+              commandNetAudioPort(5004) == "OP,5004" && commandNetAudioTestTone(true) == "OT,1",
+          "encode network audio management");
+    check(commandRtspEnable(true) == "RE,1" && commandRtspPort(8554) == "RP,8554",
+          "encode RTSP management");
 }
 
 void testProtocolParsing()
@@ -181,6 +240,99 @@ void testProtocolParsing()
 
     ev = parseLine("C0");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::SeekDone, "parse C0");
+    ev = parseLine("C1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::SeekStart && ev[0].value == 1,
+          "parse C1 seek start");
+    ev = parseLine("H1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::AutoSquelch && ev[0].value == 1,
+          "parse H auto squelch");
+    ev = parseLine("J0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::DxScan && ev[0].value == 0,
+          "parse J dx scan");
+    ev = parseLine("K5");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ScanHold && ev[0].value == 5,
+          "parse K scan hold");
+    ev = parseLine("V12");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::AlignmentValue && ev[0].value == 12,
+          "parse V alignment value");
+    ev = parseLine("F3");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Filter && ev[0].value == 3,
+          "parse F filter index");
+    ev = parseLine("I20");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::QualityInterval && ev[0].value == 20,
+          "parse I scan sensitivity");
+
+    // Phase 2C @ extension lines.
+    ev = parseLine("@MODE,usb");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
+              ev[0].raw_mode == RawMode::Off && ev[0].demod == Demod::USB, "parse @MODE usb");
+    ev = parseLine("@MODE,disc");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
+              ev[0].raw_mode == RawMode::DISC, "parse @MODE disc");
+    ev = parseLine("@MODE,iq,17");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
+              ev[0].raw_mode == RawMode::IQ && ev[0].bw_khz == 17, "parse @MODE iq bw");
+    ev = parseLine("@DISC,fm28");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDisc &&
+              ev[0].disc_profile == DiscProfile::Fm28, "parse @DISC fm28");
+    ev = parseLine("@BAND,AIR,118008000");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtBand &&
+              ev[0].band == Band::AIR && ev[0].freq_hz == 118008000U, "parse @BAND AIR");
+    ev = parseLine("@TUNE,7000000");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtTune &&
+              ev[0].freq_hz == 7000000U && ev[0].freq_khz == 7000U, "parse @TUNE");
+    ev = parseLine("@FILTER,am:7");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtFilter &&
+              ev[0].text == "am" && ev[0].value == 7, "parse @FILTER am");
+    ev = parseLine("@FILTER,fm:32");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtFilter &&
+              ev[0].text == "fm" && ev[0].value == 32, "parse @FILTER fm");
+    ev = parseLine("@BW,6000");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtBandwidth && ev[0].value == 6000,
+          "parse @BW");
+    ev = parseLine("@STEP,1000");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtStep && ev[0].value == 1000,
+          "parse @STEP");
+    ev = parseLine("@MUTE_TUNE,1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMuteTune && ev[0].value == 1,
+          "parse @MUTE_TUNE");
+    ev = parseLine("@SSB_AGC,fast");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSsbAgc && ev[0].value == 1,
+          "parse @SSB_AGC");
+    ev = parseLine("@SAM_SIDE,lsb");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSamSide && ev[0].value == 2,
+          "parse @SAM_SIDE");
+    ev = parseLine("@POLAR,mono");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtPolar && ev[0].value == 2,
+          "parse @POLAR");
+    ev = parseLine("@FMSI,1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtFmsi && ev[0].value == 1,
+          "parse @FMSI");
+    ev = parseLine("@DECODER,cw,1,1,800");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoder &&
+              ev[0].text == "cw" && ev[0].value == 1 && ev[0].value2 == 1 &&
+              ev[0].value3 == 800, "parse @DECODER");
+    ev = parseLine("@DEC,cw,CQ DE TEF");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
+              ev[0].text == "cw" && ev[0].text2 == "CQ DE TEF", "parse @DEC");
+    ev = parseLine("@IQ,lowif12,offset=12000,experimental=0,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
+              ev[0].raw_mode == RawMode::IQ && ev[0].offset_hz == 12000 &&
+              !ev[0].flag && !ev[0].flag2, "parse @IQ lowif12");
+    ev = parseLine("@IQ,off,offset=0,experimental=0,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
+              ev[0].raw_mode == RawMode::Off, "parse @IQ off");
+    ev = parseLine("@ERR,busy");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtError &&
+              ev[0].error == "busy", "parse @ERR");
+    ev = parseLine("@CAP,version=0.1.4,chip_version=205,air=1,ssb=1,sam=1,nfm=1,"
+                   "polar=1,am_filters=14,fm_own_filters=5,decoder=1,iq_supported=1,"
+                   "iq_lowif12=1,iq_stereo_offset=1,iq_zero_if=1,iq_draft_q=1,"
+                   "iq_modes=off|lowif12|stereo_offset|zero_if,iq_offset_choices=6000|8000|12000,"
+                   "disc_supported=1,mode_parallel_disc_iq=1,iq_bw_options=12|17,"
+                   "disc_bw_options=nfm12|nfm17|fm28|fm32|fm36|fm42|fm48");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCapability &&
+              ev[0].fields.size() >= 20, "parse @CAP key=value fields");
 }
 
 void testRdsDecoder()
@@ -388,16 +540,87 @@ void testControllerLoopback()
     raw->queueRx("U87100=45.6");
     raw->queueRx("UE");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    check(raw->takeTx() == "@CAP\n", "controller auto-requests @CAP after OK");
+    auto basic = controller.snapshot();
+    check(basic.connected && basic.session_ready, "controller session ready");
+    check(basic.freq_khz == 87500 && basic.mode == protocol::TunerMode::FM,
+          "controller state freq/mode");
+    check(basic.stereo == protocol::StereoState::Stereo &&
+              std::fabs(basic.level_dbf + 12.3) < 1e-6, "controller signal state");
+    check(basic.rds.pi == 0x1A2B, "controller RDS PI");
+    check(basic.scan_points.size() == 2 && !basic.scan_active, "controller scan points");
+    raw->queueRx("@CAP,version=0.1.4,chip_version=205,chip_model=TEF6687,air=1,ssb=1,sam=1,"
+                 "nfm=1,polar=1,fmsi=1,fmsi_unlocked=0,mpx_spectrum=1,band_sweep=1,deviation=1,"
+                 "am_filters=14,fm_own_filters=5,decoder=1,iq_supported=1,iq_lowif12=1,"
+                 "iq_stereo_offset=1,iq_zero_if=1,iq_draft_q=1,"
+                 "iq_modes=off|lowif12|stereo_offset|zero_if,iq_offset_choices=6000|8000|12000,"
+                 "disc_supported=1,mode_parallel_disc_iq=1,iq_bw_options=12|17,"
+                 "disc_bw_options=nfm12|nfm17|fm28|fm32|fm36|fm42|fm48");
+    raw->queueRx("@MODE,usb");
+    raw->queueRx("@BAND,MW,7000000");
+    raw->queueRx("@TUNE,7000000");
+    raw->queueRx("@FILTER,am:7");
+    raw->queueRx("@BW,6000");
+    raw->queueRx("@STEP,1000");
+    raw->queueRx("@MUTE_TUNE,1");
+    raw->queueRx("@SSB_AGC,fast");
+    raw->queueRx("@SAM_SIDE,lsb");
+    raw->queueRx("@POLAR,mono");
+    raw->queueRx("@FMSI,1");
+    raw->queueRx("@DISC,nfm17");
+    raw->queueRx("@MODE,iq,17");
+    raw->queueRx("@IQ,lowif12,offset=12000,experimental=0,draft=0");
+    raw->queueRx("@DECODER,cw,0,0,700");
+    raw->queueRx("@DEC,cw,CQ DE TEF");
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
     auto snap = controller.snapshot();
-    check(snap.connected && snap.session_ready, "controller session ready");
-    check(snap.freq_khz == 87500 && snap.mode == protocol::TunerMode::FM, "controller state freq/mode");
-    check(snap.stereo == protocol::StereoState::Stereo && std::fabs(snap.level_dbf + 12.3) < 1e-6,
-          "controller signal state");
-    check(snap.rds.pi == 0x1A2B, "controller RDS PI");
-    check(snap.scan_points.size() == 2 && !snap.scan_active, "controller scan points");
+    check(snap.has_capabilities && snap.chip_version == 205 &&
+              snap.cap_iq_draft_q && snap.cap_fmsi && snap.cap_am_filters == 14,
+          "controller @CAP fields");
+    check(snap.demod == protocol::Demod::USB && snap.mode == protocol::TunerMode::AM,
+          "controller @MODE keeps last normal demod baseline");
+    check(snap.freq_hz == 7000000U && snap.freq_khz == 7000U &&
+              snap.band == protocol::Band::MW, "controller @BAND/@TUNE state");
+    check(snap.am_filter == 7 && snap.bandwidth_hz == 6000 && snap.step_hz == 1000 &&
+              snap.step_khz == 1, "controller filter/bw/step state");
+    check(snap.no_mute_tuning && snap.ssb_agc_fast && snap.sam_side == 2 &&
+              snap.polar_mode == 2 && snap.fmsi_enabled, "controller ext control state");
+    check(snap.raw_mode == protocol::RawMode::IQ && snap.iq_mode == "lowif12" &&
+              snap.iq_offset_hz == 12000 && snap.iq_bw_khz == 17 &&
+              snap.disc_profile == protocol::DiscProfile::Nfm17,
+          "controller DISC/IQ state");
+    check(snap.decoder_mode == "cw" && snap.decoder_text == "CQ DE TEF\n",
+          "controller @DECODER/@DEC text");
     controller.tune(87600);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     check(raw->takeTx() == "T87600\n", "controller tune command");
+    controller.setExtMode(protocol::Demod::LSB);
+    controller.setExtBand(protocol::Band::AIR);
+    controller.setExtDisc(protocol::DiscProfile::Fm28);
+    controller.setExtDecoder("rtty", 2, true, 900);
+    controller.enterIqOffset(8000, 17);
+    controller.seek(1);
+    controller.setAutoSquelch(true);
+    controller.setDxScan(true);
+    controller.setScanHold(5);
+    controller.setScanFilter(2);
+    controller.setScanAntenna(1);
+    controller.setAlignmentDb(12);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::string tx = raw->takeTx();
+    check(tx.find("@MODE,lsb\n") != std::string::npos &&
+              tx.find("@BAND,AIR\n") != std::string::npos &&
+              tx.find("@DISC,fm28\n") != std::string::npos &&
+              tx.find("@DECODER,rtty,2,1,900\n") != std::string::npos &&
+              tx.find("@IQ,offset,8000,17\n") != std::string::npos &&
+              tx.find("C1\n") != std::string::npos &&
+              tx.find("H1\n") != std::string::npos &&
+              tx.find("J1\n") != std::string::npos &&
+              tx.find("K5\n") != std::string::npos &&
+              tx.find("Sf2\n") != std::string::npos &&
+              tx.find("Sz1\n") != std::string::npos &&
+              tx.find("V12\n") != std::string::npos,
+          "controller FMDX command methods", tx);
     controller.disconnect();
     check(events.load() > 0, "controller callbacks fired");
 }

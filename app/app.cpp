@@ -214,21 +214,16 @@ void DesktopApp::refreshDevices()
 void DesktopApp::applyHandshakeDefaults()
 {
     auto& radio = engine_.radio();
-    radio.setMode(radio_.mode);
-    radio.tune(static_cast<uint32_t>(freq_khz_),
-               fine_enabled_ ? std::optional<int>(fine_10hz_) : std::nullopt);
+    // FMDX/XDR firmware dumps T/M/B on handshake; query capabilities and sync
+    // UI-side controls without overwriting the device's current band/frequency.
+    radio.requestCapabilities();
     radio.setVolume(volume_);
     radio.setDeemphasis(deemphasis_);
     radio.setAgc(agc_);
     radio.setOutputMode(output_mode_);
     radio.setAntenna(antenna_);
     radio.setSquelch(squelch_);
-    radio.setNarrowPitch(narrow_pitch_);
-    radio.setCalibrationPpm(ppm_);
-    radio.setQualityInterval(quality_interval_ms_);
     radio.setEqIms(eq_, ims_, nr_);
-    radio.setSsbAgc(ssb_agc_fast_);
-    radio.setBandwidth(bandwidth_value_);
 }
 
 void DesktopApp::pollEngine()
@@ -255,6 +250,24 @@ void DesktopApp::pollEngine()
         freq_khz_ = static_cast<int>(radio_.freq_khz);
         last_snapshot_freq_ = freq_khz_;
         has_last_snapshot_freq_ = true;
+    }
+    band_index_ = static_cast<int>(radio_.band);
+    if (radio_.raw_mode == protocol::RawMode::DISC) {
+        demod_index_ = 9;
+    } else if (radio_.raw_mode == protocol::RawMode::IQ) {
+        demod_index_ = 10;
+    } else {
+        switch (radio_.demod) {
+        case protocol::Demod::WFM: demod_index_ = 0; break;
+        case protocol::Demod::AM: demod_index_ = 1; break;
+        case protocol::Demod::USB: demod_index_ = 2; break;
+        case protocol::Demod::LSB: demod_index_ = 3; break;
+        case protocol::Demod::CW: demod_index_ = 4; break;
+        case protocol::Demod::RTTY: demod_index_ = 5; break;
+        case protocol::Demod::PSK: demod_index_ = 6; break;
+        case protocol::Demod::SAM: demod_index_ = 7; break;
+        case protocol::Demod::NFM: demod_index_ = 8; break;
+        }
     }
     if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_)) {
         last_mode_for_options_ = static_cast<int>(radio_.mode);
@@ -374,97 +387,113 @@ void DesktopApp::drawLevelLine(const std::deque<float>& values, float min_v, flo
 void DesktopApp::drawTunerPanel()
 {
     auto& radio = engine_.radio();
-    ImGui::SeparatorText("Tuner");
+    ImGui::SeparatorText("FMDX / XDR Tuner");
 
-    ImGui::TextUnformatted("Mode");
-    const protocol::TunerMode modes[] = {
-        protocol::TunerMode::FM, protocol::TunerMode::AM, protocol::TunerMode::USB,
-        protocol::TunerMode::LSB, protocol::TunerMode::NFM, protocol::TunerMode::SAM,
+    static const protocol::Band k_bands[] = {
+        protocol::Band::FM, protocol::Band::LW, protocol::Band::MW,
+        protocol::Band::SW, protocol::Band::OIRT, protocol::Band::AIR,
     };
-    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
-        if (i > 0 && i % 3 != 0) {
+    static const char* const k_band_names[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
+    if (ImGui::Combo("Band", &band_index_, k_band_names, IM_ARRAYSIZE(k_band_names))) {
+        radio.setExtBand(k_bands[band_index_]);
+    }
+
+    struct ModeButton {
+        const char* label;
+        int kind; // 0 = normal demod, 1 = DISC, 2 = IQ
+        protocol::Demod demod;
+    };
+    static const ModeButton k_modes[] = {
+        {"WFM", 0, protocol::Demod::WFM}, {"AM", 0, protocol::Demod::AM},
+        {"USB", 0, protocol::Demod::USB}, {"LSB", 0, protocol::Demod::LSB},
+        {"CW", 0, protocol::Demod::CW}, {"RTTY", 0, protocol::Demod::RTTY},
+        {"PSK31", 0, protocol::Demod::PSK}, {"SAM", 0, protocol::Demod::SAM},
+        {"NFM", 0, protocol::Demod::NFM}, {"DISC", 1, protocol::Demod::WFM},
+        {"IQ", 2, protocol::Demod::WFM},
+    };
+    for (int i = 0; i < IM_ARRAYSIZE(k_modes); ++i) {
+        if (i > 0 && i % 4 != 0) {
             ImGui::SameLine();
         }
-        bool active = radio_.mode == modes[i];
+        const bool active = demod_index_ == i;
         if (active) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.42f, 0.66f, 1.0f));
         }
-        if (ImGui::Button(protocol::modeShortName(modes[i]), ImVec2(92, 0))) {
-            radio.setMode(modes[i]);
-            bandwidth_value_ = 0;
-            bandwidth_index_ = 0;
+        if (ImGui::Button(k_modes[i].label, ImVec2(82, 0))) {
+            demod_index_ = i;
+            if (k_modes[i].kind == 0) {
+                radio.setExtMode(k_modes[i].demod);
+            } else if (k_modes[i].kind == 1) {
+                static const protocol::DiscProfile k_profiles[] = {
+                    protocol::DiscProfile::Auto, protocol::DiscProfile::Nfm12,
+                    protocol::DiscProfile::Nfm17, protocol::DiscProfile::Fm28,
+                    protocol::DiscProfile::Fm32, protocol::DiscProfile::Fm36,
+                    protocol::DiscProfile::Fm42, protocol::DiscProfile::Fm48,
+                };
+                disc_profile_index_ = std::clamp(disc_profile_index_, 0, 7);
+                if (k_profiles[disc_profile_index_] == protocol::DiscProfile::Auto) {
+                    (void)radio.sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC));
+                } else {
+                    radio.setExtDisc(k_profiles[disc_profile_index_]);
+                }
+            } else {
+                const std::optional<int> bw = iq_bw_index_ == 0 ? std::optional<int>(12)
+                                                                : std::optional<int>(17);
+                static const int k_offsets[] = {6000, 8000, 12000};
+                iq_offset_index_ = std::clamp(iq_offset_index_, 0, 2);
+                if (iq_mode_index_ == 0) {
+                    radio.enterIqLowif12(bw);
+                } else if (iq_mode_index_ == 1) {
+                    radio.enterIqOffset(k_offsets[iq_offset_index_], bw);
+                } else {
+                    radio.enterIqZeroIf(bw);
+                }
+            }
         }
         if (active) {
             ImGui::PopStyleColor();
         }
     }
+    if (radio_.raw_mode != protocol::RawMode::Off) {
+        ImGui::SameLine();
+        if (ImGui::Button("Exit Raw")) {
+            radio.sendRaw(radio_.raw_mode == protocol::RawMode::IQ
+                              ? protocol::commandExtIqOff()
+                              : protocol::commandExtModeRaw(protocol::RawMode::Off));
+        }
+    }
 
     ImGui::Spacing();
     ImGui::SetNextItemWidth(130);
-    if (ImGui::InputInt("kHz", &freq_khz_, protocol::defaultStepKhz(radio_.mode), 100)) {
+    if (ImGui::InputInt("kHz", &freq_khz_, 1, 100)) {
         freq_khz_ = std::max(1, freq_khz_);
     }
     ImGui::SameLine();
-    int step = static_cast<int>(radio_.step_khz > 0 ? radio_.step_khz : 1);
-    if (ImGui::Button("-", ImVec2(32, 0))) {
-        freq_khz_ = std::max(1, freq_khz_ - std::max(1, step));
-        radio.tune(static_cast<uint32_t>(freq_khz_), fine_enabled_ ? std::optional<int>(fine_10hz_) : std::nullopt);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("+", ImVec2(32, 0))) {
-        freq_khz_ += std::max(1, step);
-        radio.tune(static_cast<uint32_t>(freq_khz_), fine_enabled_ ? std::optional<int>(fine_10hz_) : std::nullopt);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Tune", ImVec2(64, 0))) {
+    if (ImGui::Button("Tune", ImVec2(62, 0))) {
         last_snapshot_freq_ = freq_khz_;
-        radio.tune(static_cast<uint32_t>(freq_khz_), fine_enabled_ ? std::optional<int>(fine_10hz_) : std::nullopt);
+        radio.setExtTuneHz(static_cast<uint32_t>(freq_khz_) * 1000U);
     }
-
-    ImGui::Text("Display: %.3f MHz / %u kHz", static_cast<double>(freq_khz_) / 1000.0,
-                static_cast<unsigned>(freq_khz_));
-    if (protocol::fineTuneSupported(radio_.mode, static_cast<uint32_t>(freq_khz_))) {
-        ImGui::Checkbox("Fine 10 Hz", &fine_enabled_);
-        if (fine_enabled_) {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(90);
-            if (ImGui::InputInt("##fine", &fine_10hz_, 1, 10)) {
-                fine_10hz_ = std::clamp(fine_10hz_, 0, 99);
-            }
-            if (ImGui::Button("Apply Fine")) {
-                radio.setFine(fine_10hz_);
-            }
-        }
-    } else {
-        fine_enabled_ = false;
+    ImGui::SameLine();
+    if (ImGui::Button("<<", ImVec2(34, 0))) {
+        radio.seek(1);
     }
-
-    auto bw_options = protocol::bandwidthOptions(radio_.mode);
-    if (bw_options.empty()) {
-        bw_options.push_back({0, "Auto"});
+    ImGui::SameLine();
+    if (ImGui::Button(">>", ImVec2(34, 0))) {
+        radio.seek(2);
     }
-    bandwidth_index_ = std::clamp(bandwidth_index_, 0, static_cast<int>(bw_options.size()) - 1);
-    if (ImGui::Combo("Bandwidth", &bandwidth_index_, [](void* data, int idx) {
-            auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
-            return idx >= 0 && idx < static_cast<int>(list->size())
-                       ? (*list)[static_cast<size_t>(idx)].label
-                       : "";
-        }, &bw_options, static_cast<int>(bw_options.size()))) {
-        bandwidth_value_ = bw_options[static_cast<size_t>(bandwidth_index_)].value;
-        radio.setBandwidth(bandwidth_value_);
-    }
-    if (ImGui::Button("Send Bandwidth")) {
-        bandwidth_value_ = bw_options[static_cast<size_t>(bandwidth_index_)].value;
-        radio.setBandwidth(bandwidth_value_);
+    ImGui::Text("Display: %.3f MHz / %d kHz   Band:%s Demod:%s", static_cast<double>(freq_khz_) / 1000.0,
+                freq_khz_, protocol::bandName(radio_.band), protocol::demodName(radio_.demod));
+    if (radio_.raw_mode != protocol::RawMode::Off) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f), "RAW:%s",
+                           protocol::rawModeName(radio_.raw_mode));
     }
 
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::SliderInt("Volume", &volume_, 0, 100)) {
-    }
+    ImGui::SliderInt("Volume", &volume_, 0, 100);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         radio.setVolume(volume_);
     }
-
     const char* deemphasis_items[] = {"50 us", "75 us", "Off"};
     if (ImGui::Combo("Deemphasis", &deemphasis_, deemphasis_items, IM_ARRAYSIZE(deemphasis_items))) {
         radio.setDeemphasis(deemphasis_);
@@ -481,13 +510,11 @@ void DesktopApp::drawTunerPanel()
     if (ImGui::Combo("Antenna", &antenna_, antenna_items, IM_ARRAYSIZE(antenna_items))) {
         radio.setAntenna(antenna_);
     }
-
     ImGui::SetNextItemWidth(-1);
     ImGui::SliderInt("Squelch", &squelch_, -1, 120);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         radio.setSquelch(squelch_);
     }
-
     if (ImGui::Checkbox("EQ", &eq_)) {
         radio.setEqIms(eq_, ims_, nr_);
     }
@@ -500,14 +527,90 @@ void DesktopApp::drawTunerPanel()
         radio.setEqIms(eq_, ims_, nr_);
     }
 
-    if (ImGui::Checkbox("Fast SSB AGC", &ssb_agc_fast_)) {
-        radio.setSsbAgc(ssb_agc_fast_);
+    ImGui::SeparatorText("V3 / @ Extension Commands");
+    ImGui::SetNextItemWidth(80);
+    ImGui::InputInt("AM filter", &am_filter_, 1, 1);
+    ImGui::SameLine();
+    if (ImGui::Button("Set @FILTER am")) {
+        am_filter_ = std::clamp(am_filter_, 0, 14);
+        if (am_filter_ > 0) {
+            radio.setExtFilterAm(am_filter_);
+        }
+    }
+    static const int k_fm_bw_values[] = {0, 28, 32, 36, 42, 48};
+    static const char* const k_fm_bw_names[] = {"Default", "28 kHz", "32 kHz", "36 kHz", "42 kHz", "48 kHz"};
+    int fm_bw_index = 0;
+    for (int i = 0; i < IM_ARRAYSIZE(k_fm_bw_values); ++i) {
+        if (k_fm_bw_values[i] == fm_custom_bw_) {
+            fm_bw_index = i;
+            break;
+        }
+    }
+    if (ImGui::Combo("FM custom filter", &fm_bw_index, k_fm_bw_names, IM_ARRAYSIZE(k_fm_bw_names))) {
+        fm_custom_bw_ = k_fm_bw_values[fm_bw_index];
+        if (fm_custom_bw_ > 0) {
+            radio.setExtFilterFm(fm_custom_bw_);
+        }
+    }
+    ImGui::SetNextItemWidth(110);
+    ImGui::InputInt("@BW Hz", &ext_bw_hz_, 100, 1000);
+    ImGui::SameLine();
+    if (ImGui::Button("Set @BW")) {
+        if (ext_bw_hz_ > 0) {
+            radio.setExtBandwidth(static_cast<uint32_t>(ext_bw_hz_));
+        }
+    }
+    ImGui::SetNextItemWidth(110);
+    ImGui::InputInt("@STEP Hz", &ext_step_hz_, 10, 100);
+    ImGui::SameLine();
+    if (ImGui::Button("Set @STEP")) {
+        if (ext_step_hz_ > 0) {
+            radio.setExtStep(static_cast<uint32_t>(ext_step_hz_));
+        }
+    }
+    if (ImGui::Checkbox("Mute while tuning (inverted)", &no_mute_tuning_)) {
+        radio.setExtMuteTune(!no_mute_tuning_);
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
+        radio.setExtSsbAgc(ssb_agc_fast_);
+    }
+    const char* sam_side_items[] = {"SAM both", "SAM USB", "SAM LSB"};
+    if (ImGui::Combo("SAM side", &sam_side_, sam_side_items, IM_ARRAYSIZE(sam_side_items))) {
+        radio.setExtSamSide(sam_side_);
+    }
+    const char* polar_items[] = {"Polar off", "Polar stereo", "Polar mono"};
+    if (ImGui::Combo("Polar", &polar_mode_, polar_items, IM_ARRAYSIZE(polar_items))) {
+        radio.setExtPolar(polar_mode_);
+    }
+    if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {
+        radio.setExtFmsi(fmsi_enabled_);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Query FMSI")) {
+        radio.setExtFmsi(std::nullopt);
     }
 
-    ImGui::SetNextItemWidth(120);
-    if (ImGui::InputInt("Narrow pitch", &narrow_pitch_, 50, 100)) {
-        narrow_pitch_ = std::clamp(narrow_pitch_, 200, 5000);
+    static const char* const k_disc_names[] = {
+        "disc auto", "nfm12", "nfm17", "fm28", "fm32", "fm36", "fm42", "fm48"};
+    ImGui::Combo("DISC profile", &disc_profile_index_, k_disc_names, IM_ARRAYSIZE(k_disc_names));
+    static const char* const k_iq_mode_names[] = {"lowif12", "offset (draft)", "iq0 (draft)"};
+    ImGui::Combo("IQ mode", &iq_mode_index_, k_iq_mode_names, IM_ARRAYSIZE(k_iq_mode_names));
+    static const int k_iq_offsets[] = {6000, 8000, 12000};
+    static const char* const k_iq_offset_names[] = {"6 kHz", "8 kHz", "12 kHz"};
+    ImGui::Combo("IQ offset", &iq_offset_index_, k_iq_offset_names, IM_ARRAYSIZE(k_iq_offset_names));
+    static const char* const k_iq_bw_names[] = {"12 kHz", "17 kHz"};
+    ImGui::Combo("IQ bw", &iq_bw_index_, k_iq_bw_names, IM_ARRAYSIZE(k_iq_bw_names));
+    static const char* const k_decoder_items[] = {"Dec off", "Dec CW", "Dec RTTY", "Dec PSK31"};
+    static int firmware_decoder_index = 0;
+    ImGui::Combo("Firmware decoder", &firmware_decoder_index, k_decoder_items, 4);
+    ImGui::SameLine();
+    if (ImGui::Button("Send @DECODER")) {
+        static const char* const k_dec_atoms[] = {"off", "cw", "rtty", "psk"};
+        radio.setExtDecoder(k_dec_atoms[firmware_decoder_index], 0, false, 700);
     }
+    ImGui::SetNextItemWidth(120);
+    ImGui::InputInt("Narrow pitch", &narrow_pitch_, 50, 100);
     ImGui::SameLine();
     if (ImGui::Button("Set N")) {
         radio.setNarrowPitch(narrow_pitch_);
@@ -518,6 +621,21 @@ void DesktopApp::drawTunerPanel()
     if (ImGui::Button("Set O")) {
         radio.setCalibrationPpm(ppm_);
     }
+    if (ImGui::Button("V?")) {
+        radio.statusDump();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("VQ")) {
+        radio.debugSnapshot();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Auto squelch", &auto_squelch_)) {
+        radio.setAutoSquelch(auto_squelch_ != 0);
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("DX scan", &dx_scan_)) {
+        radio.setDxScan(dx_scan_ != 0);
+    }
 }
 
 void DesktopApp::drawSignalPanel()
@@ -525,6 +643,18 @@ void DesktopApp::drawSignalPanel()
     ImGui::SeparatorText("Signal & RDS");
     ImGui::Text("Mode: %s   Stereo: %s", protocol::modeName(radio_.mode),
                 protocol::stereoName(radio_.stereo));
+    if (radio_.has_capabilities) {
+        ImGui::TextWrapped("Firmware %s  chip=%d (%s)  FMSI:%s/%s  IQ:%s (lowif12=%d offset=%d zero=%d draft=%d)",
+                           radio_.firmware_version.c_str(), radio_.chip_version,
+                           radio_.chip_model.c_str(),
+                           radio_.cap_fmsi ? "yes" : "no",
+                           radio_.cap_fmsi_unlocked ? "unlocked" : "locked",
+                           radio_.cap_iq_supported ? "yes" : "no",
+                           radio_.cap_iq_lowif12 ? 1 : 0,
+                           radio_.cap_iq_stereo_offset ? 1 : 0,
+                           radio_.cap_iq_zero_if ? 1 : 0,
+                           radio_.cap_iq_draft_q ? 1 : 0);
+    }
     if (radio_.has_level) {
         ImGui::Text("Level: %.1f dBf   WAM: %d   USN: %d   BW: %d kHz",
                     radio_.level_dbf, radio_.wam, radio_.usn, radio_.bw_khz);
@@ -827,10 +957,17 @@ void DesktopApp::drawDecoderPanel()
 
     const std::string& text = engine_.decoders().text();
     ImGui::BeginChild("decoder_text", ImVec2(0, 170), ImGuiChildFlags_Border);
-    if (text.empty()) {
+    if (text.empty() && radio_.decoder_text.empty()) {
         ImGui::TextDisabled("Select a decoder and start audio capture.");
     } else {
-        ImGui::TextUnformatted(text.c_str());
+        if (!text.empty()) {
+            ImGui::TextUnformatted(text.c_str());
+        }
+        if (!radio_.decoder_text.empty()) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Firmware @DEC (%s):", radio_.decoder_mode.c_str());
+            ImGui::TextUnformatted(radio_.decoder_text.c_str());
+        }
         if (decoder_auto_scroll_) {
             ImGui::SetScrollHereY(1.0f);
         }

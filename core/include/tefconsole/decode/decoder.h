@@ -130,7 +130,6 @@ private:
     uint8_t current_code_ = 0;
     bool figures_ = false;
     int last_char_ = 0;
-    double shift_filter_ms_ = 0.0;
 };
 
 // Owns all available decoders and routes audio to the selected one.

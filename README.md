@@ -1,9 +1,17 @@
 # TEF668X Console
 
+目录暂定 `host/tef-console/`（与 `host/web-tuner/` 并列，表示固件配套的原生桌面/安卓控制台）。
 Native cross-platform companion app for the TEF668X Radio Tuner firmware. The
 reference web console is cloned (read-only) under
 `../../.local/TEF668X-Radio-Tuner-Web/` and the protocol document is replicated in
 `docs/` / the reference repo.
+
+Protocol scope is the full **FMDX / XDR firmware protocol** compatibility matrix
+in `../../docs/xdr-protocol-compatibility.md`: legacy `M/T/D/A/V/W/Y/Q/B/S/Sm/Sa/Sb/Sc/Sw/Sz/C/Z/I/G/F/H/J/K/Sf/x/X` plus the complete `@` extension
+namespace (`@CAP/@MODE/@DISC/@IQ/@BAND/@TUNE/@FILTER/@BW/@STEP/@MUTE_TUNE/
+@SSB_AGC/@SAM_SIDE/@POLAR/@FMSI/@DECODER/@DEC/@ERR`) and the pre-handshake
+management command set (`VI/AI/AD/AS/TI/TS/PI/PR/SI/SR/WI/WE/WM/WF/WC/BI/BE/
+NI/NE/NP/NT/OI/OE/OH/OP/OT/RI/RE/RP`).
 
 Architecture follows the same layout habits as OnAir and DTV Viewer:
 
@@ -47,9 +55,12 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 
 ## Current MVP scope
 
-- Serial protocol encode/parse for the TEF668X Radio Tuner command set
-  (`M/T/E/L/O/N/W/Y/D/B/A/V/Q/I/S/G/Z/F/U/C/P/R`), RDS group decoder,
-  scan `UB/U<freq>=<rssi>/UE` plus legacy comma scan pass support.
+- Serial protocol encode/parse for the full FMDX/XDR firmware command set:
+  legacy XDR/FMDX commands, V3 `@` extension namespace, pre-handshake
+  management commands, plus reference web console `E/L/O/N` fine controls.
+  RDS group decoder, scan `UB/U<freq>=<rssi>/UE` and legacy comma scan pass.
+- Capability discovery (`@CAP` auto-requested after `OK`), state tracking for
+  bands, V3 demod modes, DISC/IQ raw modes, filters, decoder text, controls.
 - `RadioController`: background reader thread, handshake, thread-safe state
   snapshot, command helpers, reconnect-safe disconnect, protocol log.
 - `AudioEngine` (miniaudio): capture device enumeration, 48 kHz stereo f32

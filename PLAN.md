@@ -16,13 +16,19 @@ Work rules for each nightly slot:
 
 ## Phase 0 — Foundation (done)
 - [x] Clone reference web console into `.local/` (ignored) and extract protocol.
+- [x] Choose directory `host/tef-console/` inside firmware repo (next to `host/web-tuner`).
 - [x] C++17 core: protocol encode/parse, RDS, transports, controller, DSP,
       audio capture/monitor, WAV recorder, CW/RTTY decoders, decoder engine.
+- [x] Full FMDX/XDR firmware protocol surface: legacy commands, V3 `@`
+      namespace (`@CAP/@MODE/@DISC/@IQ/@BAND/@TUNE/@FILTER/@BW/@STEP/
+      @MUTE_TUNE/@SSB_AGC/@SAM_SIDE/@POLAR/@FMSI/@DECODER/@DEC/@ERR`),
+      pre-handshake management commands, auto `@CAP`, DISC/IQ state, decoder
+      push text; desktop + Android UI wired to `@MODE/@BAND/@TUNE` surface.
 - [x] Dear ImGui + SDL2 desktop shell with tuner/signal/RDS/scan/spectrum/
       audio/decoder/log panels.
 - [x] Android Kotlin/Compose shell + JNI bridge + USB CDC bulk bridge +
       AudioRecord ingestion + spectrum/decoder/log UI; debug APK builds.
-- [x] Host tests (protocol/RDS/FFT/CW/RTTY/WAV/controller loopback).
+- [x] Host tests (protocol/RDS/FFT/CW/RTTY/WAV/controller loopback/FMDX).
 
 ## Phase 1 — Decoder completeness (high priority)
 - [ ] PSK31 decoder: 31.25 baud BPSK, Costas/phase tracking, varicode table,

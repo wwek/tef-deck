@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,8 +36,14 @@ struct RadioState {
     bool connected = false;
     bool session_ready = false;
     protocol::TunerMode mode = protocol::TunerMode::FM;
+    protocol::Demod demod = protocol::Demod::WFM;
+    protocol::Band band = protocol::Band::FM;
+    protocol::RawMode raw_mode = protocol::RawMode::Off;
+    protocol::DiscProfile disc_profile = protocol::DiscProfile::Off;
     uint32_t freq_khz = 87500;
+    uint32_t freq_hz = 87500000;
     uint32_t step_khz = 1;
+    uint32_t step_hz = 0;
     int fine_10hz = 0;
 
     // Applied settings echoed by the firmware.
@@ -44,6 +51,7 @@ struct RadioState {
     int deemphasis = 0;
     int agc = 0;
     int bandwidth = 0;
+    int bandwidth_hz = 0;
     int squelch = 0;
     int output_mode = 0;
     int antenna = 0;
@@ -51,10 +59,59 @@ struct RadioState {
     bool ims_enabled = false;
     bool nr_enabled = false;
     int ssb_agc = 0;
+    bool ssb_agc_fast = false;
     int narrow_pitch_hz = 700;
     int calibration_ppm = 0;
     int quality_interval_ms = 0;
     int alignment = -1;
+    bool auto_squelch_enabled = false;
+    bool dx_scan_enabled = false;
+    int scan_sensitivity = 0;
+    int scan_hold = 0;
+    int filter_index = -1;
+
+    // V3 extended/FMDX state (@ extension namespace).
+    int am_filter = 0;
+    int fm_custom_bw_khz = 0;
+    bool no_mute_tuning = false;
+    int sam_side = 0;       // 0 both, 1 usb, 2 lsb
+    int polar_mode = 0;     // 0 off, 1 stereo, 2 mono
+    bool fmsi_enabled = false;
+    std::string decoder_mode = "off";
+    std::string decoder_text;
+    std::string iq_mode = "off";
+    int iq_offset_hz = 0;
+    int iq_bw_khz = 12;
+    bool iq_experimental = false;
+    bool iq_draft = false;
+    bool seeking = false;
+
+    // @CAP capability snapshot (all key=value pairs plus typed fields).
+    bool has_capabilities = false;
+    std::map<std::string, std::string> capabilities;
+    std::string firmware_version;
+    int chip_version = 0;
+    std::string chip_model;
+    bool cap_air = false;
+    bool cap_ssb = false;
+    bool cap_sam = false;
+    bool cap_nfm = false;
+    bool cap_polar = false;
+    bool cap_fmsi = false;
+    bool cap_fmsi_unlocked = false;
+    bool cap_mpx_spectrum = false;
+    bool cap_decoder = false;
+    bool cap_iq_supported = false;
+    bool cap_iq_lowif12 = false;
+    bool cap_iq_stereo_offset = false;
+    bool cap_iq_zero_if = false;
+    bool cap_iq_draft_q = false;
+    bool cap_disc_supported = false;
+    int cap_am_filters = 0;
+    int cap_fm_own_filters = 0;
+    std::string cap_iq_modes;
+    std::string cap_iq_offset_choices;
+    std::string cap_disc_bw_options;
 
     // Latest signal quality frame.
     protocol::StereoState stereo = protocol::StereoState::Mono;
@@ -126,6 +183,37 @@ public:
     bool setCalibrationPpm(int ppm);
     bool setQualityInterval(int ms);
     bool setScanMaxHold(bool enabled);
+    bool setExtMode(protocol::Demod demod);
+    bool setExtDisc(protocol::DiscProfile profile);
+    bool setExtBand(protocol::Band band);
+    bool setExtTuneHz(uint32_t freq_hz);
+    bool setExtFilterAm(int choice);
+    bool setExtFilterFm(int bw_khz);
+    bool setExtBandwidth(uint32_t hz);
+    bool setExtStep(uint32_t hz);
+    bool setExtMuteTune(bool no_mute);
+    bool setExtSsbAgc(bool fast);
+    bool setExtSamSide(int side);
+    bool setExtPolar(int mode);
+    bool setExtFmsi(std::optional<bool> enabled = std::nullopt);
+    bool setExtDecoder(const std::string& mode, int rtty_mode = 0,
+                       bool reverse = false, int pitch_hz = 700);
+    bool enterIqLowif12(std::optional<int> bw_khz = std::nullopt);
+    bool enterIqOffset(int offset_hz, std::optional<int> bw_khz = std::nullopt);
+    bool enterIqZeroIf(std::optional<int> bw_khz = std::nullopt);
+    bool exitIq();
+    bool requestCapabilities();
+    bool seek(int direction);
+    bool setAutoSquelch(std::optional<bool> enabled = std::nullopt);
+    bool setScanSensitivity(int sensitivity);
+    bool setDxScan(std::optional<bool> enabled = std::nullopt);
+    bool setScanHold(int hold);
+    bool setScanFilter(int filter_code);
+    bool setScanAntenna(int antenna);
+    bool setFilterIndex(int index);
+    bool setAlignmentDb(int db);
+    bool statusDump();
+    bool debugSnapshot();
 
     bool startScan(uint32_t from_khz, uint32_t to_khz, uint32_t step_khz,
                    int bandwidth_hz, bool repeat);
@@ -136,6 +224,7 @@ public:
 private:
     void readLoop();
     void handleLineLocked(const std::string& line, bool* notify_log_rx);
+    void handleExtCapabilityLocked(const protocol::WireEvent& event);
     void syncRdsLocked();
     bool sendCommand(const std::string& command, bool log_tx = true);
     void pushLog(LogEntry::Kind kind, const std::string& text);
@@ -153,6 +242,7 @@ private:
     std::thread reader_;
     std::atomic<bool> running_ {false};
     std::atomic<bool> connected_ {false};
+    bool capabilities_requested_ = false;
     std::string rx_buffer_;
 };
 

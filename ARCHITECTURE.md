@@ -65,10 +65,21 @@ Rules:
 
 ## Protocol notes
 
-Wire format follows the reference console protocol document:
-115200 8N1, newline-terminated ASCII commands, `OK` handshake reply to `x`.
-Incoming `E<numeric>` is fine tuning offset; `E_<CODE>` is an error. RDS
-error map packs 2 bits per B/C/D block; 18-char R frames reorder A/B/C/D
-errors into the same packed format. Scan supports both `UB`/`U<freq>=<rssi>`/`UE`
-(reference firmware) and a single comma-separated `U` pass (existing headless
-firmware) so both generations work.
+Wire format follows the firmware's FMDX/XDR compatibility matrix
+(`../../docs/xdr-protocol-compatibility.md`): 115200 8N1, newline-terminated
+ASCII commands, `OK` handshake reply to `x`. Incoming `E<numeric>` is fine
+tuning offset; `E_<CODE>` is an error. RDS error map packs 2 bits per B/C/D
+block; 18-char R frames reorder A/B/C/D errors into the same packed format.
+Scan supports both `UB`/`U<freq>=<rssi>`/`UE` (FMDX/V3 firmware) and a single
+comma-separated `U` pass (older headless firmware).
+
+Supported command surfaces:
+
+- Legacy XDR/FMDX: `M/T/D/A/V/W/Y/Q/B/S/Sm/Sa/Sb/Sc/Sw/Sz/C/Z/I/G/F/H/J/K/Sf/x/X`, empty-line scan cancel.
+- V3 `@` namespace: `@CAP/@MODE/@DISC/@IQ/@BAND/@TUNE/@FILTER/@BW/@STEP/
+  @MUTE_TUNE/@SSB_AGC/@SAM_SIDE/@POLAR/@FMSI/@DECODER/@DEC/@ERR`.
+- Pre-handshake management: `VI/AI/AD/AS/TI/TS/PI/PR/SI/SR/WI/WE/WM/WF/WC/
+  BI/BE/NI/NE/NP/NT/OI/OE/OH/OP/OT/RI/RE/RP`.
+- Controller auto-sends `@CAP` after `OK`; unknown replies remain available in
+  the protocol log, and the desktop/Android UI drive the full `@MODE/@BAND/
+  @TUNE` surface (all bands, WFM/AM/USB/LSB/CW/RTTY/PSK31/SAM/NFM/DISC/IQ).

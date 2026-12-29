@@ -282,10 +282,37 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["session_ready"] = state.session_ready;
     root["mode"] = static_cast<int>(state.mode);
     root["mode_name"] = tefconsole::protocol::modeName(state.mode);
+    root["band"] = static_cast<int>(state.band);
+    root["band_name"] = tefconsole::protocol::bandName(state.band);
+    root["demod"] = static_cast<int>(state.demod);
+    root["demod_name"] = tefconsole::protocol::demodName(state.demod);
+    root["raw_mode"] = tefconsole::protocol::rawModeName(state.raw_mode);
+    root["disc_profile"] = tefconsole::protocol::discProfileName(state.disc_profile);
+    root["iq_mode"] = state.iq_mode;
+    root["iq_offset_hz"] = state.iq_offset_hz;
+    root["iq_bw_khz"] = state.iq_bw_khz;
     root["freq_khz"] = state.freq_khz;
+    root["freq_hz"] = state.freq_hz;
     root["step_khz"] = state.step_khz;
+    root["step_hz"] = state.step_hz;
     root["fine_10hz"] = state.fine_10hz;
     root["volume"] = state.volume;
+    root["am_filter"] = state.am_filter;
+    root["fm_custom_bw_khz"] = state.fm_custom_bw_khz;
+    root["no_mute_tuning"] = state.no_mute_tuning;
+    root["sam_side"] = state.sam_side;
+    root["polar_mode"] = state.polar_mode;
+    root["fmsi_enabled"] = state.fmsi_enabled;
+    root["auto_squelch"] = state.auto_squelch_enabled;
+    root["dx_scan"] = state.dx_scan_enabled;
+    root["scan_hold"] = state.scan_hold;
+    root["has_capabilities"] = state.has_capabilities;
+    root["chip_version"] = state.chip_version;
+    root["chip_model"] = state.chip_model;
+    root["firmware_version"] = state.firmware_version;
+    root["cap_iq_supported"] = state.cap_iq_supported;
+    root["cap_iq_draft_q"] = state.cap_iq_draft_q;
+    root["cap_fmsi"] = state.cap_fmsi;
     root["deemphasis"] = state.deemphasis;
     root["agc"] = state.agc;
     root["bandwidth"] = state.bandwidth;
@@ -347,6 +374,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"wpm", dec.wpm},
         {"baud", dec.baud},
         {"text", session->decoders.text()},
+        {"firmware_mode", state.decoder_mode},
+        {"firmware_text", state.decoder_text},
     };
 
     json bins = json::array();

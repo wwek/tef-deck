@@ -3,11 +3,12 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tefconsole::protocol {
 
-// Tuning modes exposed by the TEF668X Radio Tuner firmware (M<mode>).
+// Legacy M<mode> selector used by FMDX / reference web consoles.
 enum class TunerMode : int {
     FM = 0,
     AM = 1,
@@ -16,6 +17,56 @@ enum class TunerMode : int {
     NFM = 4,
     SAM = 5,
 };
+
+// Full FMDX/XDR + V3 demod modes (@MODE / @CAP named modes).
+enum class Demod {
+    WFM = 0,
+    AM,
+    USB,
+    LSB,
+    CW,
+    RTTY,
+    PSK,
+    SAM,
+    NFM,
+};
+
+enum class Band {
+    FM = 0,
+    LW,
+    MW,
+    SW,
+    OIRT,
+    AIR,
+};
+
+enum class RawMode {
+    Off = 0,
+    IQ,
+    DISC,
+};
+
+enum class DiscProfile {
+    Off = 0,
+    Auto,
+    Nfm12,
+    Nfm17,
+    Fm28,
+    Fm32,
+    Fm36,
+    Fm42,
+    Fm48,
+};
+
+const char* demodName(Demod demod);
+const char* demodAtom(Demod demod);
+bool parseDemod(const std::string& name, Demod* out);
+const char* bandName(Band band);
+bool parseBand(const std::string& name, Band* out);
+const char* rawModeName(RawMode mode);
+bool parseRawMode(const std::string& name, RawMode* out);
+const char* discProfileName(DiscProfile profile);
+bool parseDiscProfile(const std::string& name, DiscProfile* out);
 
 enum class StereoState {
     Mono,
@@ -58,17 +109,48 @@ struct WireEvent {
         ScanBegin,
         ScanPoint,
         ScanEnd,
+        SeekStart,
         SeekDone,
+        AutoSquelch,
+        DxScan,
+        ScanHold,
+        AlignmentValue,
+        ExtCapability,
+        ExtMode,
+        ExtDisc,
+        ExtBand,
+        ExtTune,
+        ExtFilter,
+        ExtBandwidth,
+        ExtStep,
+        ExtMuteTune,
+        ExtSsbAgc,
+        ExtSamSide,
+        ExtPolar,
+        ExtFmsi,
+        ExtDecoder,
+        ExtDecoderText,
+        ExtIq,
+        ExtError,
         Raw,
     };
 
     Type type = Type::None;
     TunerMode mode = TunerMode::FM;
+    Demod demod = Demod::WFM;
+    Band band = Band::FM;
+    RawMode raw_mode = RawMode::Off;
+    DiscProfile disc_profile = DiscProfile::Off;
     uint32_t freq_khz = 0;
+    uint32_t freq_hz = 0;
     uint32_t step_khz = 0;
     int value = 0;
     int value2 = 0;
     int value3 = 0;
+    int offset_hz = 0;
+    int bw_khz = 0;
+    bool flag = false;
+    bool flag2 = false;
     int fine_10hz = 0;
     int snr = 0;
     double level = 0.0;
@@ -79,8 +161,10 @@ struct WireEvent {
     int rds_d = 0;
     int rds_err = 0;
     std::string text;
+    std::string text2;
     std::string error;
     std::vector<ScanPoint> points;
+    std::vector<std::pair<std::string, std::string>> fields;
 };
 
 const char* modeName(TunerMode mode);
@@ -110,6 +194,71 @@ std::string commandScanStep(uint32_t step_khz);
 std::string commandScanBandwidth(int bandwidth_hz);
 std::string commandScanStart(bool repeat);
 std::string commandScanStop();
+std::string commandSeek(int direction);
+std::string commandAutoSquelch(std::optional<bool> enabled = std::nullopt);
+std::string commandScanSensitivity(int sensitivity);
+std::string commandDxScan(std::optional<bool> enabled = std::nullopt);
+std::string commandScanHold(int hold);
+std::string commandScanFilter(int filter_code);
+std::string commandScanAntenna(int antenna);
+std::string commandFilterIndex(int index);
+std::string commandAlignmentDb(int db);
+std::string commandStatusDump();
+std::string commandDebugSnapshot();
+
+// Phase 2C @ extension namespace (fully supported FMDX/XDR firmware protocol).
+std::string commandExtCap();
+std::string commandExtMode(Demod demod);
+std::string commandExtDisc(DiscProfile profile);
+std::string commandExtModeRaw(RawMode raw_mode, const std::string& disc_profile = "");
+std::string commandExtIqLowif12(std::optional<int> bw_khz = std::nullopt);
+std::string commandExtIqOffset(int offset_hz, std::optional<int> bw_khz = std::nullopt);
+std::string commandExtIqZeroIf(std::optional<int> bw_khz = std::nullopt);
+std::string commandExtIqOff();
+std::string commandExtBand(Band band);
+std::string commandExtTuneHz(uint32_t freq_hz);
+std::string commandExtFilterAm(int choice);
+std::string commandExtFilterFm(int bw_khz);
+std::string commandExtBandwidth(uint32_t hz);
+std::string commandExtStep(uint32_t hz);
+std::string commandExtMuteTune(bool no_mute);
+std::string commandExtSsbAgc(bool fast);
+std::string commandExtSamSide(int side);
+std::string commandExtPolar(int mode);
+std::string commandExtFmsi(std::optional<bool> enabled = std::nullopt);
+std::string commandExtDecoder(const std::string& mode, int rtty_mode = 0,
+                              bool reverse = false, int pitch_hz = 700);
+
+// Pre-handshake / management command builders from main/xdr_usb.c.
+std::string commandVersionInfo();
+std::string commandAudioInfo();
+std::string commandAudioDiagnostics();
+std::string commandAudioProfileSet(const std::string& profile, bool clear = false);
+std::string commandTefConfigInfo();
+std::string commandTefXtalSet(int xtal_type, bool clear = false);
+std::string commandAuthStatus();
+std::string commandAuthResetPassword();
+std::string commandSettingsInfo();
+std::string commandSettingsReset();
+std::string commandWifiInfo();
+std::string commandWifiPower(int mode);
+std::string commandWifiMode(const std::string& mode);
+std::string commandWifiCredentials(const std::string& ssid, const std::string& password);
+std::string commandWifiClear();
+std::string commandBleInfo();
+std::string commandBleEnable(bool enabled);
+std::string commandNetAudioInfo();
+std::string commandTcpInfo();
+std::string commandTcpEnable(bool enabled);
+std::string commandTcpPassword(const std::string& password);
+std::string commandTcpPort(uint16_t port);
+std::string commandNetAudioEnable(bool enabled);
+std::string commandNetAudioHost(const std::string& host);
+std::string commandNetAudioPort(uint16_t port);
+std::string commandNetAudioTestTone(bool enabled);
+std::string commandRtspInfo();
+std::string commandRtspEnable(bool enabled);
+std::string commandRtspPort(uint16_t port);
 
 // Parse one inbound line (without trailing newline) into zero or more events.
 std::vector<WireEvent> parseLine(const std::string& line);

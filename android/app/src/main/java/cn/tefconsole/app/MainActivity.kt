@@ -303,6 +303,7 @@ class MainActivity : ComponentActivity() {
         val scan = snapshot.optJSONObject("scan")
         val spectrum = snapshot.optJSONObject("spectrum")
         val decoderText = decoder?.optString("text", "") ?: ""
+        val firmwareDecoderText = decoder?.optString("firmware_text", "") ?: ""
 
         Column(
             modifier = Modifier
@@ -330,27 +331,40 @@ class MainActivity : ComponentActivity() {
             }
             Text(statusText, color = Color(0xFF9AA5AE))
 
-            Panel("Tuner") {
+            Panel("Tuner (FMDX / XDR full protocol)") {
+                var bandIndex by remember { mutableStateOf(0) }
+                val bands = listOf("FM", "LW", "MW", "SW", "OIRT", "AIR")
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val modes = listOf("FM", "AM", "USB", "LSB", "NFM", "SAM")
-                    modes.forEachIndexed { index, name ->
-                        val selected = selectedMode == index
-                        if (selected) {
-                            Button(onClick = {
-                                NativeBridge.nativeSetMode(handle, index)
-                            }) { Text(name) }
-                        } else {
-                            OutlinedButton(onClick = {
-                                selectedMode = index
-                                NativeBridge.nativeSetMode(handle, index)
-                            }) { Text(name) }
-                        }
+                    bands.forEachIndexed { index, name ->
+                        OutlinedButton(onClick = {
+                            bandIndex = index
+                            NativeBridge.nativeSendCommand(handle, "@BAND," + bands[index])
+                        }) { Text(name) }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val modes = listOf(
+                        "WFM" to "wfm", "AM" to "am", "USB" to "usb", "LSB" to "lsb",
+                        "CW" to "cw", "RTTY" to "rtty", "PSK31" to "psk", "SAM" to "sam",
+                        "NFM" to "nfm", "DISC" to "disc", "IQ" to "iq",
+                    )
+                    modes.forEachIndexed { index, pair ->
+                        OutlinedButton(onClick = {
+                            selectedMode = index
+                            val cmd = when (pair.first) {
+                                "DISC", "IQ" -> "@MODE," + pair.second
+                                else -> "@MODE," + pair.second
+                            }
+                            NativeBridge.nativeSendCommand(handle, cmd)
+                        }) { Text(pair.first) }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = freqText,
@@ -358,16 +372,24 @@ class MainActivity : ComponentActivity() {
                         label = { Text("kHz") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        modifier = Modifier.width(160.dp),
+                        modifier = Modifier.width(150.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         val f = freqText.toIntOrNull() ?: 0
-                        if (f > 0) NativeBridge.nativeTune(handle, f)
+                        if (f > 0) NativeBridge.nativeSendCommand(handle, "@TUNE," + (f * 1000))
                     }) { Text("Tune") }
-                    Spacer(Modifier.width(12.dp))
-                    Text("Volume ${volume.toInt()}", color = Color(0xFFCFD6DE))
                     Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = {
+                        NativeBridge.nativeSendCommand(handle, "C1")
+                    }) { Text("<<") }
+                    Spacer(Modifier.width(4.dp))
+                    OutlinedButton(onClick = {
+                        NativeBridge.nativeSendCommand(handle, "C2")
+                    }) { Text(">>") }
+                    Spacer(Modifier.width(12.dp))
+                    Text("Vol ${volume.toInt()}", color = Color(0xFFCFD6DE))
+                    Spacer(Modifier.width(4.dp))
                     Button(onClick = {
                         val next = ((volume.toInt() - 5).coerceAtLeast(0))
                         volume = next.toFloat()
@@ -380,6 +402,11 @@ class MainActivity : ComponentActivity() {
                         NativeBridge.nativeSetVolume(handle, next)
                     }) { Text("+5") }
                 }
+                Text(
+                    "Band ${snapshot.optString("band_name", "--")}  Demod ${snapshot.optString("demod_name", "--")}  Raw ${snapshot.optString("raw_mode", "off")}",
+                    color = Color(0xFF9AA5AE),
+                    fontFamily = FontFamily.Monospace,
+                )
             }
 
             Panel("Signal & RDS") {
@@ -573,7 +600,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Text(
-                    decoderText.ifEmpty { "Select a decoder and start audio capture." },
+                    (decoderText + (if (firmwareDecoderText.isNotEmpty()) "\n@DEC: " + firmwareDecoderText else "")).ifEmpty { "Select a decoder and start audio capture." },
                     color = Color(0xFFD7E4EF),
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier

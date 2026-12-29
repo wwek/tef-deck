@@ -163,5 +163,16 @@
   tests; fixed CW default Goertzel filter init (default CwDecoder now decodes
   without explicit setToneHz). Tests 273 checks + CLI help ctest. Verified
   CLI decode on synthetic CW WAV.
-- Next: Phase 4 fuzz-ish parser tests/malformed input hardening/reconnect
-  stress; Android parity; hardware validation.
+- 2026-12-30 slot 25: parser hardening + reconnect stress (Phase 4 complete):
+  `parseInt/parseUint/parseDouble/parseHexUint` now validate charset/range
+  (reject int/uint overflow, signs, whitespace/control chars, trailing hex);
+  `parseLine` rejects NUL and bounds line length (2048), split tokens (64),
+  `@CAP`/`@IQ` fields (64) and key/value lengths, `@DEC` text (1024),
+  `@MODE iq` bw range; controller caps log text (512) and scan points (16384).
+  Added malformed-input tests (4000-iteration deterministic fuzz sweep) and
+  reconnect stress (garbage + oversized burst recovery, 20 connect cycles,
+  read-error recovery). Tests 302/302 + 2 ctest pass; Android assembleDebug
+  passes.
+- Next: Phase 5 Android parity (foreground service, USB CDC control
+  transfers, AudioTrack monitor, recording share, Compose parity); then
+  Phase 6 hardware validation.

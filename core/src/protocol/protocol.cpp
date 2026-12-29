@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace tefconsole::protocol {
 namespace {
@@ -23,11 +24,25 @@ std::string trim(const std::string& s)
     return s.substr(begin, end - begin);
 }
 
+// Bounds for untrusted serial input. Legit protocol lines are well below
+// these limits; oversized or hyper-fragmented lines are rejected/skipped so
+// a noisy or misbehaving device cannot exhaust host memory.
+constexpr size_t kMaxLineLength = 2048;
+constexpr size_t kMaxTokens = 64;
+constexpr size_t kMaxExtFields = 64;
+constexpr size_t kMaxFieldKey = 48;
+constexpr size_t kMaxFieldValue = 256;
+constexpr size_t kMaxExtText = 1024;
+
 std::vector<std::string> split(const std::string& s, char delimiter)
 {
     std::vector<std::string> out;
+    out.reserve(8);
     size_t start = 0;
     while (start <= s.size()) {
+        if (out.size() >= kMaxTokens) {
+            break;
+        }
         size_t pos = s.find(delimiter, start);
         if (pos == std::string::npos) {
             out.push_back(s.substr(start));
@@ -39,15 +54,33 @@ std::vector<std::string> split(const std::string& s, char delimiter)
     return out;
 }
 
+bool isAsciiDigit(char ch)
+{
+    return ch >= '0' && ch <= '9';
+}
+
 bool parseInt(const std::string& text, int* out)
 {
     if (text.empty()) {
         return false;
     }
+    size_t i = 0;
+    if (text[0] == '+' || text[0] == '-') {
+        i = 1;
+    }
+    if (i >= text.size()) {
+        return false;
+    }
+    for (size_t j = i; j < text.size(); ++j) {
+        if (!isAsciiDigit(text[j])) {
+            return false;
+        }
+    }
     char* end = nullptr;
     errno = 0;
     long value = std::strtol(text.c_str(), &end, 10);
-    if (errno != 0 || end == text.c_str() || *end != '\0') {
+    if (errno != 0 || end == text.c_str() || *end != '\0' ||
+        value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
         return false;
     }
     *out = static_cast<int>(value);
@@ -59,11 +92,15 @@ bool parseUint(const std::string& text, uint32_t* out)
     if (text.empty()) {
         return false;
     }
-    char* end = nullptr;
-    errno = 0;
-    unsigned long value = std::strtoul(text.c_str(), &end, 10);
-    if (errno != 0 || end == text.c_str() || *end != '\0') {
-        return false;
+    uint64_t value = 0;
+    for (char ch : text) {
+        if (!isAsciiDigit(ch)) {
+            return false;
+        }
+        value = value * 10U + static_cast<uint64_t>(ch - '0');
+        if (value > std::numeric_limits<uint32_t>::max()) {
+            return false;
+        }
     }
     *out = static_cast<uint32_t>(value);
     return true;
@@ -73,6 +110,11 @@ bool parseDouble(const std::string& text, double* out)
 {
     if (text.empty()) {
         return false;
+    }
+    for (char ch : text) {
+        if (!(isAsciiDigit(ch) || ch == '+' || ch == '-' || ch == '.' || ch == 'e' || ch == 'E')) {
+            return false;
+        }
     }
     char* end = nullptr;
     errno = 0;
@@ -86,13 +128,11 @@ bool parseDouble(const std::string& text, double* out)
 
 bool parseHexUint(const std::string& text, uint32_t* out, size_t max_digits)
 {
-    if (text.empty()) {
+    if (text.empty() || text.size() > max_digits) {
         return false;
     }
-    size_t digits = std::min(text.size(), max_digits);
     uint32_t value = 0;
-    for (size_t i = 0; i < digits; ++i) {
-        unsigned char ch = static_cast<unsigned char>(text[i]);
+    for (char ch : text) {
         int nibble = -1;
         if (ch >= '0' && ch <= '9') {
             nibble = ch - '0';
@@ -108,6 +148,11 @@ bool parseHexUint(const std::string& text, uint32_t* out, size_t max_digits)
     }
     *out = value;
     return true;
+}
+
+std::string clampText(const std::string& text, size_t max_len)
+{
+    return text.size() <= max_len ? text : text.substr(0, max_len);
 }
 
 WireEvent eventOf(WireEvent::Type type)
@@ -707,13 +752,14 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
     WireEvent ev;
     if (cmd == "@CAP") {
         ev.type = WireEvent::Type::ExtCapability;
-        ev.text = line;
-        for (size_t i = 1; i < tokens.size(); ++i) {
+        ev.text = clampText(line, kMaxExtText);
+        for (size_t i = 1; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
             size_t eq = tokens[i].find('=');
-            if (eq == std::string::npos || eq == 0) {
+            if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
                 continue;
             }
-            ev.fields.emplace_back(tokens[i].substr(0, eq), tokens[i].substr(eq + 1));
+            ev.fields.emplace_back(tokens[i].substr(0, eq),
+                                   clampText(tokens[i].substr(eq + 1), kMaxFieldValue));
         }
         events.push_back(std::move(ev));
         return events;
@@ -721,7 +767,7 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
     if (cmd == "@MODE") {
         ev.type = WireEvent::Type::ExtMode;
         if (tokens.size() >= 2) {
-            ev.text = tokens[1];
+            ev.text = clampText(tokens[1], kMaxFieldValue);
             if (tokens[1] == "disc" || tokens[1] == "DISC") {
                 ev.raw_mode = RawMode::DISC;
                 if (tokens.size() >= 3) {
@@ -734,7 +780,7 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                 ev.raw_mode = RawMode::IQ;
                 if (tokens.size() >= 3) {
                     int bw = 0;
-                    if (parseInt(tokens[2], &bw)) {
+                    if (parseInt(tokens[2], &bw) && bw > 0 && bw <= 1000) {
                         ev.bw_khz = bw;
                     }
                 }
@@ -865,9 +911,11 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         size_t second = first == std::string::npos ? std::string::npos : line.find(',', first + 1);
         if (first != std::string::npos) {
             ev.text = second == std::string::npos
-                          ? line.substr(first + 1)
-                          : line.substr(first + 1, second - first - 1);
-            ev.text2 = second == std::string::npos ? std::string() : line.substr(second + 1);
+                          ? clampText(line.substr(first + 1), kMaxExtText)
+                          : clampText(line.substr(first + 1, second - first - 1), kMaxExtText);
+            ev.text2 = second == std::string::npos
+                           ? std::string()
+                           : clampText(line.substr(second + 1), kMaxExtText);
         }
         events.push_back(std::move(ev));
         return events;
@@ -881,13 +929,13 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             } else {
                 ev.raw_mode = RawMode::IQ;
             }
-            for (size_t i = 2; i < tokens.size(); ++i) {
+            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
                 size_t eq = tokens[i].find('=');
-                if (eq == std::string::npos) {
+                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
                     continue;
                 }
                 std::string key = tokens[i].substr(0, eq);
-                std::string val = tokens[i].substr(eq + 1);
+                std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
                 int v = 0;
                 if (!parseInt(val, &v)) {
                     continue;
@@ -918,6 +966,18 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
 std::vector<WireEvent> parseLine(const std::string& raw_line)
 {
     std::vector<WireEvent> events;
+    if (raw_line.empty()) {
+        return events;
+    }
+    if (raw_line.find('\0') != std::string::npos) {
+        return events;
+    }
+    if (raw_line.size() > kMaxLineLength) {
+        WireEvent ev = eventOf(WireEvent::Type::Raw);
+        ev.text = clampText(raw_line, 128);
+        events.push_back(std::move(ev));
+        return events;
+    }
     const std::string line = trim(raw_line);
     if (line.empty()) {
         return events;

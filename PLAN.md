@@ -139,7 +139,10 @@ Work rules for each nightly slot:
       from to step` CSV output, `--decode <mode> <wav>` offline decoder stdout;
       core `audio::readWavFile` PCM16 reader + tests; fixed CW default
       Goertzel initialization.
-- [ ] Fuzz-ish parser tests + malformed input hardening + reconnect stress.
+- [x] Fuzz-ish parser tests + malformed input hardening + reconnect stress:
+      strict numeric/hex parsing (overflow, sign, whitespace, embedded NUL),
+      line/token/field/decoder-text bounds, controller log/scan-point caps,
+      oversized/garbage/read-error reconnect tests and 20-cycle stress.
 
 ## Phase 5 — Android parity
 - [ ] Foreground service holding USB + audio capture session; wake lock.

@@ -99,7 +99,8 @@ void RadioController::pushLogLocked(LogEntry::Kind kind, const std::string& text
     LogEntry entry;
     entry.kind = kind;
     entry.timestamp_ms = nowMillis();
-    entry.text = text;
+    constexpr size_t kMaxLogText = 512;
+    entry.text = text.size() <= kMaxLogText ? text : text.substr(0, kMaxLogText) + "...";
     logs_.push_back(std::move(entry));
     constexpr size_t kMaxLogs = 1200;
     if (logs_.size() > kMaxLogs) {
@@ -525,6 +526,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.scan_last_freq_khz = ev.freq_khz;
             state_.scan_last_level = ev.level;
             protocol::ScanPoint current {ev.freq_khz, ev.level};
+            constexpr size_t kMaxScanPoints = 16384;
             if (state_.scan_max_hold) {
                 auto it = std::find_if(state_.scan_points.begin(), state_.scan_points.end(),
                                        [&](const protocol::ScanPoint& pt) {
@@ -535,10 +537,10 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                         it->level = ev.level;
                     }
                     current = *it;
-                } else {
+                } else if (state_.scan_points.size() < kMaxScanPoints) {
                     state_.scan_points.push_back(current);
                 }
-            } else {
+            } else if (state_.scan_points.size() < kMaxScanPoints) {
                 state_.scan_points.push_back(current);
             }
             if (!state_.has_scan_peak || current.level > state_.scan_peak.level) {

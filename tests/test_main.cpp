@@ -55,15 +55,27 @@ class LoopbackTransport final : public io::Transport {
 public:
     bool open(const std::string&, int) override
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         open_ = true;
+        fail_reads_ = false;
+        rx_.clear();
+        rx_pos_ = 0;
         return true;
     }
-    void close() override { open_ = false; }
-    bool isOpen() const override { return open_; }
+    void close() override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        open_ = false;
+    }
+    bool isOpen() const override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return open_;
+    }
     int read(uint8_t* buffer, size_t max_len, int) override
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!open_) {
+        if (!open_ || fail_reads_) {
             return -1;
         }
         if (rx_pos_ >= rx_.size()) {
@@ -91,6 +103,16 @@ public:
         rx_.insert(rx_.end(), line.begin(), line.end());
         rx_.push_back('\n');
     }
+    void queueRaw(const std::string& bytes)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        rx_.insert(rx_.end(), bytes.begin(), bytes.end());
+    }
+    void failReads()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fail_reads_ = true;
+    }
     std::string takeTx()
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -102,6 +124,7 @@ public:
 private:
     mutable std::mutex mutex_;
     bool open_ = false;
+    bool fail_reads_ = false;
     std::vector<uint8_t> rx_;
     size_t rx_pos_ = 0;
     std::string tx_;
@@ -2249,6 +2272,199 @@ void testControllerLoopback()
     check(events.load() > 0, "controller callbacks fired");
 }
 
+void testMalformedInputHardening()
+{
+    using namespace protocol;
+
+    // Numeric overflow / sign / whitespace rejection.
+    check(parseLine("W2147483648").empty(), "parseInt rejects int overflow");
+    check(parseLine("W-2147483649").empty(), "parseInt rejects negative overflow");
+    auto bw_ws = parseLine("@BW, 12");
+    auto bw_ctl = parseLine("@BW,\x01" "12");
+    check(parseLine("W12x").empty() && parseLine("W\x01" "12").empty() &&
+              bw_ws.size() == 1 && bw_ws[0].type == WireEvent::Type::ExtBandwidth &&
+              bw_ws[0].value == 0 && bw_ctl.size() == 1 && bw_ctl[0].value == 0,
+          "parseInt rejects trailing/control/field whitespace");
+    auto isRawOnly = [](const std::vector<WireEvent>& events) {
+        return events.size() == 1 && events[0].type == WireEvent::Type::Raw;
+    };
+    check(isRawOnly(parseLine("T-1")) && isRawOnly(parseLine("T4294967296")) &&
+              isRawOnly(parseLine("T+87500")),
+          "parseUint rejects negative/overflow/plus");
+    auto ev = parseLine("T4294967295");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Frequency &&
+              ev[0].freq_khz == 4294967295U,
+          "parseUint accepts uint32 max");
+    check(parseLine("Ss1e999").empty() && parseLine("Ssnan").empty() &&
+              parseLine("Ss0x10").empty(),
+          "parseDouble rejects non-finite/hex/nan");
+    check(parseLine("Ss-12.5").size() == 1 &&
+              parseLine("Ss-12.5")[0].type == WireEvent::Type::Signal,
+          "parseDouble accepts plain signed decimal");
+
+    // Strict hex parsing (no silent truncation / trailing garbage).
+    check(parseLine("P1A2BZZ").empty() && parseLine("P1A2G").empty() &&
+              parseLine("P1A2B ").size() == 1,
+          "parseHexUint rejects invalid/trailing hex");
+    check(parseLine("R0001ABCD12340F").size() == 1 &&
+              parseLine("R0001ABCD1234ZZ").empty() &&
+              parseLine("R0001ABCD123").empty(),
+          "RDS parser rejects malformed hex/length");
+
+    // Embedded NUL / binary garbage.
+    check(parseLine(std::string("T87500\0junk", 11)).empty(),
+          "parseLine rejects embedded NUL");
+    check(parseLine(std::string("\x00\x01\x02", 3)).empty(),
+          "parseLine rejects binary-only line");
+    check(parseLine("\r\n").empty() && parseLine("   ").empty(),
+          "parseLine ignores empty/whitespace lines");
+
+    // Oversized lines are bounded.
+    std::string huge(100000, 'A');
+    ev = parseLine(huge);
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw &&
+              ev[0].text.size() <= 128,
+          "oversized line returns bounded Raw event");
+
+    // Huge token/field counts are capped.
+    std::string many_commas = "U";
+    for (int i = 0; i < 2000; ++i) {
+        many_commas += ",1=2";
+    }
+    ev = parseLine(many_commas);
+    check(ev.size() <= 64, "comma pass token count capped",
+          "events=" + std::to_string(ev.size()));
+    std::string cap_line = "@CAP";
+    for (int i = 0; i < 120; ++i) {
+        cap_line += ",k" + std::to_string(i) + "=v";
+    }
+    ev = parseLine(cap_line);
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCapability &&
+              ev[0].fields.size() <= 64 && ev[0].text.size() <= 1024,
+          "oversized @CAP fields capped");
+    std::string long_field = "@CAP," + std::string(200, 'k') + "=" +
+                             std::string(100, 'v') + ",ok=1";
+    ev = parseLine(long_field);
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCapability &&
+              ev[0].fields.size() == 1 && ev[0].fields[0].first == "ok",
+          "overlong @CAP key skipped");
+    ev = parseLine("@MODE,iq,999999");
+    check(ev.size() == 1 && ev[0].bw_khz == 0, "out-of-range @MODE iq bw ignored");
+    ev = parseLine("@DEC,cw," + std::string(1500, 'x'));
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
+              ev[0].text2.size() <= 1024,
+          "oversized @DEC text truncated",
+          "size=" + std::to_string(ev.empty() ? 0 : ev[0].text2.size()));
+    ev = parseLine("@IQ,lowif12," + std::string(60, 'k') + "=1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
+              ev[0].fields.empty(),
+          "overlong @IQ key skipped");
+
+    // Deterministic fuzz-ish sweep: no crashes / unbounded growth.
+    uint32_t rng = 0x12345678U;
+    auto next = [&rng]() {
+        rng = rng * 1664525U + 1013904223U;
+        return rng;
+    };
+    size_t total_events = 0;
+    for (int iter = 0; iter < 4000; ++iter) {
+        const size_t len = next() % 600U;
+        std::string line;
+        line.reserve(len);
+        for (size_t i = 0; i < len; ++i) {
+            const uint32_t r = next();
+            if ((r & 3U) == 0) {
+                line.push_back(static_cast<char>(' ' + (r >> 8) % 95U));
+            } else {
+                line.push_back(static_cast<char>((r >> 8) & 0xFFU));
+            }
+        }
+        auto parsed = parseLine(line);
+        total_events += parsed.size();
+        for (const auto& e : parsed) {
+            if (e.text.size() > 2048 || e.error.size() > 2048) {
+                check(false, "fuzz event text bounded");
+                break;
+            }
+        }
+    }
+    check(total_events > 0, "fuzz-ish parser sweep ran without crash");
+}
+
+void testReconnectStress()
+{
+    auto transport = std::make_unique<LoopbackTransport>();
+    LoopbackTransport* raw = transport.get();
+    engine::RadioController controller(std::move(transport));
+
+    // Garbage before handshake: binary/noise lines, oversized unterminated
+    // burst, then a valid OK should still establish the session.
+    check(controller.connect("loop", 115200), "stress connect");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    raw->takeTx();
+    raw->queueRaw(std::string(6000, 'A'));
+    raw->queueRaw("\n");
+    raw->queueRaw(std::string("\x00" "\xff" "\x02" "bad\n", 7));
+    raw->queueRx("W99999999999999999999");
+    raw->queueRx("@CAP,broken=");
+    raw->queueRx("@CAP,,=,k=");
+    raw->queueRx("R0001ABCD1234ZZ");
+    raw->queueRx("PK");
+    raw->queueRx("OK");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    auto snap = controller.snapshot();
+    check(snap.session_ready && snap.connected,
+          "session recovers after garbage + oversized burst");
+    check(!snap.has_capabilities || snap.cap_am_filters == 0,
+          "malformed @CAP does not invent capabilities");
+    controller.disconnect();
+
+    // Repeated connect/handshake/disconnect cycles.
+    bool cycles_ok = true;
+    for (int i = 0; i < 20; ++i) {
+        if (!controller.connect("loop", 115200)) {
+            cycles_ok = false;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        raw->queueRx("OK");
+        raw->queueRx("T87500");
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        const auto s = controller.snapshot();
+        if (!s.session_ready || s.freq_khz != 87500U || !controller.isConnected()) {
+            cycles_ok = false;
+            break;
+        }
+        controller.disconnect();
+        const auto after = controller.snapshot();
+        if (after.session_ready || after.connected || controller.isConnected()) {
+            cycles_ok = false;
+            break;
+        }
+    }
+    check(cycles_ok, "20 connect/handshake/disconnect cycles stay clean");
+
+    // Reader failure marks disconnected, then reconnect recovers.
+    check(controller.connect("loop", 115200), "reconnect after IO error connect");
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    raw->queueRx("OK");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    check(controller.snapshot().session_ready, "IO error session ready");
+    raw->failReads();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    snap = controller.snapshot();
+    check(!snap.connected && !snap.session_ready && !controller.isConnected(),
+          "read error marks controller disconnected");
+    check(controller.connect("loop", 115200), "reconnect after read error");
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    raw->queueRx("OK");
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    snap = controller.snapshot();
+    check(snap.connected && snap.session_ready,
+          "session recovers after read error + reconnect");
+    controller.disconnect();
+}
+
 } // namespace
 
 int main()
@@ -2279,6 +2495,8 @@ int main()
     testRdsHistory();
     testScanInteractions();
     testControllerLoopback();
+    testMalformedInputHardening();
+    testReconnectStress();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks
               << " passed\n";

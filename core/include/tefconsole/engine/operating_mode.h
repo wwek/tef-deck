@@ -56,4 +56,30 @@ struct RouteResult {
 // Apply the firmware side of a decoder preset (demod or raw IQ route).
 RouteResult applyDecoderPreset(RadioController& radio, decode::DecoderMode mode);
 
+// Band/mode context: default scan range/step and tune-step hint.
+struct ScanContext {
+    uint32_t from_khz = 87500;
+    uint32_t to_khz = 108000;
+    uint32_t step_khz = 100;
+    uint32_t tune_step_khz = 100;
+    const char* hint = "";
+};
+
+ScanContext scanContextFor(protocol::Demod demod, protocol::Band band,
+                           protocol::RawMode raw_mode = protocol::RawMode::Off);
+
+struct QuickTunePreset {
+    const char* label;
+    uint32_t freq_khz;
+};
+
+std::vector<QuickTunePreset> quickTunePresets(protocol::Band band);
+
+// W200 narrow bandwidth helper: CW tone, RTTY mark/space midpoint, PSK tone.
+int narrowPitchForDemod(protocol::Demod demod, int cw_tone_hz, int rtty_mark_hz,
+                        int rtty_space_hz, int psk_tone_hz);
+
+// AIR band 8.33 kHz channel spacing: firmware @STEP uses 8330 Hz.
+uint32_t airBandStepHz();
+
 } // namespace tefconsole::engine

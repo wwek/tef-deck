@@ -2,6 +2,8 @@
 
 #include "tefconsole/engine/controller.h"
 
+#include <algorithm>
+
 namespace tefconsole::engine {
 
 const std::vector<SignalPreset>& signalPresets()
@@ -162,6 +164,83 @@ RouteResult applyDecoderPreset(RadioController& radio, decode::DecoderMode mode)
     }
     result.message = std::string("route: @MODE,") + protocol::demodAtom(preset->demod);
     return result;
+}
+
+ScanContext scanContextFor(protocol::Demod demod, protocol::Band band,
+                           protocol::RawMode raw_mode)
+{
+    (void)raw_mode;
+    switch (band) {
+    case protocol::Band::LW:
+        return {150, 300, 9, 9, "LW 150-300 kHz, 9 kHz scan/tune step"};
+    case protocol::Band::MW:
+        return {520, 1710, 9, 9, "MW 520-1710 kHz, 9 kHz scan/tune step"};
+    case protocol::Band::SW:
+        return {2300, 30000, 10, 1, "SW 2.3-30 MHz, 10 kHz scan step"};
+    case protocol::Band::OIRT:
+        return {65000, 74000, 100, 100, "OIRT 65-74 MHz, 100 kHz step"};
+    case protocol::Band::AIR:
+        return {108000, 137000, 25, 25,
+                "AIR 108-137 MHz, 25 kHz scan; 8.33 kHz channel spacing via @STEP 8330"};
+    case protocol::Band::FM:
+    default:
+        if (demod == protocol::Demod::NFM) {
+            return {136000, 174000, 25, 25, "VHF NFM 136-174 MHz, 25 kHz scan step"};
+        }
+        if (demod == protocol::Demod::WFM) {
+            return {87000, 108000, 100, 100, "FM broadcast 87-108 MHz, 100 kHz step"};
+        }
+        return {500, 30000, 10, 1, "HF 0.5-30 MHz, 10 kHz scan step"};
+    }
+}
+
+std::vector<QuickTunePreset> quickTunePresets(protocol::Band band)
+{
+    switch (band) {
+    case protocol::Band::FM:
+        return {{"87.500", 87500}, {"91.000", 91000}, {"98.000", 98000},
+                {"105.500", 105500}};
+    case protocol::Band::OIRT:
+        return {{"67.100", 67100}, {"70.000", 70000}, {"73.000", 73000}};
+    case protocol::Band::AIR:
+        return {{"118.000", 118000}, {"121.500", 121500}, {"127.000", 127000},
+                {"131.000", 131000}};
+    case protocol::Band::LW:
+        return {{"198", 198}, {"234", 234}, {"252", 252}};
+    case protocol::Band::MW:
+        return {{"531", 531}, {"639", 639}, {"720", 720}, {"999", 999},
+                {"1215", 1215}, {"1593", 1593}};
+    case protocol::Band::SW:
+    default:
+        return {{"5000", 5000}, {"6000", 6000}, {"7200", 7200},
+                {"9500", 9500}, {"12000", 12000}, {"15000", 15000}};
+    }
+}
+
+int narrowPitchForDemod(protocol::Demod demod, int cw_tone_hz, int rtty_mark_hz,
+                        int rtty_space_hz, int psk_tone_hz)
+{
+    int pitch = 700;
+    switch (demod) {
+    case protocol::Demod::CW:
+        pitch = cw_tone_hz;
+        break;
+    case protocol::Demod::RTTY:
+        pitch = (rtty_mark_hz + rtty_space_hz) / 2;
+        break;
+    case protocol::Demod::PSK:
+        pitch = psk_tone_hz;
+        break;
+    default:
+        pitch = 700;
+        break;
+    }
+    return std::clamp(pitch, 200, 5000);
+}
+
+uint32_t airBandStepHz()
+{
+    return 8330U;
 }
 
 } // namespace tefconsole::engine

@@ -129,4 +129,10 @@
   buttons + wheel zoom, drag pan, hover bandwidth band/cursor, peak marker,
   click-nearest-point tune, status/progress line. Tests added (261 checks).
   Verified desktop build + ctest + Android assembleDebug.
-- Next: Phase 3 band/mode context UI, RDS history, UI polish; Android parity.
+- 2026-12-30 slot 19: band/mode context UI: core `bandwidthOptionsForDemod`,
+  `scanContextFor`, `quickTunePresets`, `narrowPitchForDemod`,
+  `airBandStepHz`; desktop applies scan defaults on band/demod change, shows
+  bandwidth list + hints, W200 narrow-pitch suggestion button, AIR 8.33 kHz
+  `@STEP 8330` button, quick tune preset buttons and scan Defaults action.
+  Tests added (267 checks). Verified desktop build + ctest.
+- Next: Phase 3 RDS history, UI polish; Android parity.

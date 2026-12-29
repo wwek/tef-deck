@@ -1565,6 +1565,59 @@ void testDecoderEngineConfig()
           "DecoderEngine image accessors empty before reception");
 }
 
+void testModeContext()
+{
+    using namespace engine;
+    const auto usb_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::USB);
+    const auto cw_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::CW);
+    const auto rtty_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::RTTY);
+    const auto psk_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::PSK);
+    const auto lsb_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::LSB);
+    const auto sam_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::SAM);
+    check(usb_bw.size() == 5 && usb_bw[1].value == 200 &&
+              cw_bw.size() == 5 && rtty_bw.size() == 5 && psk_bw.size() == 5 &&
+              lsb_bw.size() == 5 && sam_bw.size() == 5 &&
+              protocol::bandwidthOptionsForDemod(protocol::Demod::WFM).size() > 5 &&
+              protocol::bandwidthOptionsForDemod(protocol::Demod::AM).size() == 15,
+          "bandwidth lists per demod");
+
+    const ScanContext fm = scanContextFor(protocol::Demod::WFM, protocol::Band::FM);
+    const ScanContext air = scanContextFor(protocol::Demod::AM, protocol::Band::AIR);
+    const ScanContext sw = scanContextFor(protocol::Demod::USB, protocol::Band::SW);
+    const ScanContext vhf = scanContextFor(protocol::Demod::NFM, protocol::Band::FM);
+    const ScanContext mw = scanContextFor(protocol::Demod::AM, protocol::Band::MW);
+    check(fm.from_khz == 87000 && fm.to_khz == 108000 && fm.step_khz == 100 &&
+              air.from_khz == 108000 && air.to_khz == 137000 && air.step_khz == 25 &&
+              sw.from_khz == 2300 && sw.to_khz == 30000 && sw.step_khz == 10 &&
+              vhf.from_khz == 136000 && vhf.to_khz == 174000 && vhf.step_khz == 25 &&
+              mw.from_khz == 520 && mw.to_khz == 1710 && mw.step_khz == 9,
+          "scan context per band/demod");
+    check(airBandStepHz() == 8330U, "AIR 8.33 kHz step constant");
+
+    const auto air_presets = quickTunePresets(protocol::Band::AIR);
+    const auto mw_presets = quickTunePresets(protocol::Band::MW);
+    const auto sw_presets = quickTunePresets(protocol::Band::SW);
+    check(!air_presets.empty() && air_presets[1].freq_khz == 121500 &&
+              !mw_presets.empty() && mw_presets.size() >= 4 &&
+              !sw_presets.empty(),
+          "quick tune presets per band");
+    bool presets_in_band = true;
+    for (const auto& p : mw_presets) {
+        if (p.freq_khz < 520 || p.freq_khz > 1710) presets_in_band = false;
+    }
+    for (const auto& p : air_presets) {
+        if (p.freq_khz < 108000 || p.freq_khz > 137000) presets_in_band = false;
+    }
+    check(presets_in_band, "quick tune presets within band range");
+
+    check(narrowPitchForDemod(protocol::Demod::CW, 700, 2125, 2295, 1000) == 700 &&
+              narrowPitchForDemod(protocol::Demod::RTTY, 700, 2125, 2295, 1000) == 2210 &&
+              narrowPitchForDemod(protocol::Demod::PSK, 700, 2125, 2295, 1000) == 1000 &&
+              narrowPitchForDemod(protocol::Demod::AM, 700, 2125, 2295, 1000) == 700 &&
+              narrowPitchForDemod(protocol::Demod::CW, 10, 0, 0, 0) == 200,
+          "W200 narrow pitch helper");
+}
+
 void testCallsignLookup()
 {
     using namespace engine;
@@ -2163,6 +2216,7 @@ int main()
     testFt8Decoder();
     testDrmStereoFrontEnd();
     testDecoderEngineConfig();
+    testModeContext();
     testCallsignLookup();
     testFavoritesStore();
     testOperatingModePresets();

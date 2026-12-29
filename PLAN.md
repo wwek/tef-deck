@@ -114,8 +114,10 @@ Work rules for each nightly slot:
       max-hold merge across rounds with peak tracking, click nearest scan point
       to tune (tune-step snapped & clamped), per-round progress/total/status,
       bandwidth band hover cursor and peak marker; core scan state + tests.
-- [ ] Band/mode context UI: per-mode default scan ranges and bandwidth lists,
-      W200 narrow pitch helper, Air 8.33 kHz handling, quick tune presets.
+- [x] Band/mode context UI: core `scanContextFor` defaults per band/demod,
+      per-demod bandwidth option lists, W200 narrow-pitch helper, AIR 8.33 kHz
+      (`@STEP 8330`) handling, per-band quick tune presets; desktop wiring and
+      tests.
 - [ ] RDS: PI/PS/RT/PTY/TP/TA/MS/AF history, click AF to tune.
 - [ ] UI polish: Chinese/English toggle, dark/light theme, layout scaling,
       keyboard shortcuts, About/credits.

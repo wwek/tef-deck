@@ -750,7 +750,22 @@ void DesktopApp::drawTunerPanel()
     };
     static const char* const k_band_names[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
     if (ImGui::Combo("Band", &band_index_, k_band_names, IM_ARRAYSIZE(k_band_names))) {
-        radio.setExtBand(k_bands[band_index_]);
+        const protocol::Band new_band = k_bands[band_index_];
+        radio.setExtBand(new_band);
+        const engine::ScanContext ctx =
+            engine::scanContextFor(radio_.demod, new_band, radio_.raw_mode);
+        if (!radio_.scan_active) {
+            scan_from_khz_ = static_cast<int>(ctx.from_khz);
+            scan_to_khz_ = static_cast<int>(ctx.to_khz);
+            scan_step_khz_ = static_cast<int>(ctx.step_khz);
+            scan_view_from_khz_ = 0.0;
+            scan_view_to_khz_ = 0.0;
+        }
+        if (new_band == protocol::Band::AIR) {
+            radio.setExtStep(engine::airBandStepHz());
+            ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+        }
+        status_message_ = ctx.hint;
     }
 
     ImGui::TextDisabled("Signal path (demod / raw)");
@@ -793,6 +808,16 @@ void DesktopApp::drawTunerPanel()
                 }
             } else {
                 radio.setExtMode(preset.demod);
+                const engine::ScanContext ctx =
+                    engine::scanContextFor(preset.demod, radio_.band, radio_.raw_mode);
+                if (!radio_.scan_active) {
+                    scan_from_khz_ = static_cast<int>(ctx.from_khz);
+                    scan_to_khz_ = static_cast<int>(ctx.to_khz);
+                    scan_step_khz_ = static_cast<int>(ctx.step_khz);
+                    scan_view_from_khz_ = 0.0;
+                    scan_view_to_khz_ = 0.0;
+                }
+                status_message_ = ctx.hint;
             }
         }
         if (ImGui::IsItemHovered()) {
@@ -829,12 +854,96 @@ void DesktopApp::drawTunerPanel()
     if (ImGui::Button(">>", ImVec2(34, 0))) {
         radio.seek(2);
     }
+    {
+        const auto presets = engine::quickTunePresets(radio_.band);
+        if (!presets.empty()) {
+            ImGui::TextDisabled("Quick tune (%s):", protocol::bandName(radio_.band));
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+                const auto& qp = presets[static_cast<size_t>(i)];
+                if (i > 0 && i % 4 != 0) {
+                    ImGui::SameLine();
+                }
+                ImGui::PushID(i);
+                if (ImGui::SmallButton(qp.label)) {
+                    freq_khz_ = static_cast<int>(qp.freq_khz);
+                    last_snapshot_freq_ = freq_khz_;
+                    has_last_snapshot_freq_ = true;
+                    radio.setExtTuneHz(qp.freq_khz * 1000U);
+                    if (radio_.band == protocol::Band::AIR) {
+                        radio.setExtStep(engine::airBandStepHz());
+                        ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+                    }
+                    status_message_ = std::string("Quick tune ") + qp.label;
+                }
+                ImGui::PopID();
+            }
+        }
+        const engine::ScanContext ctx =
+            engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
+        ImGui::TextDisabled("%s", ctx.hint);
+    }
     ImGui::Text("Display: %.3f MHz / %d kHz   Band:%s Demod:%s", static_cast<double>(freq_khz_) / 1000.0,
                 freq_khz_, protocol::bandName(radio_.band), protocol::demodName(radio_.demod));
     if (radio_.raw_mode != protocol::RawMode::Off) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f), "RAW:%s",
                            protocol::rawModeName(radio_.raw_mode));
+    }
+    if (radio_.band == protocol::Band::AIR) {
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1.0f),
+                           "AIR 8.33 kHz channel spacing: @STEP %u Hz",
+                           engine::airBandStepHz());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Set 8.33k")) {
+            radio.setExtStep(engine::airBandStepHz());
+            ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+        }
+    }
+
+    if (radio_.raw_mode == protocol::RawMode::Off) {
+        const auto bw_options = protocol::bandwidthOptionsForDemod(radio_.demod);
+        if (!bw_options.empty()) {
+            int bw_idx = 0;
+            for (int i = 0; i < static_cast<int>(bw_options.size()); ++i) {
+                if (bw_options[static_cast<size_t>(i)].value == radio_.bandwidth) {
+                    bw_idx = i;
+                    break;
+                }
+            }
+            ImGui::SetNextItemWidth(210);
+            if (ImGui::Combo("Bandwidth", &bw_idx, [](void* data, int idx) {
+                    auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
+                    return idx >= 0 && idx < static_cast<int>(list->size())
+                               ? (*list)[static_cast<size_t>(idx)].label
+                               : "";
+                }, const_cast<std::vector<protocol::BandwidthOption>*>(&bw_options),
+                static_cast<int>(bw_options.size()))) {
+                radio.setBandwidth(bw_options[static_cast<size_t>(bw_idx)].value);
+            }
+            const char* bw_hint = "Select demod bandwidth";
+            if (radio_.demod == protocol::Demod::WFM) {
+                bw_hint = "FM: W0 auto / stock wide filters / 28-48 kHz custom narrow";
+            } else if (radio_.demod == protocol::Demod::AM ||
+                       radio_.demod == protocol::Demod::NFM) {
+                bw_hint = "AM/NFM: 14 fixed filters, W0 -> 3 kHz";
+            } else if (radio_.demod == protocol::Demod::SAM) {
+                bw_hint = "SAM: W0 4 kHz / W3000 / W4000 / W6000 / W8000";
+            } else {
+                bw_hint = "USB/LSB/CW/RTTY/PSK: W0 / W200 / W1500 / W2100 / W2700";
+            }
+            ImGui::TextDisabled("%s", bw_hint);
+            if (radio_.bandwidth == 200) {
+                const int suggested = engine::narrowPitchForDemod(
+                    radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
+                ImGui::Text("W200 narrow pitch helper: suggested %d Hz (current %d Hz)",
+                            suggested, narrow_pitch_);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Use suggested N")) {
+                    narrow_pitch_ = suggested;
+                    radio.setNarrowPitch(suggested);
+                }
+            }
+        }
     }
 
     ImGui::SetNextItemWidth(-1);
@@ -1131,6 +1240,17 @@ void DesktopApp::drawScanPanel()
     if (ImGui::Button("Reset")) {
         scan_view_from_khz_ = full_from;
         scan_view_to_khz_ = full_to;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Defaults")) {
+        const engine::ScanContext ctx =
+            engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
+        scan_from_khz_ = static_cast<int>(ctx.from_khz);
+        scan_to_khz_ = static_cast<int>(ctx.to_khz);
+        scan_step_khz_ = static_cast<int>(ctx.step_khz);
+        scan_view_from_khz_ = 0.0;
+        scan_view_to_khz_ = 0.0;
+        status_message_ = ctx.hint;
     }
 
     const int total_points =

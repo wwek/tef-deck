@@ -1343,6 +1343,29 @@ std::vector<BandwidthOption> bandwidthOptions(TunerMode mode)
     return {};
 }
 
+std::vector<BandwidthOption> bandwidthOptionsForDemod(Demod demod)
+{
+    switch (demod) {
+    case Demod::WFM:
+        return bandwidthOptions(TunerMode::FM);
+    case Demod::AM:
+        return bandwidthOptions(TunerMode::AM);
+    case Demod::NFM:
+        return bandwidthOptions(TunerMode::NFM);
+    case Demod::USB:
+    case Demod::CW:
+    case Demod::RTTY:
+    case Demod::PSK:
+        return bandwidthOptions(TunerMode::USB);
+    case Demod::LSB:
+        return bandwidthOptions(TunerMode::LSB);
+    case Demod::SAM:
+        return bandwidthOptions(TunerMode::SAM);
+    default:
+        return {};
+    }
+}
+
 uint32_t defaultFrequencyKhz(TunerMode mode)
 {
     switch (mode) {

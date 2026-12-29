@@ -96,6 +96,8 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 - Callsign/DXCC offline lookup (compact embedded prefix/exact table, suffix
   handling) with decode-text callsign highlighting and hover country/CQ/ITU/
   continent info.
+- Band/mode context: per-band/demod scan defaults, per-demod bandwidth list,
+  W200 narrow-pitch helper, AIR 8.33 kHz `@STEP 8330`, quick tune presets.
 - Desktop UI: connection toolbar, tuner controls, frequency favorites with
   categories (JSON persistence), signal/RDS charts, interactive spectral scan
   chart (zoom/pan, max-hold merge, click tune, peak marker), audio capture/monitor/record, GL-texture spectrum waterfall with zoom,

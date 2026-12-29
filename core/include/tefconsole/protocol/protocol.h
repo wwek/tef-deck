@@ -270,6 +270,7 @@ struct BandwidthOption {
 };
 
 std::vector<BandwidthOption> bandwidthOptions(TunerMode mode);
+std::vector<BandwidthOption> bandwidthOptionsForDemod(Demod demod);
 
 // Frequency helpers.
 uint32_t defaultFrequencyKhz(TunerMode mode);

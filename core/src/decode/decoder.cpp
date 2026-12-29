@@ -206,7 +206,11 @@ CwDecoder::CwDecoder()
 void CwDecoder::reset()
 {
     running_ = false;
+    if (block_size_ == 0) {
+        block_size_ = std::max<size_t>(64, static_cast<size_t>(sample_rate_ * 0.01));
+    }
     block_.assign(block_size_, 0.0f);
+    goertzel_coeff_ = 2.0 * std::cos(2.0 * kPi * tone_hz_ / sample_rate_);
     block_pos_ = 0;
     envelope_peak_ = 0.0;
     envelope_floor_ = 0.0;

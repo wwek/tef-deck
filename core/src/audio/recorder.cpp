@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cerrno>
 #include <cstring>
+#include <fstream>
+#include <limits>
 #include <vector>
 
 namespace tefconsole::audio {
@@ -195,6 +197,99 @@ bool WavRecorder::stop()
     }
     file_ = nullptr;
     return ok;
+}
+
+bool readWavFile(const std::string& path, WavPcm* out, std::string* error)
+{
+    auto fail = [error](const std::string& message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (out == nullptr) {
+        return fail("null output");
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return fail("open failed: " + path);
+    }
+    auto readU16 = [&in](uint16_t* v) {
+        uint8_t b[2];
+        if (!in.read(reinterpret_cast<char*>(b), 2)) return false;
+        *v = static_cast<uint16_t>(b[0] | (static_cast<uint16_t>(b[1]) << 8));
+        return true;
+    };
+    auto readU32 = [&in](uint32_t* v) {
+        uint8_t b[4];
+        if (!in.read(reinterpret_cast<char*>(b), 4)) return false;
+        *v = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
+             (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+        return true;
+    };
+    char riff[12];
+    if (!in.read(riff, 12) || std::memcmp(riff, "RIFF", 4) != 0 ||
+        std::memcmp(riff + 8, "WAVE", 4) != 0) {
+        return fail("not a RIFF/WAVE file");
+    }
+    bool have_fmt = false;
+    bool have_data = false;
+    uint16_t format = 0;
+    uint16_t channels = 0;
+    uint32_t sample_rate = 0;
+    uint16_t bits = 0;
+    std::vector<uint8_t> data;
+    while (in) {
+        char chunk_id[4];
+        uint32_t chunk_size = 0;
+        if (!in.read(chunk_id, 4) || !readU32(&chunk_size)) {
+            break;
+        }
+        const std::streampos chunk_start = in.tellg();
+        if (std::memcmp(chunk_id, "fmt ", 4) == 0) {
+            uint16_t block_align = 0;
+            uint32_t byte_rate = 0;
+            if (chunk_size < 16 || !readU16(&format) || !readU16(&channels) ||
+                !readU32(&sample_rate) || !readU32(&byte_rate) ||
+                !readU16(&block_align) || !readU16(&bits)) {
+                return fail("invalid fmt chunk");
+            }
+            if (block_align == 0) {
+                return fail("invalid block align");
+            }
+            have_fmt = true;
+        } else if (std::memcmp(chunk_id, "data", 4) == 0) {
+            data.resize(chunk_size);
+            if (chunk_size > 0 && !in.read(reinterpret_cast<char*>(data.data()), chunk_size)) {
+                return fail("truncated data chunk");
+            }
+            have_data = true;
+        }
+        const std::streampos next = chunk_start + static_cast<std::streamoff>(chunk_size) +
+                                    static_cast<std::streamoff>(chunk_size & 1U);
+        in.clear();
+        in.seekg(next);
+    }
+    if (!have_fmt || !have_data) {
+        return fail("missing fmt/data chunk");
+    }
+    if (format != 1 || bits != 16 || channels == 0 || channels > 8 || sample_rate < 8000) {
+        return fail("unsupported WAV format (need PCM16)");
+    }
+    if (data.size() % (static_cast<size_t>(channels) * 2U) != 0) {
+        return fail("data chunk not frame aligned");
+    }
+    const size_t count = data.size() / 2U;
+    out->sample_rate = sample_rate;
+    out->channels = channels;
+    out->samples.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        const int16_t v = static_cast<int16_t>(
+            static_cast<uint16_t>(data[i * 2]) |
+            (static_cast<uint16_t>(data[i * 2 + 1]) << 8));
+        out->samples[i] = static_cast<float>(v) / 32768.0f;
+    }
+    return true;
 }
 
 } // namespace tefconsole::audio

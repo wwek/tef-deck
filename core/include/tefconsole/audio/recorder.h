@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace tefconsole::audio {
 
@@ -51,6 +52,7 @@ private:
     uint64_t data_bytes_ = 0;
     bool header_finalized_ = false;
 
+    // Gate (mute-pause) state.
     bool gate_enabled_ = false;
     double gate_threshold_db_ = -40.0;
     double gate_hold_ms_ = 500.0;
@@ -60,5 +62,14 @@ private:
     double last_level_db_ = -120.0;
     bool gate_paused_ = false;
 };
+
+struct WavPcm {
+    uint32_t sample_rate = 48000;
+    uint16_t channels = 1;
+    std::vector<float> samples; // interleaved, normalized to [-1, 1]
+};
+
+// Read a PCM16 RIFF/WAVE file (mono or stereo, any sample rate).
+bool readWavFile(const std::string& path, WavPcm* out, std::string* error = nullptr);
 
 } // namespace tefconsole::audio

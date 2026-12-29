@@ -484,6 +484,10 @@ void testCwDecoder()
               decoded.find("DE") != std::string::npos &&
               decoded.find("TEF") != std::string::npos,
           "CW decodes CQ DE TEF", decoded);
+    decode::CwDecoder cw_default;
+    cw_default.process(audio.data(), audio.size(), 48000);
+    check(cw_default.text().find("CQ DE TEF") != std::string::npos,
+          "CW default config decodes without explicit setToneHz", cw_default.text());
 }
 
 void testRttyDecoder()
@@ -1785,7 +1789,21 @@ void testWavRecorder()
           "WAV header written");
     in.seekg(0, std::ios::end);
     check(in.tellg() == 44 + 480 * 2 * 2, "WAV size matches 480 stereo frames");
+    audio::WavPcm wav;
+    std::string wav_error;
+    check(audio::readWavFile(path, &wav, &wav_error) && wav.sample_rate == 48000 &&
+              wav.channels == 2 && wav.samples.size() == 960 &&
+              std::fabs(wav.samples[0] - 0.25f) < 0.001f,
+          "WAV reader roundtrip", wav_error);
     std::remove(path.c_str());
+    const std::string bad_path = "/tmp/tef_console_bad.wav";
+    {
+        std::ofstream bad(bad_path, std::ios::binary | std::ios::trunc);
+        bad << "not a wav file";
+    }
+    check(!audio::readWavFile(bad_path, &wav, &wav_error) && !wav_error.empty(),
+          "WAV reader rejects malformed file", wav_error);
+    std::remove(bad_path.c_str());
 }
 
 void testRecorderGate()

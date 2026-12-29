@@ -60,6 +60,9 @@ Rules:
   gain, playback drain or missing output device cannot stall or consume
   decoder/spectrum/recorder frames. `takeCapturedFrames()` swaps the capture
   queue for the core/UI polling thread; playback renders from monitor queue.
+- `audio::readWavFile` reads PCM16 mono/stereo WAV files into interleaved
+  float frames for offline CLI/tests; `tef_console_cli` (`app/cli.*`) links
+  only core for `--tune`/`--scan`/`--decode` scripting.
 - `audio_prefs`: versioned `key=value` file for desktop input/output device
   ids, monitor enable/volume and recording format flag (`wav`); missing or
   malformed entries fall back safely.

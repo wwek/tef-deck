@@ -100,6 +100,24 @@ binary, `.desktop` file, icon and README, copying non-system shared libraries
 (e.g. SDL2). With `--appimage` and `linuxdeploy` installed it also builds an
 AppImage (`OUTPATH=dist linuxdeploy --appdir ... --output appimage`).
 
+### Headless CLI
+
+`tef_console_cli` is a GUI-free CLI linked only against `core/` (also built in
+the `core-only` preset, and reachable via `tef_console --headless ...`):
+
+```bash
+# Tune via serial device (XDR/FMDX handshake + T command)
+tef_console_cli --port /dev/cu.usbmodem0001 --baud 115200 --tune 87500
+
+# Run a scan and print sample points as "freq_khz,level" CSV
+tef_console_cli --port /dev/cu.usbmodem0001 --scan 87000 108000 100 \
+  --timeout-ms 60000
+
+# Offline decode a PCM16 WAV with any host decoder
+tef_console_cli --decode cw recording.wav
+tef_console_cli --decode psk31 capture.wav
+```
+
 ### CI smoke
 
 `.github/workflows/host-tef-console.yml` runs on Ubuntu: installs SDL2/OpenGL

@@ -134,8 +134,11 @@ Work rules for each nightly slot:
       notarization hints), Linux AppDir tar.gz/AppImage script
       (`scripts/package_linux.sh`), CI smoke workflow
       `.github/workflows/host-tef-console.yml`; verified macOS bundle.
-- [ ] `--headless` / CLI mode using core (tune, scan, decoder stdout) for
-      regression and scripting.
+- [x] `--headless` / CLI mode using core: `tef_console_cli` (and
+      `tef_console --headless`) supports `--port/--baud --tune`, `--scan
+      from to step` CSV output, `--decode <mode> <wav>` offline decoder stdout;
+      core `audio::readWavFile` PCM16 reader + tests; fixed CW default
+      Goertzel initialization.
 - [ ] Fuzz-ish parser tests + malformed input hardening + reconnect stress.
 
 ## Phase 5 — Android parity

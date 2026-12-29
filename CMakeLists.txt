@@ -68,6 +68,13 @@ else()
     target_link_libraries(tef_console_core PUBLIC ${CMAKE_DL_LIBS} m)
 endif()
 
+add_executable(tef_console_cli
+    app/cli_main.cpp
+    app/cli.cpp
+)
+target_include_directories(tef_console_cli PRIVATE app)
+target_link_libraries(tef_console_cli PRIVATE tef_console_core)
+
 if(TEF_CONSOLE_BUILD_DESKTOP)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -106,6 +113,7 @@ if(TEF_CONSOLE_BUILD_DESKTOP)
     add_executable(tef_console
         app/main.cpp
         app/app.cpp
+        app/cli.cpp
     )
     target_include_directories(tef_console PRIVATE app)
     target_link_libraries(tef_console PRIVATE tef_console_core tef_console_imgui ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
@@ -124,4 +132,5 @@ if(TEF_CONSOLE_BUILD_TESTS)
     target_include_directories(tef_console_tests PRIVATE third_party/ft8_lib)
     target_link_libraries(tef_console_tests PRIVATE tef_console_core)
     add_test(NAME tef_console_core_tests COMMAND tef_console_tests)
+    add_test(NAME tef_console_cli_help COMMAND tef_console_cli --help)
 endif()

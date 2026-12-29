@@ -156,5 +156,12 @@
   .desktop/icon/README, library copy, optional linuxdeploy AppImage),
   `.github/workflows/host-tef-console.yml` (Ubuntu desktop + core-only CI),
   and host .gitignore for build/dist/runtime artifacts.
-- Next: Phase 4 `--headless` CLI, fuzz-ish parser tests/malformed input
-  hardening/reconnect stress; Android parity; hardware validation.
+- 2026-12-30 slot 24: headless CLI + WAV reader: added `tef_console_cli`
+  target (core-only) and `tef_console --headless` dispatch; `--port/--baud
+  --tune`, `--scan from to step --timeout-ms` CSV output, `--decode <mode>
+  <wav>` offline decoder; added core `audio::readWavFile` PCM16 reader and
+  tests; fixed CW default Goertzel filter init (default CwDecoder now decodes
+  without explicit setToneHz). Tests 273 checks + CLI help ctest. Verified
+  CLI decode on synthetic CW WAV.
+- Next: Phase 4 fuzz-ish parser tests/malformed input hardening/reconnect
+  stress; Android parity; hardware validation.

@@ -67,11 +67,16 @@ Work rules for each nightly slot:
       `DrmDecoder` auto-detects L=I/R=Q IQ stereo vs 12 kHz low-IF real,
       downconverts low-IF, DC-blocks/low-pass filters and measures 10 kHz
       in-band vs adjacent-noise SNR/peak offset; synthetic IQ/IF tests.
-- [ ] DRM30 full decoder: OFDM frame acquisition + FAC/SDC/MSC and audio
-      (AAC/HE-AAC) decode on the stereo IQ/IF front-end; DRM+ (~96 kHz) stays
-      external-SDR only.
-- [ ] Decoder UI: per-mode parameter panels (tone/baud/mark/space/pitch),
-      keyword highlighting, auto-save timer, export TXT/CSV/JSON, gallery.
+- [x] Decoder UI (desktop): per-mode parameter panels (CW tone/WPM, RTTY
+      mark/space/baud/reverse, PSK31 tone/auto/AFC/invert, NAVTEX mark/space/
+      auto/invert, WEFAX LPM), keyword line highlighting, TXT/CSV/JSON export,
+      auto-save timer, SSTV/WEFAX GL texture preview, completed-image gallery
+      and PPM/PGM save; `DecoderEngine` config/image accessors + tests.
+- [ ] TODO: DRM30 full decoder — OFDM frame acquisition + FAC/SDC/MSC and
+      AAC/HE-AAC audio decode on the stereo IQ/IF front-end (needs ETSI
+      ES 201 980 implementation or vendoring Dream/drmm; DRM+ stays
+      external-SDR only). Deferred until the UI/decoder-parity pass is
+      complete.
 
 ## Phase 2 — Audio & recording parity
 - [ ] Match reference recording gate (threshold + hold), timer and status.

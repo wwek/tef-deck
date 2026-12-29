@@ -440,6 +440,7 @@ private:
 struct SstvImage {
     int width = 0;
     int height = 0;
+    int rows = 0; // rows rendered so far
     std::vector<uint8_t> rgb; // width * height * 3, RGB888
     uint32_t id = 0;
     std::string mode;
@@ -791,6 +792,19 @@ public:
     std::vector<std::string> takeLines();
     void clearText();
     void reset();
+
+    // Per-decoder configuration (GUI parameter panels).
+    void configureCw(double tone_hz, double wpm);
+    void configureRtty(double mark_hz, double space_hz, double baud, bool reverse_bits);
+    void configurePsk31(double tone_hz, bool auto_tone, bool afc, bool invert);
+    void configureNavtex(double mark_hz, double space_hz, bool auto_tone, bool invert);
+    void configureWefaxLpm(int lpm);
+
+    // Image access and completed-frame gallery hooks.
+    const SstvImage& sstvImage() const;
+    const WefaxImage& wefaxImage() const;
+    bool takeCompletedSstvImage(SstvImage* out);
+    bool takeCompletedWefaxImage(WefaxImage* out);
 
 private:
     Decoder* activeDecoder();

@@ -75,4 +75,14 @@
   low-pass, 4096-pt FFT 10 kHz in-band vs 6-12 kHz noise SNR and peak offset.
   Synthetic IQ/low-IF tests + stereo mix test pass (207 checks). Verified
   desktop build + ctest.
-- Next: DRM30 OFDM/FAC/SDC/MSC decode; Decoder UI panels.
+- 2026-12-30 slot 10: Desktop Decoder UI parity pass: added `DecoderEngine`
+  config methods (CW tone/WPM, RTTY mark/space/baud/reverse, PSK31 tone/auto/
+  AFC/invert, NAVTEX mark/space/auto/invert, WEFAX LPM) and image/gallery
+  accessors; desktop UI now has per-mode parameter panels, keyword line
+  highlighting, TXT/CSV/JSON export, auto-save timer, SSTV/WEFAX OpenGL
+  preview with gallery selector and PPM/PGM save; fixed CW reset dropping
+  configured WPM. Added engine config/image tests (213 checks). Verified
+  desktop build + ctest. Deferred full DRM30 OFDM/FAC/SDC/MSC+AAC to a TODO
+  (requires ETSI spec implementation or Dream/drmm vendoring).
+- Next: Phase 2/3 desktop parity items (audio recording gate, favorites,
+  scan chart, RDS details); Android Compose parity later.

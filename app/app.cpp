@@ -11,14 +11,166 @@
 #include <SDL_opengl.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace tefconsole::app {
 namespace {
 
 constexpr int kHistoryPoints = 360;
+
+uint64_t nowMs()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+std::string lowerCopy(const std::string& text)
+{
+    std::string out = text;
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+bool containsNoCase(const std::string& text, const char* needle)
+{
+    return lowerCopy(text).find(lowerCopy(needle)) != std::string::npos;
+}
+
+bool writeTextFile(const std::string& path, const std::string& content)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return static_cast<bool>(out);
+}
+
+bool writePpmFile(const std::string& path, int width, int height, const uint8_t* rgb)
+{
+    if (width <= 0 || height <= 0 || rgb == nullptr) {
+        return false;
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out << "P6\n" << width << " " << height << "\n255\n";
+    out.write(reinterpret_cast<const char*>(rgb),
+              static_cast<std::streamsize>(width) * height * 3);
+    return static_cast<bool>(out);
+}
+
+bool writePgmFile(const std::string& path, int width, int height, const uint8_t* gray)
+{
+    if (width <= 0 || height <= 0 || gray == nullptr) {
+        return false;
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out << "P5\n" << width << " " << height << "\n255\n";
+    out.write(reinterpret_cast<const char*>(gray),
+              static_cast<std::streamsize>(width) * height);
+    return static_cast<bool>(out);
+}
+
+std::string csvEscape(const std::string& value)
+{
+    std::string out = "\"";
+    for (char c : value) {
+        if (c == '"') {
+            out += "\"\"";
+        } else {
+            out.push_back(c);
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string jsonEscape(const std::string& value)
+{
+    std::string out;
+    for (unsigned char c : value) {
+        switch (c) {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+ImVec4 decodeLineColor(const std::string& line)
+{
+    static const char* const kCritical[] = {
+        "MAYDAY", "DISTRESS", "SEARCH AND RESCUE", "TSUNAMI", "URGENT", "CRITICAL", "SOS"};
+    static const char* const kWarning[] = {
+        "ZCZC", "WARNING", "GALE", "STORM", "HURRICANE", "TYPHOON", "CYCLONE",
+        "ALERT", "CQ ", "RR73", "CQ K", "DRM30"};
+    for (const char* word : kCritical) {
+        if (containsNoCase(line, word)) {
+            return ImVec4(0.98f, 0.42f, 0.36f, 1.0f);
+        }
+    }
+    for (const char* word : kWarning) {
+        if (containsNoCase(line, word)) {
+            return ImVec4(0.96f, 0.78f, 0.34f, 1.0f);
+        }
+    }
+    return ImVec4(0.88f, 0.92f, 0.95f, 1.0f);
+}
+
+void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
+{
+    if (text.empty()) {
+        return;
+    }
+    if (!highlight) {
+        ImGui::TextUnformatted(text.c_str());
+    } else {
+        size_t start = 0;
+        while (start <= text.size()) {
+            size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+                end = text.size();
+            }
+            const std::string line = text.substr(start, end - start);
+            ImGui::TextColored(decodeLineColor(line), "%s", line.c_str());
+            if (end == text.size()) {
+                break;
+            }
+            start = end + 1;
+        }
+    }
+    if (auto_scroll) {
+        ImGui::SetScrollHereY(1.0f);
+    }
+}
 
 void applyDarkTheme()
 {
@@ -158,6 +310,10 @@ bool DesktopApp::init(const char* title, int width, int height)
 
 void DesktopApp::shutdown()
 {
+    if (image_texture_ != 0 && gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
+        glDeleteTextures(1, &image_texture_);
+        image_texture_ = 0;
+    }
     if (ImGui::GetCurrentContext() != nullptr) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL2_Shutdown();
@@ -203,6 +359,32 @@ void DesktopApp::pollEngine()
 {
     engine_.poll();
     radio_ = engine_.radio().snapshot();
+
+    decode::SstvImage sstv_done;
+    if (engine_.decoders().takeCompletedSstvImage(&sstv_done)) {
+        sstv_gallery_.push_back(std::move(sstv_done));
+        if (sstv_gallery_.size() > 8) {
+            sstv_gallery_.erase(sstv_gallery_.begin());
+        }
+    }
+    decode::WefaxImage wefax_done;
+    if (engine_.decoders().takeCompletedWefaxImage(&wefax_done)) {
+        wefax_gallery_.push_back(std::move(wefax_done));
+        if (wefax_gallery_.size() > 8) {
+            wefax_gallery_.erase(wefax_gallery_.begin());
+        }
+    }
+    if (decoder_auto_save_) {
+        const uint64_t now = nowMs();
+        const uint64_t interval =
+            static_cast<uint64_t>(std::max(5, decoder_auto_save_sec_)) * 1000U;
+        if (last_auto_save_ms_ == 0 || now - last_auto_save_ms_ >= interval) {
+            last_auto_save_ms_ = now;
+            if (!engine_.decoders().text().empty()) {
+                exportDecoderText(0);
+            }
+        }
+    }
 
     if (radio_.has_level) {
         signal_history_.push_back(static_cast<float>(radio_.level_dbf));
@@ -881,6 +1063,323 @@ void DesktopApp::drawAudioPanel()
     }
 }
 
+void DesktopApp::exportDecoderText(int format)
+{
+    const decode::DecoderMode mode = engine_.decoders().activeMode();
+    const std::string text = engine_.decoders().text();
+    const std::string path = format == 0 ? "tef-console-decode.txt"
+                           : format == 1 ? "tef-console-decode.csv"
+                                         : "tef-console-decode.json";
+    std::string content;
+    if (format == 0) {
+        content = std::string("# decoder: ") + decode::decoderModeId(mode) + "\n" + text;
+        if (!radio_.decoder_text.empty()) {
+            content += "\n# firmware @DEC (" + radio_.decoder_mode + ")\n" + radio_.decoder_text;
+        }
+    } else if (format == 1) {
+        content = "source,text\n";
+        auto addLines = [&content](const std::string& source, const std::string& block) {
+            size_t start = 0;
+            while (start <= block.size()) {
+                size_t end = block.find('\n', start);
+                if (end == std::string::npos) {
+                    end = block.size();
+                }
+                const std::string line = block.substr(start, end - start);
+                if (!line.empty()) {
+                    content += csvEscape(source) + "," + csvEscape(line) + "\n";
+                }
+                if (end == block.size()) {
+                    break;
+                }
+                start = end + 1;
+            }
+        };
+        addLines(std::string("decoder:") + decode::decoderModeId(mode), text);
+        if (!radio_.decoder_text.empty()) {
+            addLines(std::string("firmware:") + radio_.decoder_mode, radio_.decoder_text);
+        }
+    } else {
+        content = "{\n";
+        content += "  \"decoder_mode\": \"" +
+                   jsonEscape(decode::decoderModeId(mode)) + "\",\n";
+        content += "  \"decoder_name\": \"" +
+                   jsonEscape(decode::decoderModeName(mode)) + "\",\n";
+        content += "  \"text\": \"" + jsonEscape(text) + "\",\n";
+        content += "  \"firmware_mode\": \"" + jsonEscape(radio_.decoder_mode) +
+                   "\",\n";
+        content += "  \"firmware_text\": \"" + jsonEscape(radio_.decoder_text) +
+                   "\"\n}\n";
+    }
+    if (writeTextFile(path, content)) {
+        status_message_ = "Exported " + path;
+    } else {
+        status_message_ = "Export failed: " + path;
+    }
+}
+
+void DesktopApp::drawDecoderParameters(decode::DecoderMode mode)
+{
+    if (mode == decode::DecoderMode::CW) {
+        ImGui::SeparatorText("CW parameters");
+        ImGui::SetNextItemWidth(120);
+        bool changed = ImGui::SliderInt("Tone Hz", &cw_tone_hz_, 300, 1500);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        changed |= ImGui::SliderInt("WPM", &cw_wpm_, 5, 60);
+        if (changed) {
+            engine_.decoders().configureCw(cw_tone_hz_, cw_wpm_);
+        }
+    } else if (mode == decode::DecoderMode::RTTY) {
+        ImGui::SeparatorText("RTTY parameters");
+        ImGui::SetNextItemWidth(110);
+        bool changed = ImGui::InputInt("Mark Hz", &rtty_mark_hz_, 5, 50);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        changed |= ImGui::InputInt("Space Hz", &rtty_space_hz_, 5, 50);
+        rtty_mark_hz_ = std::clamp(rtty_mark_hz_, 200, 4000);
+        rtty_space_hz_ = std::clamp(rtty_space_hz_, 200, 4000);
+        static const char* const kBaudNames[] = {"45.45", "50", "75", "110"};
+        static const double kBaudValues[] = {45.45, 50.0, 75.0, 110.0};
+        rtty_baud_index_ = std::clamp(rtty_baud_index_, 0, 3);
+        ImGui::SetNextItemWidth(100);
+        changed |= ImGui::Combo("Baud", &rtty_baud_index_, kBaudNames, 4);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Reverse bits", &rtty_reverse_);
+        if (changed) {
+            engine_.decoders().configureRtty(
+                static_cast<double>(rtty_mark_hz_), static_cast<double>(rtty_space_hz_),
+                kBaudValues[rtty_baud_index_], rtty_reverse_);
+        }
+    } else if (mode == decode::DecoderMode::PSK31) {
+        ImGui::SeparatorText("PSK31 parameters");
+        ImGui::SetNextItemWidth(120);
+        bool changed = ImGui::SliderInt("Tone Hz", &psk_tone_hz_, 200, 4000);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Auto tone", &psk_auto_tone_);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("AFC", &psk_afc_);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Invert", &psk_invert_);
+        if (changed) {
+            engine_.decoders().configurePsk31(psk_tone_hz_, psk_auto_tone_, psk_afc_,
+                                              psk_invert_);
+        }
+    } else if (mode == decode::DecoderMode::NAVTEX) {
+        ImGui::SeparatorText("NAVTEX parameters");
+        ImGui::SetNextItemWidth(110);
+        bool changed = ImGui::InputInt("Mark Hz", &navtex_mark_hz_, 5, 50);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        changed |= ImGui::InputInt("Space Hz", &navtex_space_hz_, 5, 50);
+        navtex_mark_hz_ = std::clamp(navtex_mark_hz_, 200, 5000);
+        navtex_space_hz_ = std::clamp(navtex_space_hz_, 200, 5000);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Auto tone", &navtex_auto_tone_);
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Invert", &navtex_invert_);
+        if (changed) {
+            engine_.decoders().configureNavtex(navtex_mark_hz_, navtex_space_hz_,
+                                               navtex_auto_tone_, navtex_invert_);
+        }
+    } else if (mode == decode::DecoderMode::WEFAX) {
+        ImGui::SeparatorText("WEFAX parameters");
+        static const char* const kLpmNames[] = {"60 LPM", "120 LPM", "240 LPM"};
+        static const int kLpmValues[] = {60, 120, 240};
+        wefax_lpm_index_ = std::clamp(wefax_lpm_index_, 0, 2);
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::Combo("LPM", &wefax_lpm_index_, kLpmNames, 3)) {
+            engine_.decoders().configureWefaxLpm(kLpmValues[wefax_lpm_index_]);
+        }
+    }
+}
+
+void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
+{
+    if (mode != decode::DecoderMode::SSTV && mode != decode::DecoderMode::WEFAX) {
+        return;
+    }
+    const uint8_t* rgba = nullptr;
+    int w = 0;
+    int h = 0;
+    uint32_t image_id = 0;
+    int kind = 0;
+    int key_rows = 0;
+    const decode::SstvImage* sstv_shown = nullptr;
+    const decode::WefaxImage* wefax_shown = nullptr;
+
+    if (mode == decode::DecoderMode::SSTV) {
+        if (!sstv_gallery_.empty()) {
+            sstv_gallery_index_ = std::clamp(
+                sstv_gallery_index_, 0, static_cast<int>(sstv_gallery_.size()));
+            char preview[64];
+            if (sstv_gallery_index_ == 0) {
+                std::snprintf(preview, sizeof(preview), "Live");
+            } else {
+                std::snprintf(preview, sizeof(preview), "Saved #%d", sstv_gallery_index_);
+            }
+            if (ImGui::BeginCombo("Gallery", preview)) {
+                if (ImGui::Selectable("Live", sstv_gallery_index_ == 0)) {
+                    sstv_gallery_index_ = 0;
+                }
+                for (int i = 0; i < static_cast<int>(sstv_gallery_.size()); ++i) {
+                    char label[64];
+                    std::snprintf(label, sizeof(label), "Saved #%d (%s %dx%d)", i + 1,
+                                  sstv_gallery_[static_cast<size_t>(i)].mode.c_str(),
+                                  sstv_gallery_[static_cast<size_t>(i)].width,
+                                  sstv_gallery_[static_cast<size_t>(i)].height);
+                    if (ImGui::Selectable(label, sstv_gallery_index_ == i + 1)) {
+                        sstv_gallery_index_ = i + 1;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        } else {
+            sstv_gallery_index_ = 0;
+        }
+        const decode::SstvImage* img =
+            sstv_gallery_index_ == 0
+                ? &engine_.decoders().sstvImage()
+                : &sstv_gallery_[static_cast<size_t>(sstv_gallery_index_ - 1)];
+        if (img->width > 0 && img->height > 0 &&
+            img->rgb.size() >= static_cast<size_t>(img->width) *
+                                  static_cast<size_t>(img->height) * 3U) {
+            const size_t pixels = static_cast<size_t>(img->width) *
+                                  static_cast<size_t>(img->height);
+            image_rgba_scratch_.resize(pixels * 4U);
+            for (size_t i = 0; i < pixels; ++i) {
+                image_rgba_scratch_[i * 4 + 0] = img->rgb[i * 3 + 0];
+                image_rgba_scratch_[i * 4 + 1] = img->rgb[i * 3 + 1];
+                image_rgba_scratch_[i * 4 + 2] = img->rgb[i * 3 + 2];
+                image_rgba_scratch_[i * 4 + 3] = 255;
+            }
+            rgba = image_rgba_scratch_.data();
+            w = img->width;
+            h = img->height;
+            image_id = img->id;
+            key_rows = img->rows;
+            kind = 1;
+            sstv_shown = img;
+        }
+    } else {
+        if (!wefax_gallery_.empty()) {
+            wefax_gallery_index_ = std::clamp(
+                wefax_gallery_index_, 0, static_cast<int>(wefax_gallery_.size()));
+            char preview[64];
+            if (wefax_gallery_index_ == 0) {
+                std::snprintf(preview, sizeof(preview), "Live");
+            } else {
+                std::snprintf(preview, sizeof(preview), "Saved #%d", wefax_gallery_index_);
+            }
+            if (ImGui::BeginCombo("Gallery", preview)) {
+                if (ImGui::Selectable("Live", wefax_gallery_index_ == 0)) {
+                    wefax_gallery_index_ = 0;
+                }
+                for (int i = 0; i < static_cast<int>(wefax_gallery_.size()); ++i) {
+                    char label[64];
+                    std::snprintf(label, sizeof(label), "Saved #%d (%d LPM %d lines)",
+                                  i + 1, wefax_gallery_[static_cast<size_t>(i)].lpm,
+                                  wefax_gallery_[static_cast<size_t>(i)].lines);
+                    if (ImGui::Selectable(label, wefax_gallery_index_ == i + 1)) {
+                        wefax_gallery_index_ = i + 1;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        } else {
+            wefax_gallery_index_ = 0;
+        }
+        const decode::WefaxImage* img =
+            wefax_gallery_index_ == 0
+                ? &engine_.decoders().wefaxImage()
+                : &wefax_gallery_[static_cast<size_t>(wefax_gallery_index_ - 1)];
+        if (img->width > 0 && img->lines > 0 && !img->gray.empty() &&
+            img->gray.size() >= static_cast<size_t>(img->width) *
+                                    static_cast<size_t>(img->lines)) {
+            const size_t pixels = static_cast<size_t>(img->width) *
+                                  static_cast<size_t>(img->lines);
+            image_rgba_scratch_.resize(pixels * 4U);
+            for (size_t i = 0; i < pixels; ++i) {
+                const uint8_t g = img->gray[i];
+                image_rgba_scratch_[i * 4 + 0] = g;
+                image_rgba_scratch_[i * 4 + 1] = g;
+                image_rgba_scratch_[i * 4 + 2] = g;
+                image_rgba_scratch_[i * 4 + 3] = 255;
+            }
+            rgba = image_rgba_scratch_.data();
+            w = img->width;
+            h = img->lines;
+            image_id = img->id;
+            key_rows = img->lines;
+            kind = 2;
+            wefax_shown = img;
+        }
+    }
+
+    if (rgba == nullptr) {
+        if (mode == decode::DecoderMode::SSTV) {
+            ImGui::TextDisabled("SSTV: waiting for VIS/image...");
+        } else {
+            ImGui::TextDisabled("WEFAX: waiting for start tone/image...");
+        }
+        return;
+    }
+
+    if (image_texture_ == 0) {
+        glGenTextures(1, &image_texture_);
+    }
+    if (texture_key_mode_ != kind || texture_key_id_ != image_id ||
+        texture_key_rows_ != key_rows) {
+        glBindTexture(GL_TEXTURE_2D, image_texture_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, rgba);
+        texture_key_mode_ = kind;
+        texture_key_id_ = image_id;
+        texture_key_rows_ = key_rows;
+    }
+    const float avail = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+    float scale = std::min(avail, 520.0f) / static_cast<float>(w);
+    if (h * scale > 280.0f) {
+        scale = 280.0f / static_cast<float>(h);
+    }
+    const float dw = static_cast<float>(w) * scale;
+    const float dh = static_cast<float>(h) * scale;
+    ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(image_texture_)),
+                 ImVec2(dw, dh), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+    if (sstv_shown != nullptr) {
+        if (ImGui::Button("Save PPM")) {
+            if (writePpmFile("tef-console-sstv.ppm", sstv_shown->width,
+                             sstv_shown->height, sstv_shown->rgb.data())) {
+                status_message_ = "Saved tef-console-sstv.ppm";
+            } else {
+                status_message_ = "Save failed: tef-console-sstv.ppm";
+            }
+        }
+        ImGui::SameLine();
+        ImGui::Text("%s %dx%d rows %d/%d%s", sstv_shown->mode.c_str(),
+                    sstv_shown->width, sstv_shown->height, sstv_shown->rows,
+                    sstv_shown->height, sstv_shown->complete ? " complete" : "");
+    } else if (wefax_shown != nullptr) {
+        if (ImGui::Button("Save PGM")) {
+            if (writePgmFile("tef-console-wefax.pgm", wefax_shown->width,
+                             wefax_shown->lines, wefax_shown->gray.data())) {
+                status_message_ = "Saved tef-console-wefax.pgm";
+            } else {
+                status_message_ = "Save failed: tef-console-wefax.pgm";
+            }
+        }
+        ImGui::SameLine();
+        ImGui::Text("WEFAX %d LPM %d lines %d px%s", wefax_shown->lpm,
+                    wefax_shown->lines, wefax_shown->width,
+                    wefax_shown->complete ? " complete" : "");
+    }
+}
+
 void DesktopApp::drawDecoderPanel()
 {
     ImGui::SeparatorText("Data decoder (host audio)");
@@ -932,12 +1431,38 @@ void DesktopApp::drawDecoderPanel()
             ImGui::Text(" %.1f dB", status.snr_db);
         }
     }
-    ImGui::SameLine();
     if (ImGui::Button("Clear Decoder")) {
         engine_.decoders().clearText();
     }
     ImGui::SameLine();
     ImGui::Checkbox("Auto-scroll", &decoder_auto_scroll_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Highlight", &decoder_highlight_);
+    ImGui::SameLine();
+    if (ImGui::Button("Export TXT")) {
+        exportDecoderText(0);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("CSV")) {
+        exportDecoderText(1);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("JSON")) {
+        exportDecoderText(2);
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox("Auto-save", &decoder_auto_save_);
+    if (decoder_auto_save_) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(70);
+        if (ImGui::InputInt("s", &decoder_auto_save_sec_, 10, 60)) {
+            decoder_auto_save_sec_ = std::clamp(decoder_auto_save_sec_, 5, 3600);
+            last_auto_save_ms_ = 0;
+        }
+    }
+
+    drawDecoderParameters(current);
+    drawDecoderImages(current);
 
     const std::string& text = engine_.decoders().text();
     ImGui::BeginChild("decoder_text", ImVec2(0, 170), ImGuiChildFlags_Border);
@@ -945,14 +1470,14 @@ void DesktopApp::drawDecoderPanel()
         ImGui::TextDisabled("Select a decoder and start audio capture.");
     } else {
         if (!text.empty()) {
-            ImGui::TextUnformatted(text.c_str());
+            drawDecodeText(text, decoder_highlight_, decoder_auto_scroll_);
         }
         if (!radio_.decoder_text.empty()) {
             ImGui::Separator();
             ImGui::TextDisabled("Firmware @DEC (%s):", radio_.decoder_mode.c_str());
-            ImGui::TextUnformatted(radio_.decoder_text.c_str());
+            drawDecodeText(radio_.decoder_text, decoder_highlight_, decoder_auto_scroll_);
         }
-        if (decoder_auto_scroll_) {
+        if (decoder_auto_scroll_ && text.empty()) {
             ImGui::SetScrollHereY(1.0f);
         }
     }

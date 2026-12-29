@@ -1503,6 +1503,57 @@ void testDrmStereoFrontEnd()
           "Decoder default processStereo mixes to mono", cw.text());
 }
 
+void testDecoderEngineConfig()
+{
+    decode::DecoderEngine decoders;
+    decoders.configureCw(800.0, 25.0);
+    decoders.selectMode(decode::DecoderMode::CW);
+    auto st = decoders.status();
+    check(std::fabs(st.tone_hz - 800.0) < 0.1 && std::fabs(st.wpm - 25.0) < 0.1,
+          "DecoderEngine configureCw", st.status);
+
+    decoders.configureRtty(2000.0, 2200.0, 50.0, true);
+    decoders.selectMode(decode::DecoderMode::RTTY);
+    st = decoders.status();
+    check(std::fabs(st.tone_hz - 2100.0) < 0.1 && std::fabs(st.shift_hz - 200.0) < 0.1 &&
+              std::fabs(st.baud - 50.0) < 0.01,
+          "DecoderEngine configureRtty", st.status);
+
+    decoders.configurePsk31(1200.0, false, false, true);
+    decoders.selectMode(decode::DecoderMode::PSK31);
+    st = decoders.status();
+    check(std::fabs(st.tone_hz - 1200.0) < 0.1 && std::fabs(st.baud - 31.25) < 0.01,
+          "DecoderEngine configurePsk31", st.status);
+
+    decoders.configureNavtex(1600.0, 1800.0, false, true);
+    decoders.selectMode(decode::DecoderMode::NAVTEX);
+    st = decoders.status();
+    check(std::fabs(st.tone_hz - 1700.0) < 0.1 && std::fabs(st.shift_hz - 200.0) < 0.1,
+          "DecoderEngine configureNavtex", st.status);
+
+    decoders.selectMode(decode::DecoderMode::WEFAX);
+    decoders.configureWefaxLpm(240);
+    std::vector<float> wefax_probe;
+    for (int i = 0; i < 48000; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const double freq = i < 16000 ? 300.0 : 1500.0;
+        wefax_probe.push_back(
+            static_cast<float>(0.7 * std::sin(2.0 * 3.141592653589793 * freq * t)));
+    }
+    decoders.process(wefax_probe.data(), wefax_probe.size(), 48000);
+    st = decoders.status();
+    check(st.status.find("240 LPM") != std::string::npos,
+          "DecoderEngine configureWefaxLpm", st.status);
+
+    decoders.selectMode(decode::DecoderMode::SSTV);
+    decode::SstvImage sstv_out;
+    decode::WefaxImage wefax_out;
+    check(decoders.sstvImage().width == 0 && !decoders.takeCompletedSstvImage(&sstv_out) &&
+              decoders.wefaxImage().lines == 0 &&
+              !decoders.takeCompletedWefaxImage(&wefax_out),
+          "DecoderEngine image accessors empty before reception");
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1712,6 +1763,7 @@ int main()
     testWsprDecoder();
     testFt8Decoder();
     testDrmStereoFrontEnd();
+    testDecoderEngineConfig();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

@@ -220,8 +220,6 @@ void CwDecoder::reset()
     decoded_chars_ = 0;
     goertzel_s1_ = 0.0;
     goertzel_s2_ = 0.0;
-    wpm_ = 20.0;
-    dit_ms_ = 1200.0 / wpm_;
 }
 
 void CwDecoder::setToneHz(double tone_hz)
@@ -2663,6 +2661,7 @@ void SstvDecoder::renderRgbRow(int row, const std::vector<double>& r,
         p[x * 3 + 2] = toByte(b, x);
     }
     ++rows_rendered_;
+    image_.rows = rows_rendered_;
     if (rows_rendered_ >= height_ && !done_) {
         done_ = true;
         image_.complete = true;
@@ -4392,6 +4391,66 @@ void DecoderEngine::reset()
     if (Decoder* decoder = activeDecoder()) {
         decoder->reset();
     }
+}
+
+void DecoderEngine::configureCw(double tone_hz, double wpm)
+{
+    cw_->setToneHz(tone_hz);
+    cw_->setWpm(wpm);
+}
+
+void DecoderEngine::configureRtty(double mark_hz, double space_hz, double baud,
+                                  bool reverse_bits)
+{
+    rtty_->configure(mark_hz, space_hz, baud, reverse_bits);
+    if (active_mode_ == DecoderMode::RTTY) {
+        rtty_->reset();
+    }
+}
+
+void DecoderEngine::configurePsk31(double tone_hz, bool auto_tone, bool afc, bool invert)
+{
+    psk31_->setToneHz(tone_hz);
+    psk31_->setAutoTone(auto_tone);
+    psk31_->setAfc(afc);
+    psk31_->setInvert(invert);
+}
+
+void DecoderEngine::configureNavtex(double mark_hz, double space_hz, bool auto_tone,
+                                    bool invert)
+{
+    navtex_->setMarkHz(mark_hz);
+    navtex_->setSpaceHz(space_hz);
+    navtex_->setAutoTone(auto_tone);
+    navtex_->setInvert(invert);
+    if (active_mode_ == DecoderMode::NAVTEX) {
+        navtex_->reset();
+    }
+}
+
+void DecoderEngine::configureWefaxLpm(int lpm)
+{
+    wefax_->setLpm(lpm);
+}
+
+const SstvImage& DecoderEngine::sstvImage() const
+{
+    return sstv_->image();
+}
+
+const WefaxImage& DecoderEngine::wefaxImage() const
+{
+    return wefax_->image();
+}
+
+bool DecoderEngine::takeCompletedSstvImage(SstvImage* out)
+{
+    return sstv_->takeCompletedImage(out);
+}
+
+bool DecoderEngine::takeCompletedWefaxImage(WefaxImage* out)
+{
+    return wefax_->takeCompletedImage(out);
 }
 
 } // namespace tefconsole::decode

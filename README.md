@@ -87,8 +87,10 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   path automatically (`@MODE,cw|rtty|psk|usb|nfm` or `@IQ,lowif12,12` for
   DRM30). DRM30 is marked as IQ/IF stereo; DRM+ requires an external SDR.
 - Desktop UI: connection toolbar, tuner controls, signal/RDS charts, spectral
-  scan, audio capture/monitor/record, spectrum + waterfall, decoder text,
-  protocol log.
+  scan, audio capture/monitor/record, spectrum + waterfall, decoder parameter
+  panels (CW/RTTY/PSK31/NAVTEX/WEFAX), keyword-highlighted decoder text,
+  TXT/CSV/JSON export + auto-save, SSTV/WEFAX image preview/gallery with
+  PPM/PGM save, protocol log.
 - Android: Compose UI, USB Host CDC bridge via `QueueTransport` JNI, PCM16
   AudioRecord ingestion, spectrum + decoder text + protocol log.
 

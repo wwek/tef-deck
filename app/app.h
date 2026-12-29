@@ -4,6 +4,7 @@
 
 #include <SDL.h>
 
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <vector>
@@ -29,6 +30,9 @@ private:
     void drawSpectrumPanel();
     void drawAudioPanel();
     void drawDecoderPanel();
+    void drawDecoderParameters(decode::DecoderMode mode);
+    void drawDecoderImages(decode::DecoderMode mode);
+    void exportDecoderText(int format);
     void drawLogPanel();
     void refreshDevices();
     void applyHandshakeDefaults();
@@ -105,6 +109,36 @@ private:
     std::string audio_error_;
 
     bool decoder_auto_scroll_ = true;
+    bool decoder_highlight_ = true;
+    bool decoder_auto_save_ = false;
+    int decoder_auto_save_sec_ = 60;
+    uint64_t last_auto_save_ms_ = 0;
+
+    int cw_tone_hz_ = 700;
+    int cw_wpm_ = 20;
+    int rtty_mark_hz_ = 2125;
+    int rtty_space_hz_ = 2295;
+    int rtty_baud_index_ = 0;
+    bool rtty_reverse_ = false;
+    int psk_tone_hz_ = 1000;
+    bool psk_auto_tone_ = true;
+    bool psk_afc_ = true;
+    bool psk_invert_ = false;
+    int navtex_mark_hz_ = 1615;
+    int navtex_space_hz_ = 1785;
+    bool navtex_auto_tone_ = true;
+    bool navtex_invert_ = false;
+    int wefax_lpm_index_ = 1;
+
+    std::vector<decode::SstvImage> sstv_gallery_;
+    std::vector<decode::WefaxImage> wefax_gallery_;
+    int sstv_gallery_index_ = 0;
+    int wefax_gallery_index_ = 0;
+    unsigned int image_texture_ = 0;
+    uint32_t texture_key_id_ = 0;
+    int texture_key_rows_ = 0;
+    int texture_key_mode_ = -1;
+    std::vector<uint8_t> image_rgba_scratch_;
 
     std::deque<float> signal_history_;
     std::deque<float> audio_history_;

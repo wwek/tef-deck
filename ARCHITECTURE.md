@@ -60,6 +60,11 @@ Rules:
   polling thread. Playback callback applies local monitor gain.
 - `SpectrumAnalyzer`: mutex around ring/waterfall; `process()` called with
   drained audio, `snapshot()` copies a consistent view for the renderer.
+- Desktop decoder UI talks to `DecoderEngine` config/gallery accessors
+  (`configureCw/configureRtty/configurePsk31/configureNavtex/configureWefaxLpm`,
+  `sstvImage/wefaxImage`, `takeCompletedSstvImage/takeCompletedWefaxImage`)
+  and uploads completed/live RGB/gray frames as OpenGL RGBA8 textures; exports
+  text/CSV/JSON via app-side file writers, keeping core free of UI/file APIs.
 - Android `UsbSerialSession`: dedicated reader and writer threads; reader
   feeds JNI `nativeFeedRx`, writer drains `nativeTakeTx` via bulk OUT.
 - Android `AudioCapture`: dedicated AudioRecord reader thread captures

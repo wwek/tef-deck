@@ -1059,6 +1059,102 @@ void testSstvDecoder()
               std::to_string(s_pixel(40, 0, 2)));
 }
 
+void testWefaxDecoder()
+{
+    const double sr = 48000.0;
+    const double two_pi = 2.0 * 3.14159265358979323846;
+    auto appendTone = [sr, two_pi](std::vector<float>& audio, double& phase,
+                                   double freq, double ms) {
+        const long long count = std::llround(ms * sr / 1000.0);
+        for (long long n = 0; n < count; ++n) {
+            audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+            phase += two_pi * freq / sr;
+        }
+    };
+    auto appendScan = [sr, two_pi](std::vector<float>& audio, double& phase,
+                                   int width, double scan_ms,
+                                   const std::function<double(int)>& value_at) {
+        const long long total = std::llround(scan_ms * sr / 1000.0);
+        for (int x = 0; x < width; ++x) {
+            const long long s0 = total * x / width;
+            const long long s1 = total * (x + 1) / width;
+            const double v = std::clamp(value_at(x), 0.0, 1.0);
+            const double freq = 1500.0 + 800.0 * v;
+            for (long long n = s0; n < s1; ++n) {
+                audio.push_back(static_cast<float>(0.7 * std::cos(phase)));
+                phase += two_pi * freq / sr;
+            }
+        }
+    };
+
+    // 120 LPM, IOC 576, 4 lines then 450 Hz stop tone.
+    std::vector<float> audio;
+    double phase = 0.0;
+    appendTone(audio, phase, 300.0, 320.0);
+    const auto line0 = [](int x) { return x < 900 ? 1.0 : 0.0; };
+    const auto line1 = [](int x) { return x < 900 ? 0.0 : 1.0; };
+    const auto line2 = [](int) { return 0.5; };
+    const auto line3 = [](int) { return 1.0; };
+    appendScan(audio, phase, 1809, 500.0, line0);
+    appendScan(audio, phase, 1809, 500.0, line1);
+    appendScan(audio, phase, 1809, 500.0, line2);
+    appendScan(audio, phase, 1809, 500.0, line3);
+    appendTone(audio, phase, 450.0, 320.0);
+
+    decode::WefaxDecoder wefax;
+    wefax.process(audio.data(), audio.size(), 48000);
+    check(wefax.imageComplete() && wefax.linesReceived() == 4 &&
+              wefax.width() == 1809 && wefax.lpm() == 120 &&
+              decode::WefaxDecoder::ioc() == 576,
+          "WEFAX 120 LPM start tone + 4 lines + stop tone",
+          "lines=" + std::to_string(wefax.linesReceived()) +
+              " status=" + wefax.status().status);
+    const auto& image = wefax.image();
+    check(image.width == 1809 && image.lines == 4 && image.complete &&
+              image.id == 1 && image.gray.size() == 1809U * 4U,
+          "WEFAX grayscale image buffer");
+    auto px = [&image](int x, int y) -> int {
+        return image.gray[static_cast<size_t>(y) * static_cast<size_t>(image.width) +
+                          static_cast<size_t>(x)];
+    };
+    check(px(300, 0) > 200 && px(1500, 0) < 50,
+          "WEFAX line 0 white/black",
+          std::to_string(px(300, 0)) + "/" + std::to_string(px(1500, 0)));
+    check(px(300, 1) < 50 && px(1500, 1) > 200,
+          "WEFAX line 1 black/white");
+    check(std::abs(px(300, 2) - 127) <= 3,
+          "WEFAX line 2 mid gray", std::to_string(px(300, 2)));
+    check(px(300, 3) > 200 && px(1500, 3) > 200,
+          "WEFAX line 3 white");
+    decode::WefaxImage taken;
+    check(wefax.takeCompletedImage(&taken) && taken.complete && taken.id == 1 &&
+              taken.lines == 4 && taken.gray == image.gray,
+          "WEFAX gallery hook takeCompletedImage");
+    check(!wefax.takeCompletedImage(&taken), "WEFAX gallery hook drains once");
+    check(wefax.text().find("WEFAX 120 LPM IOC576 4 lines 1809 px") != std::string::npos,
+          "WEFAX completion text", wefax.text());
+    check(wefax.status().status.find("120 LPM") != std::string::npos &&
+              wefax.status().status.find("complete") != std::string::npos,
+          "WEFAX status complete", wefax.status().status);
+
+    // 240 LPM single line.
+    std::vector<float> audio240;
+    double phase240 = 0.0;
+    appendTone(audio240, phase240, 300.0, 320.0);
+    appendScan(audio240, phase240, 1809, 250.0, line0);
+    appendTone(audio240, phase240, 450.0, 320.0);
+    decode::WefaxDecoder wefax240;
+    wefax240.setLpm(240);
+    wefax240.process(audio240.data(), audio240.size(), 48000);
+    const auto& image240 = wefax240.image();
+    check(wefax240.imageComplete() && wefax240.lpm() == 240 &&
+              wefax240.linesReceived() == 1 && image240.width == 1809 &&
+              image240.lines == 1 &&
+              image240.gray[300] > 200 && image240.gray[1500] < 50,
+          "WEFAX 240 LPM line decode",
+          "lines=" + std::to_string(wefax240.linesReceived()));
+}
+
 void testOperatingModePresets()
 {
     using namespace engine;
@@ -1265,6 +1361,7 @@ int main()
     testNavtexDecoder();
     testAprsDecoder();
     testSstvDecoder();
+    testWefaxDecoder();
     testOperatingModePresets();
     testWavRecorder();
     testControllerLoopback();

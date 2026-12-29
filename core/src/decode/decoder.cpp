@@ -2952,6 +2952,299 @@ bool SstvDecoder::takeCompletedImage(SstvImage* out)
     return true;
 }
 
+// --- WEFAX / radiofax ---
+
+WefaxDecoder::WefaxDecoder()
+    : Decoder(DecoderMode::WEFAX)
+{
+    configureLayout();
+    reset();
+}
+
+void WefaxDecoder::configureLayout()
+{
+    const int lpm = lpm_ == 60 ? 60 : (lpm_ == 240 ? 240 : 120);
+    lpm_ = lpm;
+    width_ = lpm == 60 ? 905 : 1809;
+    line_duration_ms_ = 60000.0 / static_cast<double>(lpm);
+    pixel_duration_ms_ = line_duration_ms_ / static_cast<double>(width_);
+}
+
+void WefaxDecoder::setLpm(int lpm)
+{
+    if (lpm != 60 && lpm != 120 && lpm != 240) {
+        return;
+    }
+    if (lpm == lpm_) {
+        return;
+    }
+    lpm_ = lpm;
+    configureLayout();
+    reset();
+}
+
+void WefaxDecoder::reset()
+{
+    running_ = false;
+    dc_ = 0.0;
+    amp_ = 0.01;
+    sign_ = 1;
+    prev_y_ = 0.0;
+    last_cross_time_ = -1.0;
+    freq_ = 700.0;
+    freq_smoothed_ = 700.0;
+    time_ms_ = 0.0;
+    phase_ = Phase::WaitTone;
+    tone_start_ = 0.0;
+    stop_tone_start_ = 0.0;
+    image_start_ms_ = 0.0;
+    current_line_ = 0;
+    used_lines_ = 0;
+    line_has_data_ = false;
+    line_samples_ = 0;
+    line_sums_.assign(static_cast<size_t>(width_), 0.0);
+    line_counts_.assign(static_cast<size_t>(width_), 0);
+    image_ = WefaxImage {};
+    image_.width = width_;
+    image_.max_lines = max_lines_;
+    image_.lpm = lpm_;
+    completed_image_ = WefaxImage {};
+    has_completed_ = false;
+    images_completed_ = 0;
+    image_counter_ = 0;
+}
+
+void WefaxDecoder::beginImage(double t)
+{
+    phase_ = Phase::Image;
+    image_start_ms_ = t;
+    current_line_ = 0;
+    used_lines_ = 0;
+    done_ = false;
+    stop_tone_start_ = 0.0;
+    line_has_data_ = false;
+    line_samples_ = 0;
+    line_sums_.assign(static_cast<size_t>(width_), 0.0);
+    line_counts_.assign(static_cast<size_t>(width_), 0);
+    image_ = WefaxImage {};
+    image_.width = width_;
+    image_.lines = 0;
+    image_.max_lines = max_lines_;
+    image_.lpm = lpm_;
+    image_.gray.assign(static_cast<size_t>(width_) * static_cast<size_t>(max_lines_), 0);
+    image_.id = ++image_counter_;
+}
+
+void WefaxDecoder::finalizeLine(int line_idx)
+{
+    if (line_idx < 0 || line_idx >= max_lines_ || image_.gray.empty()) {
+        return;
+    }
+    uint8_t* row = image_.gray.data() + static_cast<size_t>(line_idx) *
+                                          static_cast<size_t>(width_);
+    for (int x = 0; x < width_; ++x) {
+        const uint32_t count = line_counts_[static_cast<size_t>(x)];
+        double v = count ? line_sums_[static_cast<size_t>(x)] / count : 0.0;
+        v = std::clamp(v, 0.0, 1.0);
+        row[x] = static_cast<uint8_t>(std::lround(v * 255.0));
+    }
+    used_lines_ = std::max(used_lines_, line_idx + 1);
+    image_.lines = used_lines_;
+    std::fill(line_sums_.begin(), line_sums_.end(), 0.0);
+    std::fill(line_counts_.begin(), line_counts_.end(), 0);
+    line_has_data_ = false;
+    line_samples_ = 0;
+}
+
+void WefaxDecoder::finish()
+{
+    if (done_) {
+        return;
+    }
+    const double expected_samples = line_duration_ms_ * sample_rate_ / 1000.0;
+    const bool partial_line = static_cast<double>(line_samples_) >= expected_samples * 0.25;
+    if (line_has_data_ && partial_line && current_line_ >= 0 &&
+        current_line_ < max_lines_) {
+        finalizeLine(current_line_);
+    }
+    done_ = true;
+    phase_ = Phase::Done;
+    image_.lines = used_lines_;
+    image_.complete = true;
+    if (used_lines_ > 0) {
+        image_.gray.resize(static_cast<size_t>(width_) * static_cast<size_t>(used_lines_));
+        completed_image_ = image_;
+        has_completed_ = true;
+    }
+    ++images_completed_;
+    appendText("WEFAX " + std::to_string(lpm_) + " LPM IOC576 " +
+               std::to_string(used_lines_) + " lines " + std::to_string(width_) + " px\n");
+}
+
+void WefaxDecoder::tickImage(double t, double freq_raw, double freq_smooth)
+{
+    auto near = [freq_raw](double center, double tol) {
+        return std::isfinite(freq_raw) && std::fabs(freq_raw - center) <= tol;
+    };
+    const bool in_stop = near(450.0, 40.0);
+    if (in_stop) {
+        if (stop_tone_start_ <= 0.0) {
+            stop_tone_start_ = t;
+        } else if (t - stop_tone_start_ >= 250.0) {
+            finish();
+            return;
+        }
+    } else if (stop_tone_start_ > 0.0) {
+        stop_tone_start_ = 0.0;
+    }
+    if (in_stop || done_ || t < image_start_ms_) {
+        // Freeze line advancement and pixel sampling while the stop tone plays.
+        return;
+    }
+    const double rel = t - image_start_ms_;
+    const int line_idx = static_cast<int>(std::floor(rel / line_duration_ms_));
+    if (line_idx >= max_lines_) {
+        finish();
+        return;
+    }
+    if (line_idx > current_line_) {
+        finalizeLine(current_line_);
+        for (int r = current_line_ + 1; r < line_idx; ++r) {
+            finalizeLine(r);
+        }
+        current_line_ = line_idx;
+        line_has_data_ = false;
+        line_samples_ = 0;
+    }
+    if (std::isfinite(freq_smooth)) {
+        double level = (freq_smooth - 1500.0) / 800.0;
+        level = std::clamp(level, 0.0, 1.0);
+        const double line_pos = rel - line_idx * line_duration_ms_;
+        int col = static_cast<int>(line_pos / pixel_duration_ms_);
+        if (col < 0) {
+            col = 0;
+        } else if (col >= width_) {
+            col = width_ - 1;
+        }
+        line_sums_[static_cast<size_t>(col)] += level;
+        line_counts_[static_cast<size_t>(col)] += 1;
+        line_has_data_ = true;
+        ++line_samples_;
+    }
+}
+
+void WefaxDecoder::processSample(double x, double t, double dt)
+{
+    dc_ += (x - dc_) * 0.0005;
+    const double y = x - dc_;
+    const double a = std::fabs(y);
+    if (a > amp_) {
+        amp_ = a;
+    } else {
+        amp_ *= 0.99995;
+    }
+    const double thr = std::max(amp_ * 0.25, 0.003);
+    if (sign_ < 0) {
+        if (y > thr) {
+            const double prev = prev_y_;
+            const double denom = y - prev;
+            const double t_cross = std::fabs(denom) > 1e-12 ? t - dt * y / denom : t;
+            if (last_cross_time_ >= 0.0) {
+                const double period = t_cross - last_cross_time_;
+                if (period > 0.15 && period < 6.0) {
+                    const double f = 1000.0 / period;
+                    freq_ = f;
+                    freq_smoothed_ += (f - freq_smoothed_) * 0.35;
+                }
+            }
+            last_cross_time_ = t_cross;
+            sign_ = 1;
+        }
+    } else if (y < -thr) {
+        sign_ = -1;
+    }
+    prev_y_ = y;
+    const bool valid = last_cross_time_ >= 0.0 && (t - last_cross_time_) < 8.0 &&
+                       amp_ > 0.003;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double freq_raw = valid ? freq_ : nan;
+    const double freq_smooth = valid ? freq_smoothed_ : nan;
+    auto near = [](double freq, double center, double tol) {
+        return std::isfinite(freq) && std::fabs(freq - center) <= tol;
+    };
+    if (phase_ == Phase::WaitTone) {
+        if (near(freq_raw, 300.0, 50.0)) {
+            if (tone_start_ <= 0.0) {
+                tone_start_ = t;
+            } else if (t - tone_start_ >= 300.0) {
+                phase_ = Phase::WaitImage;
+            }
+        } else if (std::isfinite(freq_raw)) {
+            tone_start_ = 0.0;
+        }
+    } else if (phase_ == Phase::WaitImage) {
+        if (near(freq_raw, 300.0, 50.0)) {
+            // Still in the start tone.
+        } else if (std::isfinite(freq_raw) && freq_raw >= 1000.0 &&
+                   freq_raw <= 2600.0) {
+            beginImage(t);
+        }
+    } else if (phase_ == Phase::Image) {
+        tickImage(t, freq_raw, freq_smooth);
+    }
+}
+
+void WefaxDecoder::process(const float* mono, size_t count, uint32_t sample_rate)
+{
+    if (mono == nullptr || count == 0) {
+        return;
+    }
+    if (sample_rate != static_cast<uint32_t>(sample_rate_)) {
+        sample_rate_ = static_cast<double>(sample_rate);
+        reset();
+    }
+    running_ = true;
+    const double dt = 1000.0 / sample_rate_;
+    for (size_t i = 0; i < count; ++i) {
+        time_ms_ += dt;
+        processSample(static_cast<double>(mono[i]), time_ms_, dt);
+    }
+}
+
+DecoderStatus WefaxDecoder::status() const
+{
+    DecoderStatus st;
+    st.mode = DecoderMode::WEFAX;
+    st.running = running_;
+    const std::string base = std::to_string(lpm_) + " LPM IOC" +
+                             std::to_string(ioc()) + " " +
+                             std::to_string(width_) + " px";
+    if (!running_) {
+        st.status = "idle";
+    } else if (phase_ == Phase::WaitTone) {
+        st.status = "waiting for 300Hz start tone (" + base + ")";
+    } else if (phase_ == Phase::WaitImage) {
+        st.status = "start tone detected, waiting for image (" + base + ")";
+    } else if (phase_ == Phase::Image) {
+        st.status = "receiving (" + base + ") " + std::to_string(used_lines_) + " lines";
+    } else {
+        st.status = "complete: " + std::to_string(used_lines_) + " lines (" + base + ")";
+    }
+    return st;
+}
+
+bool WefaxDecoder::takeCompletedImage(WefaxImage* out)
+{
+    if (!has_completed_) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = completed_image_;
+    }
+    has_completed_ = false;
+    return true;
+}
+
 // --- Engine ---
 
 DecoderEngine::DecoderEngine()
@@ -2964,7 +3257,7 @@ DecoderEngine::DecoderEngine()
     placeholder_ft8_ = std::make_unique<PlaceholderDecoder>(DecoderMode::FT8, "FT8 decoder pending");
     aprs_ = std::make_unique<AprsDecoder>();
     sstv_ = std::make_unique<SstvDecoder>();
-    placeholder_wefax_ = std::make_unique<PlaceholderDecoder>(DecoderMode::WEFAX, "WEFAX decoder pending");
+    wefax_ = std::make_unique<WefaxDecoder>();
     placeholder_drm_ = std::make_unique<PlaceholderDecoder>(
         DecoderMode::DRM, "DRM30 decoder pending: needs IQ/IF stereo source (@IQ)");
 }
@@ -2980,7 +3273,7 @@ Decoder* DecoderEngine::activeDecoder()
     case DecoderMode::FT8: return placeholder_ft8_.get();
     case DecoderMode::APRS: return aprs_.get();
     case DecoderMode::SSTV: return sstv_.get();
-    case DecoderMode::WEFAX: return placeholder_wefax_.get();
+    case DecoderMode::WEFAX: return wefax_.get();
     case DecoderMode::DRM: return placeholder_drm_.get();
     case DecoderMode::Off:
     default: return nullptr;

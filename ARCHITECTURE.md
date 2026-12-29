@@ -39,7 +39,7 @@ Rules:
 | `core/include/tefconsole/engine/` | `controller.h`, `console_engine.h` |
 | `core/include/tefconsole/dsp/` | `spectrum.h` (FFT + spectrum + waterfall) |
 | `core/include/tefconsole/audio/` | `audio_engine.h`, `recorder.h` |
-| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV implemented, others planned) |
+| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX implemented, others planned) |
 | `core/src/<folder>/` | matching implementation files |
 | `app/` | desktop entrypoint and ImGui UI |
 | `android/app/src/main/java/cn/tefconsole/app/` | Compose Activity, USB and AudioRecord bridges |

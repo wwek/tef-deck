@@ -46,4 +46,11 @@
   RGB888 image buffer, row-completion tracking and `takeCompletedImage()`
   gallery hook. Synthetic full Martin M1 quadrant frame + Scottie S1 row 0
   tests pass (178 checks). Verified desktop build + ctest.
-- Next: Phase 1 WEFAX decoder; then DRM30 stereo ingest/OFDM.
+- 2026-12-30 slot 6: implemented WEFAX / radiofax decoder (`WefaxDecoder`):
+  zero-crossing tone discriminator, 300 Hz start-tone detection, 120/240 LPM
+  (plus 60 LPM) IOC 576 scan with 1809 px/line, 1500-2300 Hz grayscale line
+  accumulation, 450 Hz stop-tone completion with partial tail-line discard,
+  grayscale image buffer and `takeCompletedImage()` gallery hook. Synthetic
+  120 LPM 4-line and 240 LPM 1-line tests pass (189 checks). Verified desktop
+  build + ctest.
+- Next: Phase 1 FT8/WSPR or DRM30 stereo ingest/OFDM; Decoder UI panels.

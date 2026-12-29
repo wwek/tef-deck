@@ -49,8 +49,9 @@ Work rules for each nightly slot:
 - [x] SSTV: VIS detection (1900/1200/1100/1300 Hz timing), Martin M1/M2 and
       Scottie S1/S2 RGB line decode into an image buffer, completed-frame
       gallery hook (`takeCompletedImage`); synthetic VIS + frame tests.
-- [ ] WEFAX: 120/240 LPM, IOC 576, start/stop tone handling, grayscale image
-      buffer; synthetic test.
+- [x] WEFAX: 120/240 LPM (plus 60 LPM), IOC 576 (1809 px/line), 300 Hz
+      start tone, 1500-2300 Hz grayscale scan, 450 Hz stop tone with partial
+      tail line discard, grayscale image buffer + gallery hook; synthetic test.
 - [ ] FT8/WSPR: evaluate vendoring ft8_lib C sources or WASM-free C port;
       15 s / 2 min UTC slot scheduler and decoded-message list; synthetic test.
 - [ ] DRM30 decoder: OFDM acquisition + FAC/SDC/MSC on IQ/IF stereo source

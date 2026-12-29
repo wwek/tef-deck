@@ -548,6 +548,79 @@ private:
     SstvImage completed_image_;
 };
 
+struct WefaxImage {
+    int width = 0;       // pixels per line (1809 for IOC 576 at 120/240 LPM)
+    int lines = 0;       // received lines
+    int max_lines = 0;   // buffer capacity in lines
+    int lpm = 120;
+    std::vector<uint8_t> gray; // width * max_lines (tight width * lines when complete)
+    uint32_t id = 0;
+    bool complete = false;
+};
+
+// WEFAX / radiofax: 300 Hz start tone, 120/240 LPM (IOC 576, 1809 px/line),
+// 1500 Hz black .. 2300 Hz white grayscale scan, 450 Hz stop tone.
+class WefaxDecoder final : public Decoder {
+public:
+    WefaxDecoder();
+    void reset() override;
+    void process(const float* mono, size_t count, uint32_t sample_rate) override;
+    DecoderStatus status() const override;
+
+    void setLpm(int lpm);
+    int lpm() const { return lpm_; }
+    int width() const { return width_; }
+    int linesReceived() const { return used_lines_; }
+    const WefaxImage& image() const { return image_; }
+    bool imageComplete() const { return done_; }
+    uint32_t imagesCompleted() const { return images_completed_; }
+    static constexpr int ioc() { return 576; }
+    bool takeCompletedImage(WefaxImage* out);
+
+private:
+    enum class Phase { WaitTone, WaitImage, Image, Done };
+
+    void configureLayout();
+    void beginImage(double t);
+    void processSample(double x, double t, double dt);
+    void tickImage(double t, double freq_raw, double freq_smooth);
+    void finalizeLine(int line_idx);
+    void finish();
+
+    double sample_rate_ = 48000.0;
+    double dc_ = 0.0;
+    double amp_ = 0.01;
+    int sign_ = 1;
+    double prev_y_ = 0.0;
+    double last_cross_time_ = -1.0;
+    double freq_ = 700.0;
+    double freq_smoothed_ = 700.0;
+    double time_ms_ = 0.0;
+
+    int lpm_ = 120;
+    int width_ = 1809;
+    int max_lines_ = 2400;
+    double line_duration_ms_ = 500.0;
+    double pixel_duration_ms_ = 500.0 / 1809.0;
+
+    Phase phase_ = Phase::WaitTone;
+    double tone_start_ = 0.0;
+    double stop_tone_start_ = 0.0;
+    double image_start_ms_ = 0.0;
+    int current_line_ = 0;
+    int used_lines_ = 0;
+    bool line_has_data_ = false;
+    uint32_t line_samples_ = 0;
+    bool done_ = false;
+    std::vector<double> line_sums_;
+    std::vector<uint32_t> line_counts_;
+    WefaxImage image_;
+    WefaxImage completed_image_;
+    bool has_completed_ = false;
+    uint32_t images_completed_ = 0;
+    uint32_t image_counter_ = 0;
+};
+
 // Owns all available decoders and routes audio to the selected one.
 class DecoderEngine {
 public:
@@ -575,7 +648,7 @@ private:
     std::unique_ptr<Decoder> placeholder_ft8_;
     std::unique_ptr<AprsDecoder> aprs_;
     std::unique_ptr<SstvDecoder> sstv_;
-    std::unique_ptr<Decoder> placeholder_wefax_;
+    std::unique_ptr<WefaxDecoder> wefax_;
     std::unique_ptr<Decoder> placeholder_drm_;
 };
 

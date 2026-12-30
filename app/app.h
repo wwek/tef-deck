@@ -3,6 +3,7 @@
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/console_engine.h"
 #include "tefconsole/engine/favorites.h"
+#include "tefconsole/engine/server_profiles.h"
 
 #include <SDL.h>
 
@@ -10,6 +11,8 @@
 #include <deque>
 #include <string>
 #include <vector>
+
+struct ImFont;
 
 namespace tefconsole::app {
 
@@ -23,33 +26,46 @@ public:
 
 private:
     void shutdown();
+    void loadFonts(float dpi_scale);
     void pollEngine();
     void drawUi();
     void drawToolbar();
-    void drawTunerPanel();
-    void drawSignalPanel();
-    void drawScanPanel();
+    void drawConnectionBanner();
+    void drawHeroDeck();
     void drawFavoritesPanel();
-    void applyFavorite(const engine::FavoriteItem& item);
-    void saveFavorites();
-    void drawSpectrumPanel();
-    void drawAudioPanel();
-    void drawDecoderPanel();
+    void drawReceiverControlsPanel();
+    void drawSpectrumTab();
+    void drawScanTab();
+    void drawDecoderTab();
+    void drawRdsTab();
+    void drawAdvancedTab();
     void drawDecoderParameters(decode::DecoderMode mode);
     void drawDecoderImages(decode::DecoderMode mode);
-    void exportDecoderText(int format);
-    void drawLogPanel();
+    void drawServerManagerModal();
     void drawAboutModal();
+
+    void applyFavorite(const engine::FavoriteItem& item);
+    void saveFavorites();
+    void saveServerProfiles();
+    void connectSelectedServer();
+    void connectServerProfile(const engine::ServerProfile& profile);
+    void exportDecoderText(int format);
+
     const char* tr(const char* en, const char* zh) const { return ui_chinese_ ? zh : en; }
     void applyUiStyle();
     void loadUiPrefs();
     void saveUiPrefs();
     void handleShortcuts();
+    void refreshSerialPorts();
     bool refreshDevices();
     void persistAudioPrefs();
     void applyHandshakeDefaults();
+    void stepTune(int direction);
+    void applyFrequencyInputText(const std::string& raw);
     void drawLevelLine(const std::deque<float>& values, float min_v, float max_v,
                        const char* id, float height, unsigned int color);
+    void drawSMeter(float level_dbf, bool has_level, float peak_dbf, float width);
+    void drawMiniBar(const char* label, float value_0_100, float width);
 
     engine::ConsoleEngine engine_;
     engine::RadioState radio_;
@@ -58,17 +74,53 @@ private:
 
     SDL_Window* window_ = nullptr;
     SDL_GLContext gl_context_ = nullptr;
+    float dpi_scale_ = 1.0f;
 
+    ImFont* font_ui_ = nullptr;
+    ImFont* font_label_ = nullptr;
+    ImFont* font_mono_ = nullptr;
+    ImFont* font_freq_hero_ = nullptr;
+
+    // Connection hub state (Serial vs XDR TCP).
+    int conn_mode_ = 0; // 0 = Serial, 1 = XDR TCP
     std::vector<std::string> ports_;
     int port_index_ = -1;
+    bool custom_port_mode_ = false;
     char port_input_[256] = {};
     int baud_ = 115200;
 
+    engine::ServerProfileStore server_profiles_;
+    int selected_server_index_ = 0; // 0..N-1 saved profile, N = quick connect
+    char quick_tcp_endpoint_[192] = "127.0.0.1:7373";
+    char quick_tcp_password_[128] = {};
+    bool quick_tcp_guest_ = false;
+    bool quick_tcp_auto_reconnect_ = true;
+    bool server_modal_open_requested_ = false;
+    std::string editing_server_id_;
+    char srv_edit_name_[96] = {};
+    char srv_edit_host_[160] = {};
+    int srv_edit_port_ = 7373;
+    char srv_edit_password_[128] = {};
+    bool srv_edit_show_pw_ = false;
+    bool srv_edit_guest_ = false;
+    bool srv_edit_auto_reconnect_ = true;
+    char srv_edit_note_[160] = {};
+    char srv_edit_audio_url_[256] = {};
+    std::string active_tcp_profile_id_;
+    std::string active_tcp_host_;
+    uint16_t active_tcp_port_ = 7373;
+    std::string active_tcp_password_;
+    bool active_tcp_guest_ = false;
+    bool active_tcp_auto_reconnect_ = true;
+
+    // Tuner state.
     int freq_khz_ = 87500;
     int last_snapshot_freq_ = 0;
     bool has_last_snapshot_freq_ = false;
+    bool freq_editing_ = false;
+    bool freq_focus_pending_ = false;
+    char freq_edit_buf_[32] = {};
     int fine_10hz_ = 0;
-    bool fine_enabled_ = false;
     int band_index_ = 0;
     int demod_index_ = 0;
     int disc_profile_index_ = 0;
@@ -78,15 +130,13 @@ private:
     int am_filter_ = 0;
     int fm_custom_bw_ = 0;
     int ext_bw_hz_ = 6000;
-    int ext_step_hz_ = 1000;
+    int ext_step_hz_ = 100000;
     bool no_mute_tuning_ = false;
     int sam_side_ = 0;
     int polar_mode_ = 0;
     bool fmsi_enabled_ = false;
     bool auto_squelch_ = false;
     bool dx_scan_ = false;
-    int scan_sensitivity_ = 10;
-    int scan_hold_ = 0;
     int volume_ = 75;
     int deemphasis_ = 0;
     int agc_ = 0;
@@ -95,7 +145,6 @@ private:
     int squelch_ = 0;
     int narrow_pitch_ = 700;
     int ppm_ = 0;
-    int quality_interval_ms_ = 0;
     bool eq_ = false;
     bool ims_ = false;
     bool nr_ = false;
@@ -104,6 +153,11 @@ private:
     int last_mode_for_options_ = -1;
     int bandwidth_index_ = 0;
 
+    // S-Meter peak hold.
+    float smeter_peak_dbf_ = -20.0f;
+    uint64_t smeter_peak_ms_ = 0;
+
+    // Spectral scan state.
     int scan_from_khz_ = 87500;
     int scan_to_khz_ = 108000;
     int scan_step_khz_ = 100;
@@ -118,6 +172,7 @@ private:
     double scan_drag_view_to_ = 0.0;
     bool scan_drag_moved_ = false;
 
+    // Audio & recorder state.
     std::vector<audio::AudioDeviceInfo> inputs_;
     std::vector<audio::AudioDeviceInfo> outputs_;
     int input_index_ = 0;
@@ -132,11 +187,14 @@ private:
     float rec_gate_hold_sec_ = 0.5f;
     std::string audio_error_;
 
+    // UI preferences & workspace state.
     char call_query_[64] = {};
     std::string call_result_;
     bool ui_chinese_ = false;
     bool ui_light_ = false;
     float ui_scale_ = 1.0f;
+    int active_tab_ = 0; // 0=Spectrum, 1=Scan, 2=Decoders, 3=RDS, 4=Advanced
+    int requested_tab_ = -1;
     bool about_open_requested_ = false;
     bool decoder_auto_scroll_ = true;
     bool decoder_highlight_ = true;
@@ -144,6 +202,7 @@ private:
     int decoder_auto_save_sec_ = 60;
     uint64_t last_auto_save_ms_ = 0;
 
+    // Decoder parameter state.
     int cw_tone_hz_ = 700;
     int cw_wpm_ = 20;
     int rtty_mark_hz_ = 2125;
@@ -160,6 +219,7 @@ private:
     bool navtex_invert_ = false;
     int wefax_lpm_index_ = 1;
 
+    // Decoder image galleries & favorites.
     std::vector<decode::SstvImage> sstv_gallery_;
     std::vector<decode::WefaxImage> wefax_gallery_;
     int sstv_gallery_index_ = 0;
@@ -167,6 +227,7 @@ private:
     engine::FavoritesStore favorites_;
     int fav_category_index_ = 0;
     int fav_filter_index_ = 0;
+    bool fav_add_expanded_ = false;
     char fav_name_[128] = {};
     char fav_new_category_[64] = {};
     unsigned int image_texture_ = 0;
@@ -175,6 +236,7 @@ private:
     int texture_key_mode_ = -1;
     std::vector<uint8_t> image_rgba_scratch_;
 
+    // Spectrum waterfall GL texture.
     unsigned int waterfall_texture_ = 0;
     int wf_tex_cols_ = 0;
     int wf_tex_rows_ = 0;

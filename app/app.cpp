@@ -3,6 +3,7 @@
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/callsign_lookup.h"
 #include "tefconsole/engine/operating_mode.h"
+#include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
 
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +29,124 @@ namespace tefconsole::app {
 namespace {
 
 constexpr int kHistoryPoints = 360;
+
+struct ThemePalette {
+    ImVec4 canvas_bg;
+    ImVec4 card_bg;
+    ImVec4 control_bg;
+    ImVec4 control_hover;
+    ImVec4 control_active;
+    ImVec4 inset_bg;
+    ImVec4 border;
+    ImVec4 text_primary;
+    ImVec4 text_secondary;
+    ImVec4 text_muted;
+    ImVec4 accent;
+    ImVec4 accent_soft;
+    ImVec4 accent_ink;
+    ImVec4 good;
+    ImVec4 warn;
+    ImVec4 danger;
+
+    ImU32 u32_inset;
+    ImU32 u32_border;
+    ImU32 u32_grid;
+    ImU32 u32_axis;
+    ImU32 u32_accent;
+    ImU32 u32_accent_fill;
+    ImU32 u32_good;
+    ImU32 u32_warn;
+    ImU32 u32_danger;
+    ImU32 u32_muted_seg;
+    ImU32 u32_text_primary;
+    ImU32 u32_text_secondary;
+};
+
+ThemePalette makePalette(bool light)
+{
+    ThemePalette p {};
+    if (light) {
+        p.canvas_bg = ImVec4(0.945f, 0.957f, 0.973f, 1.0f);       // #F1F4F8
+        p.card_bg = ImVec4(1.000f, 1.000f, 1.000f, 1.0f);         // #FFFFFF
+        p.control_bg = ImVec4(0.902f, 0.925f, 0.953f, 1.0f);      // #E6ECF3
+        p.control_hover = ImVec4(0.847f, 0.882f, 0.925f, 1.0f);   // #D8E1EC
+        p.control_active = ImVec4(0.788f, 0.839f, 0.902f, 1.0f);  // #C9D6E6
+        p.inset_bg = ImVec4(0.925f, 0.941f, 0.961f, 1.0f);        // #ECF0F5
+        p.border = ImVec4(0.808f, 0.843f, 0.886f, 1.0f);          // #CED7E2
+        p.text_primary = ImVec4(0.067f, 0.094f, 0.153f, 1.0f);    // #111827
+        p.text_secondary = ImVec4(0.322f, 0.376f, 0.443f, 1.0f);  // #526071
+        p.text_muted = ImVec4(0.518f, 0.569f, 0.631f, 1.0f);      // #8491A1
+        p.accent = ImVec4(0.008f, 0.518f, 0.780f, 1.0f);          // #0284C7
+        p.accent_soft = ImVec4(0.008f, 0.518f, 0.780f, 0.14f);
+        p.accent_ink = ImVec4(1.000f, 1.000f, 1.000f, 1.0f);
+        p.good = ImVec4(0.020f, 0.588f, 0.412f, 1.0f);            // #059669
+        p.warn = ImVec4(0.851f, 0.467f, 0.024f, 1.0f);            // #D97706
+        p.danger = ImVec4(0.863f, 0.149f, 0.149f, 1.0f);          // #DC2626
+
+        p.u32_inset = IM_COL32(236, 240, 246, 255);
+        p.u32_border = IM_COL32(204, 214, 226, 255);
+        p.u32_grid = IM_COL32(212, 221, 232, 220);
+        p.u32_axis = IM_COL32(82, 96, 113, 255);
+        p.u32_accent = IM_COL32(2, 132, 199, 255);
+        p.u32_accent_fill = IM_COL32(2, 132, 199, 36);
+        p.u32_good = IM_COL32(5, 150, 105, 255);
+        p.u32_warn = IM_COL32(217, 119, 6, 255);
+        p.u32_danger = IM_COL32(220, 38, 38, 255);
+        p.u32_muted_seg = IM_COL32(214, 222, 232, 255);
+        p.u32_text_primary = IM_COL32(17, 24, 39, 255);
+        p.u32_text_secondary = IM_COL32(82, 96, 113, 255);
+    } else {
+        p.canvas_bg = ImVec4(0.039f, 0.055f, 0.078f, 1.0f);       // #0A0E14
+        p.card_bg = ImVec4(0.071f, 0.094f, 0.125f, 1.0f);         // #121820
+        p.control_bg = ImVec4(0.102f, 0.133f, 0.176f, 1.0f);      // #1A222D
+        p.control_hover = ImVec4(0.137f, 0.180f, 0.235f, 1.0f);   // #232E3C
+        p.control_active = ImVec4(0.165f, 0.220f, 0.286f, 1.0f);  // #2A3849
+        p.inset_bg = ImVec4(0.043f, 0.063f, 0.086f, 1.0f);        // #0B1016
+        p.border = ImVec4(0.145f, 0.188f, 0.243f, 1.0f);          // #25303E
+        p.text_primary = ImVec4(0.949f, 0.961f, 0.976f, 1.0f);    // #F2F5F9
+        p.text_secondary = ImVec4(0.541f, 0.600f, 0.675f, 1.0f);  // #8A99AC
+        p.text_muted = ImVec4(0.329f, 0.384f, 0.451f, 1.0f);      // #546273
+        p.accent = ImVec4(0.220f, 0.741f, 0.973f, 1.0f);          // #38BDF8
+        p.accent_soft = ImVec4(0.220f, 0.741f, 0.973f, 0.18f);
+        p.accent_ink = ImVec4(0.020f, 0.078f, 0.114f, 1.0f);      // #05141D
+        p.good = ImVec4(0.204f, 0.827f, 0.600f, 1.0f);            // #34D399
+        p.warn = ImVec4(0.961f, 0.620f, 0.043f, 1.0f);            // #F59E0B
+        p.danger = ImVec4(0.973f, 0.443f, 0.443f, 1.0f);          // #F87171
+
+        p.u32_inset = IM_COL32(11, 16, 22, 255);
+        p.u32_border = IM_COL32(37, 48, 62, 255);
+        p.u32_grid = IM_COL32(34, 45, 58, 180);
+        p.u32_axis = IM_COL32(120, 136, 156, 255);
+        p.u32_accent = IM_COL32(56, 189, 248, 255);
+        p.u32_accent_fill = IM_COL32(56, 189, 248, 42);
+        p.u32_good = IM_COL32(52, 211, 153, 255);
+        p.u32_warn = IM_COL32(245, 158, 11, 255);
+        p.u32_danger = IM_COL32(248, 113, 113, 255);
+        p.u32_muted_seg = IM_COL32(28, 38, 50, 255);
+        p.u32_text_primary = IM_COL32(242, 245, 249, 255);
+        p.u32_text_secondary = IM_COL32(138, 153, 172, 255);
+    }
+    return p;
+}
+
+bool fileExists(const char* path)
+{
+    if (path == nullptr || *path == '\0') {
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary);
+    return static_cast<bool>(in);
+}
+
+const char* findFirstExistingFont(const char* const* candidates, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (fileExists(candidates[i])) {
+            return candidates[i];
+        }
+    }
+    return nullptr;
+}
 
 std::string formatRecTime(double seconds)
 {
@@ -50,6 +170,14 @@ uint64_t nowMs()
             .count());
 }
 
+uint64_t nowUtcMs()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+}
+
 std::string lowerCopy(const std::string& text)
 {
     std::string out = text;
@@ -62,6 +190,22 @@ std::string lowerCopy(const std::string& text)
 bool containsNoCase(const std::string& text, const char* needle)
 {
     return lowerCopy(text).find(lowerCopy(needle)) != std::string::npos;
+}
+
+int portPriority(const std::string& port)
+{
+    const std::string lo = lowerCopy(port);
+    if (lo.find("usbmodem") != std::string::npos || lo.find("usbserial") != std::string::npos ||
+        lo.find("ttyacm") != std::string::npos || lo.find("ttyusb") != std::string::npos ||
+        lo.find("slab_usb") != std::string::npos || lo.find("wchusb") != std::string::npos ||
+        lo.rfind("com", 0) == 0) {
+        return 0;
+    }
+    if (lo.find("bluetooth") != std::string::npos || lo.find("debug-console") != std::string::npos ||
+        lo.find("wlan-debug") != std::string::npos) {
+        return 2;
+    }
+    return 1;
 }
 
 bool writeTextFile(const std::string& path, const std::string& content)
@@ -142,7 +286,7 @@ std::string jsonEscape(const std::string& value)
     return out;
 }
 
-ImVec4 decodeLineColor(const std::string& line)
+ImVec4 decodeLineColor(const std::string& line, const ThemePalette& pal)
 {
     static const char* const kCritical[] = {
         "MAYDAY", "DISTRESS", "SEARCH AND RESCUE", "TSUNAMI", "URGENT", "CRITICAL", "SOS"};
@@ -151,15 +295,15 @@ ImVec4 decodeLineColor(const std::string& line)
         "ALERT", "CQ ", "RR73", "CQ K", "DRM30"};
     for (const char* word : kCritical) {
         if (containsNoCase(line, word)) {
-            return ImVec4(0.98f, 0.42f, 0.36f, 1.0f);
+            return pal.danger;
         }
     }
     for (const char* word : kWarning) {
         if (containsNoCase(line, word)) {
-            return ImVec4(0.96f, 0.78f, 0.34f, 1.0f);
+            return pal.warn;
         }
     }
-    return ImVec4(0.88f, 0.92f, 0.95f, 1.0f);
+    return pal.text_primary;
 }
 
 std::string utcHmsText(uint64_t epoch_ms)
@@ -192,15 +336,8 @@ void drawDashedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 color, float dash,
     }
 }
 
-uint64_t nowUtcMs()
-{
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch())
-            .count());
-}
-
-void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
+void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll,
+                    const ThemePalette& pal)
 {
     if (text.empty()) {
         return;
@@ -224,7 +361,7 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
             end = text.size();
         }
         const std::string line = text.substr(start, end - start);
-        const ImVec4 base_color = decodeLineColor(line);
+        const ImVec4 base_color = decodeLineColor(line, pal);
         std::vector<Span> spans;
         size_t pos = 0;
         while (pos < line.size()) {
@@ -249,26 +386,16 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
                 engine::CallsignInfo info;
                 if (has_digit && has_alpha && token.size() >= 3 &&
                     engine::lookupCallsign(token, &info)) {
-                    if (!spans.empty() && !spans.back().is_call &&
-                        spans.back().text_.empty()) {
-                        spans.pop_back();
-                    }
                     spans.push_back({token, true, info.text});
                 } else {
                     spans.push_back({token, false, {}});
                 }
                 pos = tok_end;
             } else {
-                if (!spans.empty() && !spans.back().is_call &&
-                    spans.back().text_.empty()) {
-                    spans.back().text_.push_back(line[pos]);
-                } else {
-                    spans.push_back({std::string(1, line[pos]), false, {}});
-                }
+                spans.push_back({std::string(1, line[pos]), false, {}});
                 ++pos;
             }
         }
-        // Merge adjacent non-call spans to reduce draw calls.
         std::vector<Span> merged;
         for (Span& span : spans) {
             if (!span.is_call && !merged.empty() && !merged.back().is_call) {
@@ -284,8 +411,7 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
             if (i > 0) {
                 ImGui::SameLine(0.0f, 0.0f);
             }
-            const ImVec4 color = merged[i].is_call ? ImVec4(0.35f, 0.90f, 0.72f, 1.0f)
-                                                   : base_color;
+            const ImVec4 color = merged[i].is_call ? pal.good : base_color;
             ImGui::TextColored(color, "%s", merged[i].text_.c_str());
             if (merged[i].is_call && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s\n%s", merged[i].text_.c_str(), merged[i].info.c_str());
@@ -301,59 +427,6 @@ void drawDecodeText(const std::string& text, bool highlight, bool auto_scroll)
     }
 }
 
-void applyUiStyleImpl(ImGuiStyle& style, bool light, float scale)
-{
-    style = ImGuiStyle();
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
-    style.WindowPadding = ImVec2(10, 8);
-    style.FramePadding = ImVec2(7, 4);
-    style.ItemSpacing = ImVec2(7, 5);
-    if (light) {
-        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.93f, 0.94f, 0.95f, 1.00f);
-        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.97f, 0.98f, 0.99f, 1.00f);
-        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.98f, 0.98f, 0.99f, 0.98f);
-        style.Colors[ImGuiCol_Border] = ImVec4(0.65f, 0.68f, 0.72f, 1.00f);
-        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.88f, 0.90f, 0.93f, 1.00f);
-        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.82f, 0.86f, 0.91f, 1.00f);
-        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.78f, 0.83f, 0.89f, 1.00f);
-        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.90f, 0.92f, 0.94f, 1.00f);
-        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.82f, 0.86f, 0.90f, 1.00f);
-        style.Colors[ImGuiCol_Header] = ImVec4(0.75f, 0.83f, 0.92f, 0.80f);
-        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.66f, 0.78f, 0.90f, 0.90f);
-        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.58f, 0.72f, 0.87f, 0.95f);
-        style.Colors[ImGuiCol_Button] = ImVec4(0.24f, 0.50f, 0.78f, 1.00f);
-        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.30f, 0.58f, 0.86f, 1.00f);
-        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.19f, 0.42f, 0.68f, 1.00f);
-        style.Colors[ImGuiCol_CheckMark] = ImVec4(0.05f, 0.55f, 0.42f, 1.00f);
-        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.20f, 0.45f, 0.75f, 1.00f);
-        style.Colors[ImGuiCol_Text] = ImVec4(0.08f, 0.10f, 0.13f, 1.00f);
-        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.42f, 0.45f, 0.49f, 1.00f);
-    } else {
-        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
-        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.100f, 0.120f, 1.00f);
-        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.060f, 0.082f, 0.100f, 0.98f);
-        style.Colors[ImGuiCol_Border] = ImVec4(0.180f, 0.230f, 0.270f, 1.00f);
-        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.105f, 0.135f, 0.160f, 1.00f);
-        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.140f, 0.180f, 0.215f, 1.00f);
-        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.160f, 0.215f, 0.260f, 1.00f);
-        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.055f, 0.075f, 0.090f, 1.00f);
-        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.075f, 0.105f, 0.130f, 1.00f);
-        style.Colors[ImGuiCol_Header] = ImVec4(0.140f, 0.260f, 0.380f, 0.70f);
-        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.180f, 0.340f, 0.500f, 0.80f);
-        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.200f, 0.380f, 0.560f, 0.90f);
-        style.Colors[ImGuiCol_Button] = ImVec4(0.150f, 0.320f, 0.500f, 1.00f);
-        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.190f, 0.400f, 0.620f, 1.00f);
-        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.120f, 0.270f, 0.430f, 1.00f);
-        style.Colors[ImGuiCol_CheckMark] = ImVec4(0.250f, 0.800f, 0.620f, 1.00f);
-        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.290f, 0.560f, 0.860f, 1.00f);
-        style.Colors[ImGuiCol_Text] = ImVec4(0.930f, 0.950f, 0.970f, 1.00f);
-        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.500f, 0.560f, 0.610f, 1.00f);
-    }
-    style.ScaleAllSizes(std::clamp(scale, 0.8f, 1.6f));
-}
-
 float levelToNorm(float v, float min_v, float max_v)
 {
     if (max_v <= min_v) {
@@ -362,38 +435,280 @@ float levelToNorm(float v, float min_v, float max_v)
     return std::clamp((v - min_v) / (max_v - min_v), 0.0f, 1.0f);
 }
 
+// Perceptually smooth deep-navy -> cyan -> amber -> warm-white SDR waterfall LUT.
 ImU32 heatColor(float db, float min_db, float max_db)
 {
     const float t = levelToNorm(db, min_db, max_db);
-    float r = 0.0f;
-    float g = 0.0f;
-    float b = 0.0f;
-    if (t < 0.33f) {
-        b = t / 0.33f;
-        g = 0.35f * b;
-    } else if (t < 0.66f) {
-        const float u = (t - 0.33f) / 0.33f;
-        g = 0.35f + 0.65f * u;
-        b = 1.0f - u;
-    } else {
-        const float u = (t - 0.66f) / 0.34f;
-        r = u;
-        g = 1.0f;
-        b = u * 0.5f;
+    struct Stop { float t; float r; float g; float b; };
+    static const Stop kStops[] = {
+        {0.00f, 0.03f, 0.05f, 0.09f},
+        {0.25f, 0.05f, 0.16f, 0.34f},
+        {0.52f, 0.08f, 0.56f, 0.72f},
+        {0.78f, 0.96f, 0.65f, 0.10f},
+        {1.00f, 1.00f, 0.96f, 0.86f},
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (t <= kStops[i + 1].t) {
+            const float u = (t - kStops[i].t) / (kStops[i + 1].t - kStops[i].t);
+            const float r = kStops[i].r + (kStops[i + 1].r - kStops[i].r) * u;
+            const float g = kStops[i].g + (kStops[i + 1].g - kStops[i].g) * u;
+            const float b = kStops[i].b + (kStops[i + 1].b - kStops[i].b) * u;
+            return IM_COL32(static_cast<int>(r * 255.0f), static_cast<int>(g * 255.0f),
+                            static_cast<int>(b * 255.0f), 255);
+        }
     }
-    return IM_COL32(static_cast<int>(r * 255), static_cast<int>(g * 255),
-                    static_cast<int>(b * 255), 255);
+    return IM_COL32(255, 245, 220, 255);
+}
+
+bool primaryButton(const char* label, const ThemePalette& pal, const ImVec2& size = ImVec2(0, 0))
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                          ImVec4(std::min(1.0f, pal.accent.x * 1.08f),
+                                 std::min(1.0f, pal.accent.y * 1.08f),
+                                 std::min(1.0f, pal.accent.z * 1.08f), 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                          ImVec4(pal.accent.x * 0.88f, pal.accent.y * 0.88f,
+                                 pal.accent.z * 0.88f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, pal.accent_ink);
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return clicked;
+}
+
+bool dangerButton(const char* label, const ThemePalette& pal, const ImVec2& size = ImVec2(0, 0))
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, pal.danger);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                          ImVec4(std::min(1.0f, pal.danger.x * 1.06f),
+                                 pal.danger.y * 0.92f, pal.danger.z * 0.92f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                          ImVec4(pal.danger.x * 0.85f, pal.danger.y * 0.85f,
+                                 pal.danger.z * 0.85f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return clicked;
+}
+
+bool segmentButton(const char* label, bool active, const ThemePalette& pal,
+                   const ImVec2& size = ImVec2(0, 0))
+{
+    if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.accent_soft);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.28f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.35f));
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, pal.control_bg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.control_hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.control_active);
+        ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.text_secondary);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    }
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleVar(1);
+    ImGui::PopStyleColor(5);
+    return clicked;
+}
+
+void applyUiStyleImpl(ImGuiStyle& style, bool light, float scale)
+{
+    style = ImGuiStyle();
+    const ThemePalette p = makePalette(light);
+    style.WindowRounding = 8.0f;
+    style.ChildRounding = 8.0f;
+    style.FrameRounding = 6.0f;
+    style.PopupRounding = 8.0f;
+    style.GrabRounding = 5.0f;
+    style.TabRounding = 6.0f;
+    style.ScrollbarRounding = 6.0f;
+    style.WindowBorderSize = 1.0f;
+    style.ChildBorderSize = 1.0f;
+    style.FrameBorderSize = 1.0f;
+    style.WindowPadding = ImVec2(10, 8);
+    style.FramePadding = ImVec2(8, 4);
+    style.ItemSpacing = ImVec2(7, 5);
+    style.ScrollbarSize = 10.0f;
+
+    style.Colors[ImGuiCol_WindowBg] = p.canvas_bg;
+    style.Colors[ImGuiCol_ChildBg] = p.card_bg;
+    style.Colors[ImGuiCol_PopupBg] = p.card_bg;
+    style.Colors[ImGuiCol_Border] = p.border;
+    style.Colors[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
+    style.Colors[ImGuiCol_FrameBg] = p.inset_bg;
+    style.Colors[ImGuiCol_FrameBgHovered] = p.control_hover;
+    style.Colors[ImGuiCol_FrameBgActive] = p.control_active;
+    style.Colors[ImGuiCol_TitleBg] = p.card_bg;
+    style.Colors[ImGuiCol_TitleBgActive] = p.control_bg;
+    style.Colors[ImGuiCol_MenuBarBg] = p.card_bg;
+    style.Colors[ImGuiCol_Header] = p.accent_soft;
+    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(p.accent.x, p.accent.y, p.accent.z, 0.25f);
+    style.Colors[ImGuiCol_HeaderActive] = ImVec4(p.accent.x, p.accent.y, p.accent.z, 0.35f);
+    style.Colors[ImGuiCol_Button] = p.control_bg;
+    style.Colors[ImGuiCol_ButtonHovered] = p.control_hover;
+    style.Colors[ImGuiCol_ButtonActive] = p.control_active;
+    style.Colors[ImGuiCol_CheckMark] = p.accent;
+    style.Colors[ImGuiCol_SliderGrab] = p.accent;
+    style.Colors[ImGuiCol_SliderGrabActive] = p.accent;
+    style.Colors[ImGuiCol_Tab] = p.control_bg;
+    style.Colors[ImGuiCol_TabHovered] = p.control_hover;
+    style.Colors[ImGuiCol_TabActive] = p.accent_soft;
+    style.Colors[ImGuiCol_TabUnfocused] = p.control_bg;
+    style.Colors[ImGuiCol_TabUnfocusedActive] = p.accent_soft;
+    style.Colors[ImGuiCol_Separator] = p.border;
+    style.Colors[ImGuiCol_Text] = p.text_primary;
+    style.Colors[ImGuiCol_TextDisabled] = p.text_secondary;
+    style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    style.Colors[ImGuiCol_ScrollbarGrab] = p.border;
+    style.Colors[ImGuiCol_ScrollbarGrabHovered] = p.text_muted;
+    style.Colors[ImGuiCol_ScrollbarGrabActive] = p.accent;
+
+    style.ScaleAllSizes(std::clamp(scale, 0.85f, 1.5f));
 }
 
 } // namespace
 
-DesktopApp::DesktopApp()
-{
-}
+DesktopApp::DesktopApp() = default;
 
 DesktopApp::~DesktopApp()
 {
     shutdown();
+}
+
+void DesktopApp::loadFonts(float dpi_scale)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+
+    const float scale = std::clamp(dpi_scale, 1.0f, 3.0f);
+
+    static const char* const kSansCandidates[] = {
+#if defined(__APPLE__)
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+#elif defined(_WIN32)
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+#else
+        "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+#endif
+    };
+    static const char* const kCjkCandidates[] = {
+#if defined(__APPLE__)
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+#elif defined(_WIN32)
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+#else
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+#endif
+    };
+    static const char* const kMonoCandidates[] = {
+#if defined(__APPLE__)
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+#elif defined(_WIN32)
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/lucon.ttf",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+#endif
+    };
+
+    const char* sans_path = findFirstExistingFont(kSansCandidates, IM_ARRAYSIZE(kSansCandidates));
+    const char* cjk_path = findFirstExistingFont(kCjkCandidates, IM_ARRAYSIZE(kCjkCandidates));
+    const char* mono_path = findFirstExistingFont(kMonoCandidates, IM_ARRAYSIZE(kMonoCandidates));
+
+    static ImVector<ImWchar> latin_ranges;
+    static ImVector<ImWchar> cjk_ranges;
+    static ImVector<ImWchar> hero_ranges;
+    if (latin_ranges.empty()) {
+        ImFontGlyphRangesBuilder lb;
+        lb.AddRanges(io.Fonts->GetGlyphRangesDefault());
+        static const ImWchar kExtraPunct[] = {
+            0x00B0, 0x00B7, // degree, micro, middle dot
+            0x2010, 0x203A, // dashes, quotes, ellipsis, guillemets
+            0x2190, 0x2193, // arrows
+            0x2212, 0x2212, // minus sign
+            0x25CF, 0x25CF, // bullet
+            0x2605, 0x2606, // stars
+            0,
+        };
+        lb.AddRanges(kExtraPunct);
+        lb.BuildRanges(&latin_ranges);
+
+        ImFontGlyphRangesBuilder cb;
+        cb.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
+        cb.AddRanges(kExtraPunct);
+        cb.BuildRanges(&cjk_ranges);
+
+        ImFontGlyphRangesBuilder hb;
+        hb.AddText("0123456789.-+MHzkHz ");
+        hb.BuildRanges(&hero_ranges);
+    }
+
+    auto addWithCjk = [&](const char* base_path, float px, bool merge_cjk) -> ImFont* {
+        ImFontConfig cfg;
+        cfg.OversampleH = 2;
+        cfg.OversampleV = 2;
+        cfg.PixelSnapH = true;
+        ImFont* font = nullptr;
+        if (base_path != nullptr) {
+            font = io.Fonts->AddFontFromFileTTF(base_path, px * scale, &cfg, latin_ranges.Data);
+        } else if (cjk_path != nullptr) {
+            font = io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &cfg, cjk_ranges.Data);
+            return font;
+        } else {
+            font = io.Fonts->AddFontDefault(&cfg);
+        }
+        if (merge_cjk && cjk_path != nullptr && font != nullptr) {
+            ImFontConfig cjk_cfg;
+            cjk_cfg.MergeMode = true;
+            cjk_cfg.OversampleH = 2;
+            cjk_cfg.OversampleV = 1;
+            cjk_cfg.PixelSnapH = true;
+            io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &cjk_cfg, cjk_ranges.Data);
+        }
+        return font;
+    };
+
+    // Keep full CJK atlas comfortably within GPU texture limits on HiDPI displays.
+    io.Fonts->TexDesiredWidth = 4096;
+    font_ui_ = addWithCjk(sans_path, 15.0f, true);
+    font_label_ = addWithCjk(sans_path, 13.0f, true);
+    font_mono_ = addWithCjk(mono_path ? mono_path : sans_path, 13.5f, false);
+
+    {
+        ImFontConfig hero_cfg;
+        hero_cfg.OversampleH = 2;
+        hero_cfg.OversampleV = 2;
+        hero_cfg.PixelSnapH = true;
+        const char* hero_path = mono_path ? mono_path : sans_path;
+        if (hero_path != nullptr) {
+            font_freq_hero_ = io.Fonts->AddFontFromFileTTF(
+                hero_path, 44.0f * scale, &hero_cfg, hero_ranges.Data);
+        } else {
+            font_freq_hero_ = font_ui_;
+        }
+    }
+
+    io.FontDefault = font_ui_;
+    io.Fonts->Build();
 }
 
 bool DesktopApp::init(const char* title, int width, int height)
@@ -425,29 +740,37 @@ bool DesktopApp::init(const char* title, int width, int height)
     SDL_GL_MakeCurrent(window_, gl_context_);
     SDL_GL_SetSwapInterval(1);
 
+    int win_w = width, win_h = height;
+    int draw_w = width, draw_h = height;
+    SDL_GetWindowSize(window_, &win_w, &win_h);
+    SDL_GL_GetDrawableSize(window_, &draw_w, &draw_h);
+    dpi_scale_ = win_w > 0 ? std::clamp(static_cast<float>(draw_w) / static_cast<float>(win_w),
+                                        1.0f, 3.0f)
+                           : 1.0f;
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     loadUiPrefs();
+    loadFonts(dpi_scale_);
     applyUiStyle();
     ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_);
     ImGui_ImplOpenGL3_Init("#version 150");
 
     audio::loadAudioPreferences("tef-console-audio.cfg", &audio_prefs_);
     favorites_.load("tef-console-favorites.json");
+    server_profiles_.load("tef-console-servers.json");
+    if (!server_profiles_.profiles().empty()) {
+        selected_server_index_ = 0;
+    }
+
     monitor_enabled_ = audio_prefs_.monitor_enabled;
     monitor_volume_ = audio_prefs_.monitor_volume;
     engine_.audio().setMonitorEnabled(monitor_enabled_);
     engine_.audio().setMonitorVolume(monitor_volume_);
     refreshDevices();
-    ports_ = io::listSerialPorts();
-    if (!ports_.empty()) {
-        port_index_ = 0;
-        std::snprintf(port_input_, sizeof(port_input_), "%s", ports_[0].c_str());
-    } else {
-        std::snprintf(port_input_, sizeof(port_input_), "%s", "/dev/cu.usbmodem0001");
-    }
+    refreshSerialPorts();
 
     auto snap = engine_.radio().snapshot();
     freq_khz_ = static_cast<int>(snap.freq_khz);
@@ -467,8 +790,32 @@ bool DesktopApp::init(const char* title, int width, int height)
     return true;
 }
 
+void DesktopApp::refreshSerialPorts()
+{
+    ports_ = io::listSerialPorts();
+    std::stable_sort(ports_.begin(), ports_.end(),
+                     [](const std::string& a, const std::string& b) {
+                         return portPriority(a) < portPriority(b);
+                     });
+    if (!ports_.empty()) {
+        if (port_index_ < 0 || port_index_ >= static_cast<int>(ports_.size())) {
+            port_index_ = 0;
+        }
+        if (!custom_port_mode_) {
+            std::snprintf(port_input_, sizeof(port_input_), "%s",
+                          ports_[static_cast<size_t>(port_index_)].c_str());
+        }
+    } else {
+        port_index_ = -1;
+        if (port_input_[0] == '\0') {
+            std::snprintf(port_input_, sizeof(port_input_), "%s", "/dev/cu.usbmodem0001");
+        }
+    }
+}
+
 void DesktopApp::shutdown()
 {
+    engine_.radio().disconnect();
     if (gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
         if (image_texture_ != 0) {
             glDeleteTextures(1, &image_texture_);
@@ -518,11 +865,13 @@ void DesktopApp::loadUiPrefs()
             ui_chinese_ = value == "zh";
         } else if (key == "theme") {
             ui_light_ = value == "light";
+        } else if (key == "conn_mode") {
+            conn_mode_ = (value == "tcp") ? 1 : 0;
         } else if (key == "scale") {
             char* endp = nullptr;
             const double v = std::strtod(value.c_str(), &endp);
             if (endp != nullptr && *endp == '\0' && std::isfinite(v)) {
-                ui_scale_ = static_cast<float>(std::clamp(v, 0.8, 1.6));
+                ui_scale_ = static_cast<float>(std::clamp(v, 0.85, 1.5));
             }
         }
     }
@@ -536,51 +885,117 @@ void DesktopApp::saveUiPrefs()
     }
     out << "language=" << (ui_chinese_ ? "zh" : "en") << "\n";
     out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
+    out << "conn_mode=" << (conn_mode_ == 1 ? "tcp" : "serial") << "\n";
     out << "scale=" << ui_scale_ << "\n";
 }
 
 void DesktopApp::applyUiStyle()
 {
     applyUiStyleImpl(ImGui::GetStyle(), ui_light_, ui_scale_);
-    ImGui::GetIO().FontGlobalScale = ui_scale_;
+    ImGui::GetIO().FontGlobalScale = ui_scale_ / std::max(1.0f, dpi_scale_);
 }
 
-void DesktopApp::drawAboutModal()
+void DesktopApp::saveFavorites()
 {
-    if (about_open_requested_) {
-        ImGui::OpenPopup("About TEF668X Console");
-        about_open_requested_ = false;
+    if (!favorites_.save("tef-console-favorites.json")) {
+        status_message_ = tr("Failed to save favorites", "保存收藏夹失败");
     }
-    if (ImGui::BeginPopupModal("About TEF668X Console", nullptr,
-                               ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.65f, 1.0f), "TEF668X Console 0.1.0");
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", tr(
-            "Native cross-platform companion for the TEF668X FMDX/XDR firmware: full legacy + V3 @ protocol, stereo audio capture/monitor/recording with mute-pause gate, RDS history, interactive spectral scan, GL-texture spectrum/waterfall, favorites, offline callsign/DXCC lookup, and host decoders (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8/DRM30 front-end).",
-            "TEF668X FMDX/XDR 固件原生跨平台上位机：完整 legacy + V3 @ 协议、立体声采集/监听/带门限录音、RDS 历史、交互扫描图、GL 纹理频谱瀑布、收藏夹、离线呼号/DXCC 查询，以及主机端解码器（CW、RTTY、PSK31、NAVTEX、APRS、SSTV、WEFAX、WSPR、FT8、DRM30 前端）。"));
-        ImGui::Separator();
-        ImGui::TextUnformatted(tr("Keyboard shortcuts", "快捷键"));
-        ImGui::BulletText("%s", tr("F1: About / shortcuts", "F1: 关于 / 快捷键"));
-        ImGui::BulletText("%s", tr("F2: Start / stop audio capture", "F2: 开始/停止音频采集"));
-        ImGui::BulletText("%s", tr("F5: Start / stop scan", "F5: 开始/停止扫描"));
-        ImGui::BulletText("%s", tr("F6: Start / stop recording", "F6: 开始/停止录音"));
-        ImGui::BulletText("%s", tr("M: Mute / unmute monitor", "M: 静音/取消静音监听"));
-        ImGui::BulletText("%s", tr("[ / ]: Tune down / up by step", "[ / ]: 按步进减/增频率"));
-        ImGui::BulletText("%s", tr("Ctrl+L: Toggle dark / light theme", "Ctrl+L: 切换深色/浅色主题"));
-        ImGui::BulletText("%s", tr("Ctrl+G: Toggle English / Chinese UI", "Ctrl+G: 切换英文/中文界面"));
-        ImGui::Separator();
-        ImGui::TextUnformatted(tr("Credits", "致谢"));
-        ImGui::BulletText("Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT)");
-        ImGui::BulletText("%s", tr("AD1C country-files callsign/DXCC prefix data",
-                                   "AD1C country-files 呼号/DXCC 前缀数据"));
-        ImGui::BulletText("%s", tr("Architecture conventions: OnAir, DTV Viewer; reference web console",
-                                   "架构参考：OnAir、DTV Viewer 与参考网页版控制台"));
-        ImGui::TextUnformatted(tr("License: GPL-3.0 (repository)", "许可证：GPL-3.0（仓库）"));
-        if (ImGui::Button(tr("Close", "关闭"))) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
+}
+
+void DesktopApp::saveServerProfiles()
+{
+    if (!server_profiles_.save("tef-console-servers.json", true)) {
+        status_message_ = tr("Failed to save server profiles", "保存服务器配置失败");
     }
+}
+
+void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
+{
+    engine::TcpConnectOptions opts;
+    opts.host = profile.host;
+    opts.port = profile.port;
+    opts.password = profile.password;
+    opts.guest_only = profile.guest_only;
+    opts.auto_reconnect = profile.auto_reconnect;
+    opts.profile_id = profile.id;
+    opts.profile_name = profile.name;
+
+    active_tcp_profile_id_ = profile.id;
+    active_tcp_host_ = profile.host;
+    active_tcp_port_ = profile.port;
+    active_tcp_password_ = profile.password;
+    active_tcp_guest_ = profile.guest_only;
+    active_tcp_auto_reconnect_ = profile.auto_reconnect;
+
+    if (!engine_.radio().connectTcp(opts)) {
+        status_message_ = std::string(tr("TCP connect failed: ", "TCP 连接失败: ")) +
+                          engine_.radio().lastError();
+    } else {
+        status_message_.clear();
+    }
+}
+
+void DesktopApp::connectSelectedServer()
+{
+    const auto& profiles = server_profiles_.profiles();
+    if (selected_server_index_ >= 0 &&
+        selected_server_index_ < static_cast<int>(profiles.size())) {
+        connectServerProfile(profiles[static_cast<size_t>(selected_server_index_)]);
+        return;
+    }
+    std::string host;
+    uint16_t port = 7373;
+    if (!io::TcpTransport::parseEndpoint(quick_tcp_endpoint_, &host, &port, 7373)) {
+        status_message_ = tr("Invalid host:port", "无效的 host:port 地址");
+        return;
+    }
+    engine::ServerProfile tmp;
+    tmp.name = host + ":" + std::to_string(port);
+    tmp.host = host;
+    tmp.port = port;
+    tmp.password = quick_tcp_password_;
+    tmp.guest_only = quick_tcp_guest_;
+    tmp.auto_reconnect = quick_tcp_auto_reconnect_;
+    connectServerProfile(tmp);
+}
+
+void DesktopApp::stepTune(int direction)
+{
+    if (radio_.auth_role == engine::AuthRole::Guest) {
+        return;
+    }
+    const int step_khz =
+        std::max(1, static_cast<int>(radio_.step_hz >= 1000 ? radio_.step_hz / 1000
+                                                            : (radio_.step_khz > 0 ? radio_.step_khz : 100)));
+    const int nf = std::clamp(freq_khz_ + direction * step_khz, 1, 327100);
+    freq_khz_ = nf;
+    last_snapshot_freq_ = nf;
+    has_last_snapshot_freq_ = true;
+    engine_.radio().setExtTuneHz(static_cast<uint32_t>(nf) * 1000U);
+}
+
+void DesktopApp::applyFrequencyInputText(const std::string& raw)
+{
+    char* endp = nullptr;
+    const double v = std::strtod(raw.c_str(), &endp);
+    if (endp == raw.c_str() || !std::isfinite(v) || v <= 0.0) {
+        return;
+    }
+    // Smart MHz vs kHz detection: FM/OIRT/AIR or decimal input <= 500 treated as MHz.
+    const bool has_dot = raw.find('.') != std::string::npos;
+    uint32_t hz = 0;
+    if (has_dot || (v < 500.0 && (radio_.band == protocol::Band::FM ||
+                                  radio_.band == protocol::Band::OIRT ||
+                                  radio_.band == protocol::Band::AIR))) {
+        hz = static_cast<uint32_t>(std::llround(v * 1000000.0));
+    } else {
+        hz = static_cast<uint32_t>(std::llround(v * 1000.0));
+    }
+    hz = std::clamp<uint32_t>(hz, 1000U, 327100000U);
+    freq_khz_ = static_cast<int>(hz / 1000U);
+    last_snapshot_freq_ = freq_khz_;
+    has_last_snapshot_freq_ = true;
+    engine_.radio().setExtTuneHz(hz);
 }
 
 void DesktopApp::handleShortcuts()
@@ -650,19 +1065,11 @@ void DesktopApp::handleShortcuts()
         audio_prefs_.monitor_enabled = monitor_enabled_;
         persistAudioPrefs();
     }
-    const int step = std::max(1, static_cast<int>(radio_.step_khz > 0 ? radio_.step_khz : 1));
-    auto stepTune = [&](int delta) {
-        const int nf = std::clamp(freq_khz_ + delta, 1, 327100);
-        freq_khz_ = nf;
-        last_snapshot_freq_ = nf;
-        has_last_snapshot_freq_ = true;
-        engine_.radio().setExtTuneHz(static_cast<uint32_t>(nf) * 1000U);
-    };
     if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) {
-        stepTune(-step);
+        stepTune(-1);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) {
-        stepTune(step);
+        stepTune(1);
     }
 }
 
@@ -726,17 +1133,20 @@ void DesktopApp::persistAudioPrefs()
 
 void DesktopApp::applyHandshakeDefaults()
 {
+    if (radio_.auth_role == engine::AuthRole::Guest) {
+        return;
+    }
     auto& radio = engine_.radio();
-    // FMDX/XDR firmware dumps T/M/B on handshake; query capabilities and sync
-    // UI-side controls without overwriting the device's current band/frequency.
     radio.requestCapabilities();
-    radio.setVolume(volume_);
-    radio.setDeemphasis(deemphasis_);
-    radio.setAgc(agc_);
-    radio.setOutputMode(output_mode_);
-    radio.setAntenna(antenna_);
-    radio.setSquelch(squelch_);
-    radio.setEqIms(eq_, ims_, nr_);
+    if (radio_.transport_kind != engine::TransportKind::XdrTcp) {
+        radio.setVolume(volume_);
+        radio.setDeemphasis(deemphasis_);
+        radio.setAgc(agc_);
+        radio.setOutputMode(output_mode_);
+        radio.setAntenna(antenna_);
+        radio.setSquelch(squelch_);
+        radio.setEqIms(eq_, ims_, nr_);
+    }
 }
 
 void DesktopApp::pollEngine()
@@ -764,9 +1174,6 @@ void DesktopApp::pollEngine()
                     audio_error_ = "Audio input disconnected: " + snap.input_name;
                 }
             }
-            status_message_ = "Audio devices changed (" +
-                              std::to_string(inputs_.size()) + " in / " +
-                              std::to_string(outputs_.size()) + " out)";
         }
     }
 
@@ -785,7 +1192,6 @@ void DesktopApp::pollEngine()
         }
     }
     if (decoder_auto_save_) {
-        const uint64_t now = nowMs();
         const uint64_t interval =
             static_cast<uint64_t>(std::max(5, decoder_auto_save_sec_)) * 1000U;
         if (last_auto_save_ms_ == 0 || now - last_auto_save_ms_ >= interval) {
@@ -797,9 +1203,14 @@ void DesktopApp::pollEngine()
     }
 
     if (radio_.has_level) {
-        signal_history_.push_back(static_cast<float>(radio_.level_dbf));
+        const float lvl = static_cast<float>(radio_.level_dbf);
+        signal_history_.push_back(lvl);
         while (signal_history_.size() > kHistoryPoints) {
             signal_history_.pop_front();
+        }
+        if (lvl >= smeter_peak_dbf_ || now - smeter_peak_ms_ > 1500U) {
+            smeter_peak_dbf_ = lvl;
+            smeter_peak_ms_ = now;
         }
     }
     audio_history_.push_back(engine_.audioLevelDbfs());
@@ -810,7 +1221,6 @@ void DesktopApp::pollEngine()
     if (has_last_snapshot_freq_ && static_cast<int>(radio_.freq_khz) != last_snapshot_freq_) {
         freq_khz_ = static_cast<int>(radio_.freq_khz);
         last_snapshot_freq_ = freq_khz_;
-        has_last_snapshot_freq_ = true;
     } else if (!has_last_snapshot_freq_) {
         freq_khz_ = static_cast<int>(radio_.freq_khz);
         last_snapshot_freq_ = freq_khz_;
@@ -818,6 +1228,9 @@ void DesktopApp::pollEngine()
     }
     band_index_ = static_cast<int>(radio_.band);
     demod_index_ = engine::signalPresetIndex(radio_.raw_mode, radio_.demod);
+    if (radio_.step_hz > 0) {
+        ext_step_hz_ = static_cast<int>(radio_.step_hz);
+    }
     if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_)) {
         last_mode_for_options_ = static_cast<int>(radio_.mode);
         auto options = protocol::bandwidthOptions(radio_.mode);
@@ -832,6 +1245,13 @@ void DesktopApp::pollEngine()
 
     if (radio_.session_ready && !was_session_ready_) {
         applyHandshakeDefaults();
+        if (radio_.transport_kind == engine::TransportKind::XdrTcp &&
+            !radio_.active_profile_id.empty()) {
+            if (server_profiles_.touchConnected(radio_.active_profile_id, radio_.rtt_ms)) {
+                selected_server_index_ = 0;
+                saveServerProfiles();
+            }
+        }
     }
     was_session_ready_ = radio_.session_ready;
     was_connected_ = radio_.connected;
@@ -839,203 +1259,474 @@ void DesktopApp::pollEngine()
 
 void DesktopApp::drawToolbar()
 {
-    ImGui::BeginChild("toolbar", ImVec2(0, ImGui::GetFrameHeight() + 10.0f),
-                      ImGuiChildFlags_Border);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Port", "端口"));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(250);
-    if (ports_.empty()) {
-        ImGui::InputText("##port", port_input_, sizeof(port_input_));
-    } else {
-        ImGui::Combo("##port", &port_index_, [](void* data, int idx) {
-            auto* list = static_cast<std::vector<std::string>*>(data);
-            return idx >= 0 && idx < static_cast<int>(list->size())
-                       ? (*list)[static_cast<size_t>(idx)].c_str()
-                       : "";
-        }, &ports_, static_cast<int>(ports_.size()));
-        std::snprintf(port_input_, sizeof(port_input_), "%s",
-                      ports_[static_cast<size_t>(port_index_)].c_str());
-    }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(90);
-    ImGui::InputInt("##baud", &baud_, 0, 0);
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Refresh", "刷新"))) {
-        ports_ = io::listSerialPorts();
-        if (!ports_.empty()) {
-            port_index_ = std::clamp(port_index_, 0, static_cast<int>(ports_.size()) - 1);
+    const ThemePalette pal = makePalette(ui_light_);
+    const float bar_h = ImGui::GetFrameHeight() + 14.0f;
+    ImGui::BeginChild("toolbar", ImVec2(0, bar_h), ImGuiChildFlags_Border,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    const bool busy_or_connected =
+        radio_.conn_phase != engine::ConnectionPhase::Disconnected &&
+        radio_.conn_phase != engine::ConnectionPhase::AuthFailed;
+
+    // Transport mode switcher: Serial vs XDR TCP.
+    if (segmentButton(tr("USB/Serial", "串口/USB"), conn_mode_ == 0, pal)) {
+        if (conn_mode_ != 0) {
+            conn_mode_ = 0;
+            saveUiPrefs();
         }
     }
-    ImGui::SameLine();
-    if (!radio_.connected) {
-        if (ImGui::Button(tr("Connect", "连接"))) {
-            std::string err;
-            if (!engine_.radio().connect(port_input_, baud_)) {
-                status_message_ = std::string(tr("Connect failed: ", "连接失败: ")) +
-                                  engine_.radio().lastError();
-            } else {
-                status_message_.clear();
+    ImGui::SameLine(0, 4);
+    if (segmentButton("XDR TCP", conn_mode_ == 1, pal)) {
+        if (conn_mode_ != 1) {
+            conn_mode_ = 1;
+            saveUiPrefs();
+        }
+    }
+    ImGui::SameLine(0, 10);
+
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const bool compact = ImGui::GetIO().DisplaySize.x < 1120.0f;
+
+    if (conn_mode_ == 0) {
+        const float port_w = compact ? 155.0f : 230.0f;
+        ImGui::SetNextItemWidth(port_w);
+        if (ports_.empty() || custom_port_mode_) {
+            ImGui::InputTextWithHint("##port", "/dev/cu.usbmodem...", port_input_, sizeof(port_input_));
+        } else {
+            const int total_items = static_cast<int>(ports_.size()) + 1;
+            const char* preview =
+                (port_index_ >= 0 && port_index_ < static_cast<int>(ports_.size()))
+                    ? ports_[static_cast<size_t>(port_index_)].c_str()
+                    : port_input_;
+            if (ImGui::BeginCombo("##port", preview)) {
+                for (int i = 0; i < static_cast<int>(ports_.size()); ++i) {
+                    const bool is_sel = (i == port_index_);
+                    if (ImGui::Selectable(ports_[static_cast<size_t>(i)].c_str(), is_sel)) {
+                        port_index_ = i;
+                        custom_port_mode_ = false;
+                        std::snprintf(port_input_, sizeof(port_input_), "%s",
+                                      ports_[static_cast<size_t>(i)].c_str());
+                    }
+                }
+                ImGui::Separator();
+                if (ImGui::Selectable(tr("Custom path...", "自定义端口路径..."), false)) {
+                    custom_port_mode_ = true;
+                }
+                ImGui::EndCombo();
+            }
+            (void)total_items;
+        }
+        ImGui::SameLine(0, 4);
+        if (!compact) {
+            ImGui::SetNextItemWidth(74.0f);
+            ImGui::InputInt("##baud", &baud_, 0, 0);
+            ImGui::SameLine(0, 4);
+        }
+        if (ImGui::Button(tr("Refresh", "刷新"))) {
+            custom_port_mode_ = false;
+            refreshSerialPorts();
+        }
+        ImGui::SameLine(0, 6);
+        if (!busy_or_connected) {
+            if (primaryButton(tr("Connect", "连接"), pal)) {
+                engine_.radio().setTransport(nullptr);
+                if (!engine_.radio().connect(port_input_, baud_)) {
+                    status_message_ = std::string(tr("Connect failed: ", "连接失败: ")) +
+                                      engine_.radio().lastError();
+                } else {
+                    status_message_.clear();
+                }
+            }
+        } else {
+            if (ImGui::Button(tr("Disconnect", "断开"))) {
+                engine_.radio().disconnect();
             }
         }
     } else {
-        if (ImGui::Button(tr("Disconnect", "断开"))) {
-            engine_.radio().disconnect();
+        const auto& profiles = server_profiles_.profiles();
+        const int quick_idx = static_cast<int>(profiles.size());
+        selected_server_index_ = std::clamp(selected_server_index_, 0, quick_idx);
+
+        const float sel_w = compact ? 165.0f : 230.0f;
+        ImGui::SetNextItemWidth(sel_w);
+        std::string preview;
+        if (selected_server_index_ < quick_idx) {
+            const auto& p = profiles[static_cast<size_t>(selected_server_index_)];
+            preview = p.name + " (" + p.host + ":" + std::to_string(p.port) + ")";
+        } else {
+            preview = tr("Quick host:port...", "快速直连 host:port...");
+        }
+        if (ImGui::BeginCombo("##server_sel", preview.c_str())) {
+            for (int i = 0; i < quick_idx; ++i) {
+                const auto& p = profiles[static_cast<size_t>(i)];
+                std::string label = p.name + "  [" + p.host + ":" + std::to_string(p.port) + "]";
+                if (p.guest_only) {
+                    label += " GUEST";
+                }
+                if (ImGui::Selectable(label.c_str(), selected_server_index_ == i)) {
+                    selected_server_index_ = i;
+                }
+            }
+            if (quick_idx > 0) {
+                ImGui::Separator();
+            }
+            if (ImGui::Selectable(tr("Quick connect (host:port)", "快速直连 (host:port)"),
+                                  selected_server_index_ == quick_idx)) {
+                selected_server_index_ = quick_idx;
+            }
+            ImGui::EndCombo();
+        }
+        if (selected_server_index_ == quick_idx) {
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(compact ? 118.0f : 155.0f);
+            if (ImGui::InputTextWithHint("##quick_ep", "192.168.1.50:7373",
+                                         quick_tcp_endpoint_, sizeof(quick_tcp_endpoint_),
+                                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+                connectSelectedServer();
+            }
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button(tr("Servers", "服务器"))) {
+            server_modal_open_requested_ = true;
+        }
+        ImGui::SameLine(0, 6);
+        if (!busy_or_connected) {
+            if (primaryButton(tr("Connect", "连接"), pal)) {
+                connectSelectedServer();
+            }
+        } else if (radio_.conn_phase == engine::ConnectionPhase::Connecting ||
+                   radio_.conn_phase == engine::ConnectionPhase::Authenticating ||
+                   radio_.conn_phase == engine::ConnectionPhase::Reconnecting) {
+            if (ImGui::Button(tr("Cancel", "取消"))) {
+                engine_.radio().cancelReconnect();
+            }
+        } else {
+            if (ImGui::Button(tr("Disconnect", "断开"))) {
+                engine_.radio().disconnect();
+            }
         }
     }
-    ImGui::SameLine();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    dl->AddCircleFilled(ImVec2(pos.x + 7, pos.y + ImGui::GetTextLineHeight() * 0.5f), 5.0f,
-                        radio_.session_ready ? IM_COL32(58, 210, 159, 255)
-                                             : (radio_.connected ? IM_COL32(241, 196, 15, 255)
-                                                                 : IM_COL32(231, 76, 60, 255)));
-    ImGui::Dummy(ImVec2(16, ImGui::GetTextLineHeight()));
-    ImGui::SameLine();
-    if (radio_.session_ready) {
-        ImGui::Text("%s  %s  %s", tr("Connected", "已连接"), protocol::modeName(radio_.mode),
-                    protocol::stereoName(radio_.stereo));
-    } else if (radio_.connected) {
-        ImGui::TextUnformatted(tr("Connected (waiting for OK)", "已连接（等待 OK）"));
-    } else {
-        ImGui::TextUnformatted(tr("Disconnected", "未连接"));
+
+    // Connection health pill.
+    ImGui::SameLine(0, 10);
+    ImU32 dot_col = pal.u32_axis;
+    std::string health_text;
+    switch (radio_.conn_phase) {
+    case engine::ConnectionPhase::Ready:
+        dot_col = radio_.auth_role == engine::AuthRole::Guest ? pal.u32_warn : pal.u32_good;
+        if (radio_.transport_kind == engine::TransportKind::XdrTcp) {
+            health_text = "TCP";
+            if (radio_.rtt_ms >= 0) {
+                health_text += " " + std::to_string(radio_.rtt_ms) + "ms";
+            }
+            const int total_u = radio_.online_auth + radio_.online_guest;
+            if (total_u > 0) {
+                health_text += " · " + std::to_string(total_u) + tr(" online", " 在线");
+            }
+            if (radio_.auth_role == engine::AuthRole::Guest) {
+                health_text += tr(" · Guest", " · 访客");
+            }
+        } else {
+            health_text = radio_.chip_model.empty()
+                              ? std::string(tr("Ready", "已就绪"))
+                              : (std::string(tr("Ready · ", "已就绪 · ")) + radio_.chip_model);
+        }
+        break;
+    case engine::ConnectionPhase::Connecting:
+        dot_col = pal.u32_accent;
+        health_text = tr("Connecting...", "连接中...");
+        break;
+    case engine::ConnectionPhase::Authenticating:
+        dot_col = pal.u32_accent;
+        health_text = tr("Authenticating...", "SHA-1 认证中...");
+        break;
+    case engine::ConnectionPhase::Handshaking:
+        dot_col = pal.u32_warn;
+        health_text = tr("Handshaking...", "握手中...");
+        break;
+    case engine::ConnectionPhase::Reconnecting:
+        dot_col = pal.u32_warn;
+        health_text = tr("Reconnecting", "重连中");
+        break;
+    case engine::ConnectionPhase::AuthFailed:
+        dot_col = pal.u32_danger;
+        health_text = tr("Auth failed", "认证失败");
+        break;
+    case engine::ConnectionPhase::Disconnected:
+    default:
+        dot_col = pal.u32_axis;
+        health_text = tr("Standby", "待机未连");
+        break;
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton(ui_chinese_ ? "EN" : "中文")) {
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 pill_pos = ImGui::GetCursorScreenPos();
+    const float pill_h = ImGui::GetFrameHeight();
+    const ImVec2 ts = ImGui::CalcTextSize(health_text.c_str());
+    const float pill_w = ts.x + 26.0f;
+    dl->AddRectFilled(pill_pos, ImVec2(pill_pos.x + pill_w, pill_pos.y + pill_h),
+                      pal.u32_inset, pill_h * 0.5f);
+    dl->AddRect(pill_pos, ImVec2(pill_pos.x + pill_w, pill_pos.y + pill_h),
+                pal.u32_border, pill_h * 0.5f);
+    dl->AddCircleFilled(ImVec2(pill_pos.x + 11.0f, pill_pos.y + pill_h * 0.5f), 4.0f, dot_col);
+    dl->AddText(ImVec2(pill_pos.x + 20.0f, pill_pos.y + (pill_h - ts.y) * 0.5f),
+                pal.u32_text_primary, health_text.c_str());
+    ImGui::Dummy(ImVec2(pill_w, pill_h));
+    if (ImGui::IsItemHovered() && !radio_.endpoint_label.empty()) {
+        ImGui::SetTooltip("%s\n%s: %s\nRTT: %d ms  RX age: %d ms",
+                          radio_.endpoint_label.c_str(),
+                          tr("Phase", "状态"),
+                          engine::connectionPhaseName(radio_.conn_phase),
+                          radio_.rtt_ms, radio_.last_rx_age_ms);
+    }
+
+    // Right-aligned utility controls.
+    const float right_group_w = compact ? 186.0f : 238.0f;
+    const float right_x = ImGui::GetWindowContentRegionMax().x - right_group_w;
+    if (right_x > ImGui::GetCursorPosX() + 8.0f) {
+        ImGui::SameLine(right_x);
+    } else {
+        ImGui::SameLine(0, 8);
+    }
+
+    if (ImGui::Button(ui_chinese_ ? "EN" : "中文")) {
         ui_chinese_ = !ui_chinese_;
         saveUiPrefs();
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton(ui_light_ ? tr("Dark", "深色") : tr("Light", "浅色"))) {
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(ui_light_ ? tr("Dark", "深色") : tr("Light", "浅色"))) {
         ui_light_ = !ui_light_;
         applyUiStyle();
         saveUiPrefs();
     }
-    static const float kScales[] = {0.85f, 1.0f, 1.15f, 1.3f, 1.5f};
-    static const char* const kScaleNames[] = {"85%", "100%", "115%", "130%", "150%"};
-    int scale_index = 1;
-    for (int i = 0; i < 5; ++i) {
-        if (std::fabs(kScales[i] - ui_scale_) < std::fabs(kScales[scale_index] - ui_scale_)) {
-            scale_index = i;
+    if (!compact) {
+        static const float kScales[] = {0.85f, 1.0f, 1.15f, 1.3f, 1.5f};
+        static const char* const kScaleNames[] = {"85%", "100%", "115%", "130%", "150%"};
+        int scale_index = 1;
+        for (int i = 0; i < 5; ++i) {
+            if (std::fabs(kScales[i] - ui_scale_) < std::fabs(kScales[scale_index] - ui_scale_)) {
+                scale_index = i;
+            }
+        }
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(66.0f);
+        if (ImGui::Combo("##uiscale", &scale_index, kScaleNames, 5)) {
+            ui_scale_ = kScales[scale_index];
+            applyUiStyle();
+            saveUiPrefs();
         }
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(70);
-    if (ImGui::Combo("##uiscale", &scale_index, kScaleNames, 5)) {
-        ui_scale_ = kScales[scale_index];
-        applyUiStyle();
-        saveUiPrefs();
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton(tr("About", "关于"))) {
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button("?")) {
         about_open_requested_ = true;
     }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s (F1)", tr("About & shortcuts", "关于与快捷键"));
+    }
+
+    (void)avail_w;
     ImGui::EndChild();
 }
 
-void DesktopApp::drawLevelLine(const std::deque<float>& values, float min_v, float max_v,
-                               const char* id, float height, unsigned int color)
+void DesktopApp::drawConnectionBanner()
 {
-    ImVec2 size(ImGui::GetContentRegionAvail().x, height);
-    if (size.x < 10.0f) {
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool is_auth_fail = radio_.conn_phase == engine::ConnectionPhase::AuthFailed;
+    const bool is_guest =
+        radio_.session_ready && radio_.auth_role == engine::AuthRole::Guest;
+    const bool is_reconnecting = radio_.conn_phase == engine::ConnectionPhase::Reconnecting;
+    const bool is_stalled = radio_.stream_stalled;
+    const bool has_status = !status_message_.empty();
+
+    if (!is_auth_fail && !is_guest && !is_reconnecting && !is_stalled && !has_status) {
         return;
     }
+
+    ImVec4 bg = pal.accent_soft;
+    ImVec4 border = pal.accent;
+    if (is_auth_fail) {
+        bg = ImVec4(pal.danger.x, pal.danger.y, pal.danger.z, 0.16f);
+        border = pal.danger;
+    } else if (is_guest || is_reconnecting || is_stalled) {
+        bg = ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.16f);
+        border = pal.warn;
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
+    ImGui::PushStyleColor(ImGuiCol_Border, border);
+    ImGui::BeginChild("conn_banner", ImVec2(0, ImGui::GetFrameHeight() + 10.0f),
+                      ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar);
+    ImGui::AlignTextToFramePadding();
+
+    if (is_auth_fail) {
+        ImGui::TextColored(pal.danger, "%s: %s",
+                           tr("Authentication failed", "密码认证失败"),
+                           tr("Server rejected SHA-1 password (a0). Auto-reconnect halted.",
+                              "服务器拒绝认证（a0），已停止自动重试。"));
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Edit Server / Password", "修改服务器密码"))) {
+            server_modal_open_requested_ = true;
+        }
+    } else if (is_reconnecting) {
+        ImGui::TextColored(pal.warn, "%s · %.1fs (%s #%d)  %s",
+                           tr("Connection lost, reconnecting in", "连接中断，自动重连倒计时"),
+                           static_cast<double>(std::max(0, radio_.reconnect_in_ms)) / 1000.0,
+                           tr("attempt", "第"), radio_.reconnect_attempt,
+                           radio_.last_error.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Retry Now", "立即重连"))) {
+            engine_.radio().reconnectNow();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Stop", "停止"))) {
+            engine_.radio().cancelReconnect();
+        }
+    } else if (is_guest) {
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("Guest read-only mode (a1) - frequency & receiver controls are locked.",
+                              "访客只读模式（a1）— 当前仅可监测频率/信号/RDS，写控制已锁定。"));
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Switch Account", "切换密码认证"))) {
+            server_modal_open_requested_ = true;
+        }
+    } else if (is_stalled) {
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("TCP data stream stalled - checking peer health...",
+                              "TCP 数据流停滞 — 正在检测对端健康度..."));
+    } else if (has_status) {
+        ImGui::TextUnformatted(status_message_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Dismiss", "关闭"))) {
+            status_message_.clear();
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
+void DesktopApp::drawSMeter(float level_dbf, bool has_level, float peak_dbf, float width)
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    const float h = 34.0f;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(size);
+    ImGui::Dummy(ImVec2(width, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImU32 bg = IM_COL32(12, 16, 20, 255);
-    const ImU32 grid = IM_COL32(40, 48, 56, 180);
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), bg, 4.0f);
-    dl->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), grid, 4.0f);
-    for (int i = 1; i < 4; ++i) {
-        float y = p0.y + size.y * static_cast<float>(i) / 4.0f;
-        dl->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + size.x, y), grid);
+
+    constexpr int kSegs = 24;
+    const float bar_h = 14.0f;
+    const float gap = 2.0f;
+    const float seg_w = std::max(2.0f, (width - gap * (kSegs - 1)) / static_cast<float>(kSegs));
+    const float norm = has_level ? levelToNorm(level_dbf, -10.0f, 80.0f) : 0.0f;
+    const float peak_norm = has_level ? levelToNorm(peak_dbf, -10.0f, 80.0f) : -1.0f;
+    const int lit = static_cast<int>(std::round(norm * kSegs));
+    const int peak_seg = peak_norm > 0.01f ? std::clamp(static_cast<int>(std::round(peak_norm * kSegs)) - 1, 0, kSegs - 1) : -1;
+
+    for (int i = 0; i < kSegs; ++i) {
+        const float x0 = p0.x + static_cast<float>(i) * (seg_w + gap);
+        const float x1 = x0 + seg_w;
+        ImU32 col = pal.u32_muted_seg;
+        if (i < lit) {
+            if (i >= 20) col = pal.u32_warn;
+            else if (i >= 12) col = pal.u32_good;
+            else col = pal.u32_accent;
+        } else if (i == peak_seg) {
+            col = pal.u32_warn;
+        }
+        dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p0.y + bar_h), col, 2.0f);
     }
-    if (values.size() < 2) {
-        dl->AddText(ImVec2(p0.x + 8, p0.y + 6), IM_COL32(110, 122, 134, 255), id);
-        return;
+
+    // Scale labels: 0 / 20 / 40 / 60 / 80 dBf.
+    if (font_label_ != nullptr) {
+        ImGui::PushFont(font_label_);
     }
-    const size_t count = values.size();
-    for (size_t i = 1; i < count; ++i) {
-        float x0 = p0.x + size.x * static_cast<float>(i - 1) / static_cast<float>(count - 1);
-        float x1 = p0.x + size.x * static_cast<float>(i) / static_cast<float>(count - 1);
-        float y0 = p0.y + size.y * (1.0f - levelToNorm(values[i - 1], min_v, max_v));
-        float y1 = p0.y + size.y * (1.0f - levelToNorm(values[i], min_v, max_v));
-        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), color, 1.6f);
+    static const int kTicks[] = {0, 20, 40, 60, 80};
+    for (int tick : kTicks) {
+        const float t = levelToNorm(static_cast<float>(tick), -10.0f, 80.0f);
+        const float tx = p0.x + t * width;
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%d", tick);
+        const ImVec2 ts = ImGui::CalcTextSize(buf);
+        const float lx = std::clamp(tx - ts.x * 0.5f, p0.x, p0.x + width - ts.x);
+        dl->AddText(ImVec2(lx, p0.y + bar_h + 3.0f), pal.u32_axis, buf);
+    }
+    if (font_label_ != nullptr) {
+        ImGui::PopFont();
     }
 }
 
-void DesktopApp::drawTunerPanel()
+void DesktopApp::drawMiniBar(const char* label, float value_0_100, float width)
 {
-    auto& radio = engine_.radio();
-    ImGui::SeparatorText(tr("FMDX / XDR Tuner", "FMDX / XDR 调谐器"));
+    const ThemePalette pal = makePalette(ui_light_);
+    const float h = 16.0f;
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(width, h));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    static const protocol::Band k_bands[] = {
-        protocol::Band::FM, protocol::Band::LW, protocol::Band::MW,
-        protocol::Band::SW, protocol::Band::OIRT, protocol::Band::AIR,
-    };
-    static const char* const k_band_names[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
-    if (ImGui::Combo(tr("Band", "波段"), &band_index_, k_band_names, IM_ARRAYSIZE(k_band_names))) {
-        const protocol::Band new_band = k_bands[band_index_];
-        radio.setExtBand(new_band);
-        const engine::ScanContext ctx =
-            engine::scanContextFor(radio_.demod, new_band, radio_.raw_mode);
-        if (!radio_.scan_active) {
-            scan_from_khz_ = static_cast<int>(ctx.from_khz);
-            scan_to_khz_ = static_cast<int>(ctx.to_khz);
-            scan_step_khz_ = static_cast<int>(ctx.step_khz);
-            scan_view_from_khz_ = 0.0;
-            scan_view_to_khz_ = 0.0;
-        }
-        if (new_band == protocol::Band::AIR) {
-            radio.setExtStep(engine::airBandStepHz());
-            ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
-        }
-        status_message_ = ctx.hint;
+    const float lbl_w = 34.0f;
+    const float val_w = 32.0f;
+    const float bar_x0 = p0.x + lbl_w;
+    const float bar_x1 = std::max(bar_x0 + 20.0f, p0.x + width - val_w);
+    const float bar_y0 = p0.y + 4.0f;
+    const float bar_y1 = p0.y + 12.0f;
+
+    if (font_label_ != nullptr) {
+        ImGui::PushFont(font_label_);
     }
+    dl->AddText(ImVec2(p0.x, p0.y + 1.0f), pal.u32_text_secondary, label);
+    dl->AddRectFilled(ImVec2(bar_x0, bar_y0), ImVec2(bar_x1, bar_y1), pal.u32_muted_seg, 3.0f);
+    const float norm = std::clamp(value_0_100 / 100.0f, 0.0f, 1.0f);
+    if (norm > 0.0f) {
+        ImU32 fill = value_0_100 > 40.0f ? pal.u32_danger
+                   : (value_0_100 > 15.0f ? pal.u32_warn : pal.u32_good);
+        dl->AddRectFilled(ImVec2(bar_x0, bar_y0),
+                          ImVec2(bar_x0 + (bar_x1 - bar_x0) * norm, bar_y1), fill, 3.0f);
+    }
+    char vbuf[16];
+    std::snprintf(vbuf, sizeof(vbuf), "%2.0f%%", std::clamp(value_0_100, 0.0f, 100.0f));
+    dl->AddText(ImVec2(bar_x1 + 5.0f, p0.y + 1.0f), pal.u32_text_primary, vbuf);
+    if (font_label_ != nullptr) {
+        ImGui::PopFont();
+    }
+}
 
-    ImGui::TextDisabled("%s", tr("Signal path (demod / raw)", "信号通路（解调 / 原始）"));
-    const auto& signal_presets = engine::signalPresets();
-    for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
-        if (i > 0 && i % 4 != 0) {
-            ImGui::SameLine();
-        }
-        const engine::SignalPreset& preset = signal_presets[static_cast<size_t>(i)];
-        const bool active = demod_index_ == i;
-        if (active) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.42f, 0.66f, 1.0f));
-        }
-        if (ImGui::Button(preset.label, ImVec2(82, 0))) {
-            demod_index_ = i;
-            if (preset.raw_mode == protocol::RawMode::DISC) {
-                static const protocol::DiscProfile k_profiles[] = {
-                    protocol::DiscProfile::Auto, protocol::DiscProfile::Nfm12,
-                    protocol::DiscProfile::Nfm17, protocol::DiscProfile::Fm28,
-                    protocol::DiscProfile::Fm32, protocol::DiscProfile::Fm36,
-                    protocol::DiscProfile::Fm42, protocol::DiscProfile::Fm48,
-                };
-                disc_profile_index_ = std::clamp(disc_profile_index_, 0, 7);
-                if (k_profiles[disc_profile_index_] == protocol::DiscProfile::Auto) {
-                    (void)radio.sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC));
-                } else {
-                    radio.setExtDisc(k_profiles[disc_profile_index_]);
-                }
-            } else if (preset.raw_mode == protocol::RawMode::IQ) {
-                const std::optional<int> bw = iq_bw_index_ == 0 ? std::optional<int>(12)
-                                                                : std::optional<int>(17);
-                static const int k_offsets[] = {6000, 8000, 12000};
-                iq_offset_index_ = std::clamp(iq_offset_index_, 0, 2);
-                if (iq_mode_index_ == 0) {
-                    radio.enterIqLowif12(bw);
-                } else if (iq_mode_index_ == 1) {
-                    radio.enterIqOffset(k_offsets[iq_offset_index_], bw);
-                } else {
-                    radio.enterIqZeroIf(bw);
-                }
-            } else {
-                radio.setExtMode(preset.demod);
+void DesktopApp::drawHeroDeck()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
+    const bool compact = ImGui::GetIO().DisplaySize.x < 1120.0f;
+    const float hero_h = compact ? 142.0f : 132.0f;
+
+    ImGui::BeginChild("hero_deck", ImVec2(0, hero_h), ImGuiChildFlags_Border,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    if (ImGui::BeginTable("hero_cols", 3, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("mode", ImGuiTableColumnFlags_WidthFixed, compact ? 245.0f : 310.0f);
+        ImGui::TableSetupColumn("freq", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableSetupColumn("meter", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextRow();
+
+        // Column 1: Band & Signal Path tactile keys.
+        ImGui::TableSetColumnIndex(0);
+        ImGui::BeginDisabled(read_only);
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        ImGui::TextColored(pal.text_secondary, "%s", tr("BAND & SIGNAL PATH", "波段与信号通路"));
+        if (font_label_ != nullptr) ImGui::PopFont();
+
+        static const protocol::Band kBands[] = {
+            protocol::Band::FM, protocol::Band::LW, protocol::Band::MW,
+            protocol::Band::SW, protocol::Band::OIRT, protocol::Band::AIR,
+        };
+        static const char* const kBandNames[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
+        const float bw_btn = compact ? 37.0f : 47.0f;
+        for (int i = 0; i < 6; ++i) {
+            if (i > 0) ImGui::SameLine(0, 3);
+            if (segmentButton(kBandNames[i], band_index_ == i, pal, ImVec2(bw_btn, 25.0f))) {
+                band_index_ = i;
+                const protocol::Band nb = kBands[i];
+                engine_.radio().setExtBand(nb);
                 const engine::ScanContext ctx =
-                    engine::scanContextFor(preset.demod, radio_.band, radio_.raw_mode);
+                    engine::scanContextFor(radio_.demod, nb, radio_.raw_mode);
                 if (!radio_.scan_active) {
                     scan_from_khz_ = static_cast<int>(ctx.from_khz);
                     scan_to_khz_ = static_cast<int>(ctx.to_khz);
@@ -1043,726 +1734,234 @@ void DesktopApp::drawTunerPanel()
                     scan_view_from_khz_ = 0.0;
                     scan_view_to_khz_ = 0.0;
                 }
-                status_message_ = ctx.hint;
+                if (nb == protocol::Band::AIR) {
+                    engine_.radio().setExtStep(engine::airBandStepHz());
+                    ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+                }
             }
         }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", preset.group);
-        }
-        if (active) {
-            ImGui::PopStyleColor();
-        }
-    }
-    if (radio_.raw_mode != protocol::RawMode::Off) {
-        ImGui::SameLine();
-        if (ImGui::Button("Exit Raw")) {
-            radio.sendRaw(radio_.raw_mode == protocol::RawMode::IQ
-                              ? protocol::commandExtIqOff()
-                              : protocol::commandExtModeRaw(protocol::RawMode::Off));
-        }
-    }
 
-    ImGui::Spacing();
-    ImGui::SetNextItemWidth(130);
-    if (ImGui::InputInt("kHz", &freq_khz_, 1, 100)) {
-        freq_khz_ = std::max(1, freq_khz_);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Tune", ImVec2(62, 0))) {
-        last_snapshot_freq_ = freq_khz_;
-        radio.setExtTuneHz(static_cast<uint32_t>(freq_khz_) * 1000U);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("<<", ImVec2(34, 0))) {
-        radio.seek(1);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(">>", ImVec2(34, 0))) {
-        radio.seek(2);
-    }
-    {
-        const auto presets = engine::quickTunePresets(radio_.band);
-        if (!presets.empty()) {
-            ImGui::TextDisabled("%s (%s):", tr("Quick tune", "快捷调谐"), protocol::bandName(radio_.band));
-            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
-                const auto& qp = presets[static_cast<size_t>(i)];
-                if (i > 0 && i % 4 != 0) {
-                    ImGui::SameLine();
-                }
-                ImGui::PushID(i);
-                if (ImGui::SmallButton(qp.label)) {
-                    freq_khz_ = static_cast<int>(qp.freq_khz);
-                    last_snapshot_freq_ = freq_khz_;
-                    has_last_snapshot_freq_ = true;
-                    radio.setExtTuneHz(qp.freq_khz * 1000U);
-                    if (radio_.band == protocol::Band::AIR) {
-                        radio.setExtStep(engine::airBandStepHz());
-                        ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+        ImGui::Spacing();
+        const auto& signal_presets = engine::signalPresets();
+        const float dw_btn = compact ? 57.0f : 72.0f;
+        for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
+            if (i > 0 && i % 4 != 0) ImGui::SameLine(0, 4);
+            const auto& preset = signal_presets[static_cast<size_t>(i)];
+            if (segmentButton(preset.label, demod_index_ == i, pal, ImVec2(dw_btn, 26.0f))) {
+                demod_index_ = i;
+                if (preset.raw_mode == protocol::RawMode::DISC) {
+                    (void)engine_.radio().sendRaw(
+                        protocol::commandExtModeRaw(protocol::RawMode::DISC));
+                } else if (preset.raw_mode == protocol::RawMode::IQ) {
+                    engine_.radio().enterIqLowif12(12);
+                } else {
+                    engine_.radio().setExtMode(preset.demod);
+                    const engine::ScanContext ctx =
+                        engine::scanContextFor(preset.demod, radio_.band, radio_.raw_mode);
+                    if (!radio_.scan_active) {
+                        scan_from_khz_ = static_cast<int>(ctx.from_khz);
+                        scan_to_khz_ = static_cast<int>(ctx.to_khz);
+                        scan_step_khz_ = static_cast<int>(ctx.step_khz);
+                        scan_view_from_khz_ = 0.0;
+                        scan_view_to_khz_ = 0.0;
                     }
-                    status_message_ = std::string("Quick tune ") + qp.label;
+                }
+            }
+        }
+        ImGui::EndDisabled();
+
+        // Column 2: Hero 44px Monospace Frequency Readout + Wheel Tune + Controls.
+        ImGui::TableSetColumnIndex(1);
+        const bool is_khz_band =
+            radio_.band == protocol::Band::LW || radio_.band == protocol::Band::MW;
+        char freq_main[32];
+        const char* unit_str = "MHz";
+        if (is_khz_band) {
+            std::snprintf(freq_main, sizeof(freq_main), "%d", freq_khz_);
+            unit_str = "kHz";
+        } else if (radio_.band == protocol::Band::AIR || radio_.band == protocol::Band::SW) {
+            std::snprintf(freq_main, sizeof(freq_main), "%.3f",
+                          static_cast<double>(freq_khz_) / 1000.0);
+        } else {
+            std::snprintf(freq_main, sizeof(freq_main), "%.2f",
+                          static_cast<double>(freq_khz_) / 1000.0);
+        }
+
+        if (freq_editing_) {
+            if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+            ImGui::SetNextItemWidth(220.0f);
+            if (freq_focus_pending_) {
+                ImGui::SetKeyboardFocusHere();
+                freq_focus_pending_ = false;
+            }
+            const bool enter = ImGui::InputText("##freq_edit", freq_edit_buf_,
+                                                sizeof(freq_edit_buf_),
+                                                ImGuiInputTextFlags_EnterReturnsTrue |
+                                                    ImGuiInputTextFlags_AutoSelectAll);
+            ImGui::SameLine();
+            if (enter || primaryButton(tr("Tune", "调谐"), pal)) {
+                applyFrequencyInputText(freq_edit_buf_);
+                freq_editing_ = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(tr("Cancel", "取消")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                freq_editing_ = false;
+            }
+            if (font_mono_ != nullptr) ImGui::PopFont();
+            ImGui::TextColored(pal.text_secondary, "%s",
+                               tr("Enter MHz (e.g. 98.5) or kHz (e.g. 87500)",
+                                  "直接输入 MHz（如 98.5）或 kHz（如 87500）"));
+        } else {
+            const ImVec2 fpos = ImGui::GetCursorScreenPos();
+            if (font_freq_hero_ != nullptr) ImGui::PushFont(font_freq_hero_);
+            const ImVec4 freq_col =
+                radio_.session_ready ? pal.text_primary
+                                     : ImVec4(pal.text_primary.x, pal.text_primary.y,
+                                              pal.text_primary.z, 0.72f);
+            ImGui::TextColored(freq_col, "%s", freq_main);
+            const ImVec2 hero_sz = ImGui::GetItemRectSize();
+            if (font_freq_hero_ != nullptr) ImGui::PopFont();
+
+            ImGui::SameLine(0, 6);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, hero_sz.y - 24.0f));
+            ImGui::TextColored(pal.text_secondary, "%s", unit_str);
+
+            // Click to edit + mouse wheel to step-tune right over the frequency readout.
+            ImGui::SetCursorScreenPos(fpos);
+            ImGui::InvisibleButton("##freq_hit", ImVec2(hero_sz.x + 48.0f, hero_sz.y));
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s",
+                                  tr("Click to enter frequency · Scroll wheel to step tune",
+                                     "单击直接输入频率 · 鼠标滚轮按步进调频"));
+                if (!read_only && ImGui::GetIO().MouseWheel != 0.0f) {
+                    stepTune(ImGui::GetIO().MouseWheel > 0.0f ? 1 : -1);
+                }
+            }
+            if (!read_only && ImGui::IsItemClicked()) {
+                std::snprintf(freq_edit_buf_, sizeof(freq_edit_buf_), "%s", freq_main);
+                freq_editing_ = true;
+                freq_focus_pending_ = true;
+            }
+        }
+
+        // Tuning transport bar: <<  -  [Step]  +  >>  ★ Save
+        ImGui::BeginDisabled(read_only);
+        if (ImGui::Button("<<", ImVec2(34, 26))) engine_.radio().seek(1);
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button("-", ImVec2(30, 26))) stepTune(-1);
+        ImGui::SameLine(0, 4);
+
+        static const int kStepHz[] = {1000, 5000, 8330, 9000, 10000, 50000, 100000, 200000};
+        static const char* const kStepLabels[] = {
+            "1 kHz", "5 kHz", "8.33k", "9 kHz", "10 kHz", "50 kHz", "100 kHz", "200 kHz"};
+        int step_idx = 6;
+        for (int i = 0; i < IM_ARRAYSIZE(kStepHz); ++i) {
+            if (std::abs(kStepHz[i] - ext_step_hz_) < std::abs(kStepHz[step_idx] - ext_step_hz_)) {
+                step_idx = i;
+            }
+        }
+        ImGui::SetNextItemWidth(86.0f);
+        if (ImGui::Combo("##step_sel", &step_idx, kStepLabels, IM_ARRAYSIZE(kStepLabels))) {
+            ext_step_hz_ = kStepHz[step_idx];
+            engine_.radio().setExtStep(static_cast<uint32_t>(ext_step_hz_));
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button("+", ImVec2(30, 26))) stepTune(1);
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button(">>", ImVec2(34, 26))) engine_.radio().seek(2);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button(tr("★ Save", "★ 收藏"))) {
+            engine::FavoriteItem item;
+            item.category = radio_.band == protocol::Band::FM ? "broadcast" : "ham";
+            item.name = radio_.rds.ps.empty() ? "" : radio_.rds.ps;
+            item.freq_khz = static_cast<uint32_t>(std::max(1, freq_khz_));
+            item.demod = radio_.demod;
+            item.bandwidth = radio_.bandwidth;
+            item.narrow_pitch_hz = narrow_pitch_;
+            if (favorites_.addItem(item)) {
+                saveFavorites();
+                status_message_ = tr("Saved to favorites", "已保存到收藏夹");
+            }
+        }
+        ImGui::EndDisabled();
+
+        // Quick tune pills for current band.
+        const auto qpresets = engine::quickTunePresets(radio_.band);
+        if (!qpresets.empty()) {
+            ImGui::BeginDisabled(read_only);
+            if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+            for (int i = 0; i < static_cast<int>(qpresets.size()) && i < 4; ++i) {
+                if (i > 0) ImGui::SameLine(0, 4);
+                ImGui::PushID(i);
+                if (ImGui::SmallButton(qpresets[static_cast<size_t>(i)].label)) {
+                    freq_khz_ = static_cast<int>(qpresets[static_cast<size_t>(i)].freq_khz);
+                    last_snapshot_freq_ = freq_khz_;
+                    engine_.radio().setExtTuneHz(qpresets[static_cast<size_t>(i)].freq_khz * 1000U);
                 }
                 ImGui::PopID();
             }
+            if (font_label_ != nullptr) ImGui::PopFont();
+            ImGui::EndDisabled();
         }
-        const engine::ScanContext ctx =
-            engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
-        ImGui::TextDisabled("%s", ctx.hint);
-    }
-    ImGui::Text("Display: %.3f MHz / %d kHz   Band:%s Demod:%s", static_cast<double>(freq_khz_) / 1000.0,
-                freq_khz_, protocol::bandName(radio_.band), protocol::demodName(radio_.demod));
-    if (radio_.raw_mode != protocol::RawMode::Off) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f), "RAW:%s",
-                           protocol::rawModeName(radio_.raw_mode));
-    }
-    if (radio_.band == protocol::Band::AIR) {
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1.0f),
-                           "AIR 8.33 kHz channel spacing: @STEP %u Hz",
-                           engine::airBandStepHz());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Set 8.33k")) {
-            radio.setExtStep(engine::airBandStepHz());
-            ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
-        }
-    }
 
-    if (radio_.raw_mode == protocol::RawMode::Off) {
-        const auto bw_options = protocol::bandwidthOptionsForDemod(radio_.demod);
-        if (!bw_options.empty()) {
-            int bw_idx = 0;
-            for (int i = 0; i < static_cast<int>(bw_options.size()); ++i) {
-                if (bw_options[static_cast<size_t>(i)].value == radio_.bandwidth) {
-                    bw_idx = i;
-                    break;
-                }
-            }
-            ImGui::SetNextItemWidth(210);
-            if (ImGui::Combo(tr("Bandwidth", "带宽"), &bw_idx, [](void* data, int idx) {
-                    auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
-                    return idx >= 0 && idx < static_cast<int>(list->size())
-                               ? (*list)[static_cast<size_t>(idx)].label
-                               : "";
-                }, const_cast<std::vector<protocol::BandwidthOption>*>(&bw_options),
-                static_cast<int>(bw_options.size()))) {
-                radio.setBandwidth(bw_options[static_cast<size_t>(bw_idx)].value);
-            }
-            const char* bw_hint = "Select demod bandwidth";
-            if (radio_.demod == protocol::Demod::WFM) {
-                bw_hint = "FM: W0 auto / stock wide filters / 28-48 kHz custom narrow";
-            } else if (radio_.demod == protocol::Demod::AM ||
-                       radio_.demod == protocol::Demod::NFM) {
-                bw_hint = "AM/NFM: 14 fixed filters, W0 -> 3 kHz";
-            } else if (radio_.demod == protocol::Demod::SAM) {
-                bw_hint = "SAM: W0 4 kHz / W3000 / W4000 / W6000 / W8000";
-            } else {
-                bw_hint = "USB/LSB/CW/RTTY/PSK: W0 / W200 / W1500 / W2100 / W2700";
-            }
-            ImGui::TextDisabled("%s", bw_hint);
-            if (radio_.bandwidth == 200) {
-                const int suggested = engine::narrowPitchForDemod(
-                    radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
-                ImGui::Text("W200 narrow pitch helper: suggested %d Hz (current %d Hz)",
-                            suggested, narrow_pitch_);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Use suggested N")) {
-                    narrow_pitch_ = suggested;
-                    radio.setNarrowPitch(suggested);
-                }
-            }
-        }
-    }
-
-    ImGui::SetNextItemWidth(-1);
-    ImGui::SliderInt("Volume", &volume_, 0, 100);
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-        radio.setVolume(volume_);
-    }
-    const char* deemphasis_items[] = {"50 us", "75 us", "Off"};
-    if (ImGui::Combo("Deemphasis", &deemphasis_, deemphasis_items, IM_ARRAYSIZE(deemphasis_items))) {
-        radio.setDeemphasis(deemphasis_);
-    }
-    const char* agc_items[] = {"AGC 0", "AGC 1", "AGC 2", "AGC 3"};
-    if (ImGui::Combo("AGC", &agc_, agc_items, IM_ARRAYSIZE(agc_items))) {
-        radio.setAgc(agc_);
-    }
-    const char* output_items[] = {"Stereo", "Mono", "MPX"};
-    if (ImGui::Combo("Output", &output_mode_, output_items, IM_ARRAYSIZE(output_items))) {
-        radio.setOutputMode(output_mode_);
-    }
-    const char* antenna_items[] = {"Antenna 0", "Antenna 1"};
-    if (ImGui::Combo("Antenna", &antenna_, antenna_items, IM_ARRAYSIZE(antenna_items))) {
-        radio.setAntenna(antenna_);
-    }
-    ImGui::SetNextItemWidth(-1);
-    ImGui::SliderInt("Squelch", &squelch_, -1, 120);
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-        radio.setSquelch(squelch_);
-    }
-    if (ImGui::Checkbox("EQ", &eq_)) {
-        radio.setEqIms(eq_, ims_, nr_);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("IMS", &ims_)) {
-        radio.setEqIms(eq_, ims_, nr_);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("NR", &nr_)) {
-        radio.setEqIms(eq_, ims_, nr_);
-    }
-
-    ImGui::SeparatorText("V3 / @ Extension Commands");
-    ImGui::SetNextItemWidth(80);
-    ImGui::InputInt("AM filter", &am_filter_, 1, 1);
-    ImGui::SameLine();
-    if (ImGui::Button("Set @FILTER am")) {
-        am_filter_ = std::clamp(am_filter_, 0, 14);
-        if (am_filter_ > 0) {
-            radio.setExtFilterAm(am_filter_);
-        }
-    }
-    static const int k_fm_bw_values[] = {0, 28, 32, 36, 42, 48};
-    static const char* const k_fm_bw_names[] = {"Default", "28 kHz", "32 kHz", "36 kHz", "42 kHz", "48 kHz"};
-    int fm_bw_index = 0;
-    for (int i = 0; i < IM_ARRAYSIZE(k_fm_bw_values); ++i) {
-        if (k_fm_bw_values[i] == fm_custom_bw_) {
-            fm_bw_index = i;
-            break;
-        }
-    }
-    if (ImGui::Combo("FM custom filter", &fm_bw_index, k_fm_bw_names, IM_ARRAYSIZE(k_fm_bw_names))) {
-        fm_custom_bw_ = k_fm_bw_values[fm_bw_index];
-        if (fm_custom_bw_ > 0) {
-            radio.setExtFilterFm(fm_custom_bw_);
-        }
-    }
-    ImGui::SetNextItemWidth(110);
-    ImGui::InputInt("@BW Hz", &ext_bw_hz_, 100, 1000);
-    ImGui::SameLine();
-    if (ImGui::Button("Set @BW")) {
-        if (ext_bw_hz_ > 0) {
-            radio.setExtBandwidth(static_cast<uint32_t>(ext_bw_hz_));
-        }
-    }
-    ImGui::SetNextItemWidth(110);
-    ImGui::InputInt("@STEP Hz", &ext_step_hz_, 10, 100);
-    ImGui::SameLine();
-    if (ImGui::Button("Set @STEP")) {
-        if (ext_step_hz_ > 0) {
-            radio.setExtStep(static_cast<uint32_t>(ext_step_hz_));
-        }
-    }
-    if (ImGui::Checkbox("Mute while tuning (inverted)", &no_mute_tuning_)) {
-        radio.setExtMuteTune(!no_mute_tuning_);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
-        radio.setExtSsbAgc(ssb_agc_fast_);
-    }
-    const char* sam_side_items[] = {"SAM both", "SAM USB", "SAM LSB"};
-    if (ImGui::Combo("SAM side", &sam_side_, sam_side_items, IM_ARRAYSIZE(sam_side_items))) {
-        radio.setExtSamSide(sam_side_);
-    }
-    const char* polar_items[] = {"Polar off", "Polar stereo", "Polar mono"};
-    if (ImGui::Combo("Polar", &polar_mode_, polar_items, IM_ARRAYSIZE(polar_items))) {
-        radio.setExtPolar(polar_mode_);
-    }
-    if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {
-        radio.setExtFmsi(fmsi_enabled_);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Query FMSI")) {
-        radio.setExtFmsi(std::nullopt);
-    }
-
-    static const char* const k_disc_names[] = {
-        "disc auto", "nfm12", "nfm17", "fm28", "fm32", "fm36", "fm42", "fm48"};
-    ImGui::Combo("DISC profile", &disc_profile_index_, k_disc_names, IM_ARRAYSIZE(k_disc_names));
-    static const char* const k_iq_mode_names[] = {"lowif12", "offset (draft)", "iq0 (draft)"};
-    ImGui::Combo("IQ mode", &iq_mode_index_, k_iq_mode_names, IM_ARRAYSIZE(k_iq_mode_names));
-    static const int k_iq_offsets[] = {6000, 8000, 12000};
-    static const char* const k_iq_offset_names[] = {"6 kHz", "8 kHz", "12 kHz"};
-    ImGui::Combo("IQ offset", &iq_offset_index_, k_iq_offset_names, IM_ARRAYSIZE(k_iq_offset_names));
-    static const char* const k_iq_bw_names[] = {"12 kHz", "17 kHz"};
-    ImGui::Combo("IQ bw", &iq_bw_index_, k_iq_bw_names, IM_ARRAYSIZE(k_iq_bw_names));
-    static const char* const k_decoder_items[] = {"Dec off", "Dec CW", "Dec RTTY", "Dec PSK31"};
-    static int firmware_decoder_index = 0;
-    ImGui::Combo("Firmware @DECODER", &firmware_decoder_index, k_decoder_items, 4);
-    ImGui::SameLine();
-    if (ImGui::Button("Send @DECODER")) {
-        static const char* const k_dec_atoms[] = {"off", "cw", "rtty", "psk"};
-        static const decode::DecoderMode k_route_modes[] = {
-            decode::DecoderMode::Off, decode::DecoderMode::CW,
-            decode::DecoderMode::RTTY, decode::DecoderMode::PSK31,
-        };
-        if (firmware_decoder_index > 0) {
-            (void)engine::applyDecoderPreset(radio, k_route_modes[firmware_decoder_index]);
-        }
-        radio.setExtDecoder(k_dec_atoms[firmware_decoder_index], 0, false, 700);
-    }
-    ImGui::SetNextItemWidth(120);
-    ImGui::InputInt("Narrow pitch", &narrow_pitch_, 50, 100);
-    ImGui::SameLine();
-    if (ImGui::Button("Set N")) {
-        radio.setNarrowPitch(narrow_pitch_);
-    }
-    ImGui::SetNextItemWidth(120);
-    ImGui::InputInt("PPM", &ppm_, 1, 10);
-    ImGui::SameLine();
-    if (ImGui::Button("Set O")) {
-        radio.setCalibrationPpm(ppm_);
-    }
-    if (ImGui::Button("V?")) {
-        radio.statusDump();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("VQ")) {
-        radio.debugSnapshot();
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Auto squelch", &auto_squelch_)) {
-        radio.setAutoSquelch(auto_squelch_ != 0);
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("DX scan", &dx_scan_)) {
-        radio.setDxScan(dx_scan_ != 0);
-    }
-}
-
-void DesktopApp::drawSignalPanel()
-{
-    ImGui::SeparatorText(tr("Signal & RDS", "信号与 RDS"));
-    ImGui::Text("Mode: %s   Stereo: %s", protocol::modeName(radio_.mode),
-                protocol::stereoName(radio_.stereo));
-    if (radio_.has_capabilities) {
-        ImGui::TextWrapped("Firmware %s  chip=%d (%s)  FMSI:%s/%s  IQ:%s (lowif12=%d offset=%d zero=%d draft=%d)",
-                           radio_.firmware_version.c_str(), radio_.chip_version,
-                           radio_.chip_model.c_str(),
-                           radio_.cap_fmsi ? "yes" : "no",
-                           radio_.cap_fmsi_unlocked ? "unlocked" : "locked",
-                           radio_.cap_iq_supported ? "yes" : "no",
-                           radio_.cap_iq_lowif12 ? 1 : 0,
-                           radio_.cap_iq_stereo_offset ? 1 : 0,
-                           radio_.cap_iq_zero_if ? 1 : 0,
-                           radio_.cap_iq_draft_q ? 1 : 0);
-    }
-    if (radio_.has_level) {
-        ImGui::Text("Level: %.1f dBf   WAM: %d   USN: %d   BW: %d kHz",
-                    radio_.level_dbf, radio_.wam, radio_.usn, radio_.bw_khz);
-    } else {
-        ImGui::TextUnformatted("Level: --");
-    }
-    drawLevelLine(signal_history_, -20.0f, 90.0f, "signal history", 86.0f,
-                  IM_COL32(58, 210, 159, 255));
-
-    ImGui::Spacing();
-    if (radio_.rds.pi >= 0) {
-        ImGui::Text("PI: %04X   PTY: %d (%s)", radio_.rds.pi, radio_.rds.pty,
-                    radio_.rds.pty_label.c_str());
-    } else {
-        ImGui::TextUnformatted("PI: ----");
-    }
-    ImGui::Text("PS: %s", radio_.rds.ps.empty() ? "--------" : radio_.rds.ps.c_str());
-    ImGui::TextWrapped("RT: %s", radio_.rds.rt.empty() ? "--" : radio_.rds.rt.c_str());
-    ImGui::Text("TP:%s TA:%s MS:%s", radio_.rds.tp ? "on" : "off",
-                radio_.rds.ta ? "on" : "off", radio_.rds.ms ? "on" : "off");
-    if (!radio_.rds.af.empty()) {
-        ImGui::TextUnformatted("AF (click to tune):");
-        for (size_t i = 0; i < radio_.rds.af.size(); ++i) {
-            const uint8_t code = radio_.rds.af[i];
-            const int khz = protocol::RdsDecoder::afToFreqKhz(code);
-            char label[32];
-            if (khz > 0) {
-                std::snprintf(label, sizeof(label), "%.1f", static_cast<double>(khz) / 1000.0);
-            } else {
-                std::snprintf(label, sizeof(label), "AF%u", static_cast<unsigned>(code));
-            }
-            if (i > 0) {
-                ImGui::SameLine();
-            }
-            ImGui::PushID(static_cast<int>(code));
-            if (ImGui::SmallButton(label) && khz > 0) {
-                if (radio_.band != protocol::Band::FM) {
-                    engine_.radio().setExtBand(protocol::Band::FM);
-                    band_index_ = 0;
-                }
-                engine_.radio().setExtTuneHz(static_cast<uint32_t>(khz) * 1000U);
-                freq_khz_ = khz;
-                last_snapshot_freq_ = khz;
-                has_last_snapshot_freq_ = true;
-                char msg[64];
-                std::snprintf(msg, sizeof(msg), "AF tune %.1f MHz",
-                              static_cast<double>(khz) / 1000.0);
-                status_message_ = msg;
-            }
-            ImGui::PopID();
-        }
-    }
-    if (!radio_.rds.history.empty()) {
-        ImGui::TextDisabled("%s", tr("RDS history:", "RDS 历史:"));
-        ImGui::BeginChild("rds_history", ImVec2(0, 84), ImGuiChildFlags_Border);
-        const auto& hist = radio_.rds.history;
-        const size_t start = hist.size() > 30 ? hist.size() - 30 : 0;
-        for (size_t i = start; i < hist.size(); ++i) {
-            ImGui::TextUnformatted(hist[i].c_str());
-        }
-        ImGui::SetScrollHereY(1.0f);
-        ImGui::EndChild();
-    }
-}
-
-void DesktopApp::drawScanPanel()
-{
-    ImGui::SeparatorText(tr("Spectral Scan", "频谱扫描"));
-    ImGui::SetNextItemWidth(100);
-    ImGui::InputInt("From", &scan_from_khz_, 100, 1000);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(100);
-    ImGui::InputInt("To", &scan_to_khz_, 100, 1000);
-    ImGui::SetNextItemWidth(70);
-    ImGui::InputInt("Step", &scan_step_khz_, 1, 10);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(70);
-    ImGui::InputInt("BWk", &scan_bw_khz_, 0, 0);
-    ImGui::Checkbox(tr("Repeat", "重复"), &scan_repeat_);
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Max hold", "最大值保持"), &scan_max_hold_);
-
-    scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
-    scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
-    scan_step_khz_ = std::max(1, scan_step_khz_);
-    const double full_from = static_cast<double>(scan_from_khz_);
-    const double full_to = static_cast<double>(std::max(scan_from_khz_ + 1, scan_to_khz_));
-    const double full_span = full_to - full_from;
-    const double min_span =
-        std::min(full_span, std::max(0.5, static_cast<double>(scan_step_khz_) * 1.5));
-    auto clampView = [&]() {
-        if (scan_view_to_khz_ <= scan_view_from_khz_) {
-            scan_view_from_khz_ = full_from;
-            scan_view_to_khz_ = full_to;
-            return;
-        }
-        const double span = std::clamp(scan_view_to_khz_ - scan_view_from_khz_, min_span,
-                                       full_span);
-        scan_view_from_khz_ =
-            std::clamp(scan_view_from_khz_, full_from, full_to - span);
-        scan_view_to_khz_ = scan_view_from_khz_ + span;
-        if (std::fabs(span - full_span) < 1e-9) {
-            scan_view_from_khz_ = full_from;
-            scan_view_to_khz_ = full_to;
-        }
-    };
-    auto zoomBy = [&](double factor, double anchor_ratio) {
-        clampView();
-        const double span = scan_view_to_khz_ - scan_view_from_khz_;
-        const double new_span = std::clamp(span * factor, min_span, full_span);
-        const double anchor = scan_view_from_khz_ + span * anchor_ratio;
-        double nf = anchor - new_span * anchor_ratio;
-        nf = std::clamp(nf, full_from, full_to - new_span);
-        scan_view_from_khz_ = nf;
-        scan_view_to_khz_ = nf + new_span;
-        if (std::fabs(new_span - full_span) < 1e-9) {
-            scan_view_from_khz_ = full_from;
-            scan_view_to_khz_ = full_to;
-        }
-    };
-    clampView();
-
-    if (ImGui::Button(radio_.scan_active ? tr("Stop Scan", "停止扫描")
-                                         : tr("Start Scan", "开始扫描"))) {
-        if (radio_.scan_active) {
-            engine_.radio().stopScan();
+        // Column 3: Precision S-Meter + WAM/USN + Stereo/BW + RDS PS/RT.
+        ImGui::TableSetColumnIndex(2);
+        const float meter_w = std::max(160.0f, ImGui::GetContentRegionAvail().x - 4.0f);
+        const bool is_stereo = radio_.stereo == protocol::StereoState::Stereo ||
+                               radio_.stereo == protocol::StereoState::StereoForcedMono;
+        if (radio_.has_level) {
+            ImGui::TextColored(pal.text_primary, "%.1f dBf", radio_.level_dbf);
         } else {
-            engine_.radio().setScanMaxHold(scan_max_hold_);
-            engine_.radio().startScan(static_cast<uint32_t>(scan_from_khz_),
-                                      static_cast<uint32_t>(scan_to_khz_),
-                                      static_cast<uint32_t>(scan_step_khz_),
-                                      std::max(0, scan_bw_khz_) * 1000,
-                                      scan_repeat_);
+            ImGui::TextColored(pal.text_secondary, "--.- dBf");
         }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Tune Peak", "调谐峰值"))) {
-        engine_.radio().tuneToScanPeak();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Zoom +", "放大"))) {
-        zoomBy(1.0 / 1.25, 0.5);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Zoom -", "缩小"))) {
-        zoomBy(1.25, 0.5);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Reset", "重置"))) {
-        scan_view_from_khz_ = full_from;
-        scan_view_to_khz_ = full_to;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Defaults", "默认范围"))) {
-        const engine::ScanContext ctx =
-            engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
-        scan_from_khz_ = static_cast<int>(ctx.from_khz);
-        scan_to_khz_ = static_cast<int>(ctx.to_khz);
-        scan_step_khz_ = static_cast<int>(ctx.step_khz);
-        scan_view_from_khz_ = 0.0;
-        scan_view_to_khz_ = 0.0;
-        status_message_ = ctx.hint;
-    }
+        ImGui::SameLine(0, 10);
+        ImGui::TextColored(is_stereo ? pal.good : pal.text_secondary, "%s",
+                           is_stereo ? tr("STEREO", "立体声") : tr("MONO", "单声道"));
+        if (radio_.bw_khz > 0) {
+            ImGui::SameLine(0, 10);
+            ImGui::TextColored(pal.text_secondary, "BW %d kHz", radio_.bw_khz);
+        }
+        if (radio_.raw_mode != protocol::RawMode::Off) {
+            ImGui::SameLine(0, 8);
+            ImGui::TextColored(pal.warn, "RAW:%s", protocol::rawModeName(radio_.raw_mode));
+        }
 
-    const int total_points =
-        radio_.scan_total_points > 0
-            ? radio_.scan_total_points
-            : (scan_to_khz_ >= scan_from_khz_
-                   ? (scan_to_khz_ - scan_from_khz_) / scan_step_khz_ + 1
-                   : 0);
-    if (radio_.scan_active) {
-        char status[192];
-        std::snprintf(status, sizeof(status),
-                      "Scanning... %d/%d  last %.1f kHz %.1f dBf%s  (%.1f-%.1f kHz)",
-                      radio_.scan_round_points, std::max(1, total_points),
-                      static_cast<double>(radio_.scan_last_freq_khz),
-                      radio_.scan_last_level,
-                      radio_.scan_max_hold ? " [max hold]" : "",
-                      scan_view_from_khz_, scan_view_to_khz_);
-        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.65f, 1.0f), "%s", status);
-    } else if (!radio_.scan_points.empty()) {
-        if (radio_.has_scan_peak) {
-            ImGui::Text("%zu pts%s  Peak %.2f kHz / %.1f dBf  View %.1f-%.1f kHz",
-                        radio_.scan_points.size(),
-                        radio_.scan_max_hold ? " [max hold]" : "",
-                        static_cast<double>(radio_.scan_peak.freq_khz),
-                        radio_.scan_peak.level, scan_view_from_khz_, scan_view_to_khz_);
+        drawSMeter(static_cast<float>(radio_.level_dbf), radio_.has_level, smeter_peak_dbf_,
+                   meter_w);
+
+        const float half_w = std::max(72.0f, (meter_w - 8.0f) * 0.5f);
+        drawMiniBar("WAM", radio_.has_level ? static_cast<float>(radio_.wam) : 0.0f, half_w);
+        ImGui::SameLine(0, 8);
+        drawMiniBar("USN", radio_.has_level ? static_cast<float>(radio_.usn) : 0.0f, half_w);
+
+        // RDS summary line right in the Hero Deck.
+        if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+        const std::string ps_show = radio_.rds.ps.empty() ? "--------" : radio_.rds.ps;
+        ImGui::TextColored(radio_.rds.ps.empty() ? pal.text_muted : pal.accent, "PS %s",
+                           ps_show.c_str());
+        ImGui::SameLine(0, 10);
+        if (radio_.rds.pi >= 0) {
+            ImGui::TextColored(pal.text_secondary, "PI %04X", radio_.rds.pi);
         } else {
-            ImGui::Text("%zu pts  View %.1f-%.1f kHz", radio_.scan_points.size(),
-                        scan_view_from_khz_, scan_view_to_khz_);
+            ImGui::TextColored(pal.text_muted, "PI ----");
         }
-    } else {
-        ImGui::TextDisabled("No scan data yet (scroll zoom, drag pan, click to tune)");
+        if (font_mono_ != nullptr) ImGui::PopFont();
+        if (!radio_.rds.rt.empty()) {
+            ImGui::TextColored(pal.text_secondary, "%s", radio_.rds.rt.c_str());
+        }
+
+        ImGui::EndTable();
     }
 
-    ImVec2 size(ImGui::GetContentRegionAvail().x, 180.0f);
-    if (size.x <= 10.0f) {
-        return;
-    }
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("scan_chart_interact", size);
-    const bool hovered = ImGui::IsItemHovered();
-    const bool active = ImGui::IsItemActive();
-    const bool activated = ImGui::IsItemActivated();
-    const bool deactivated = ImGui::IsItemDeactivated();
-    const ImGuiIO& io = ImGui::GetIO();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, IM_COL32(12, 16, 20, 255), 4.0f);
-    dl->AddRect(p0, p1, IM_COL32(45, 55, 65, 255), 4.0f);
-
-    if (hovered && io.MouseWheel != 0.0f &&
-        !ImGui::IsAnyItemActive()) {
-        const double ratio =
-            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
-        zoomBy(io.MouseWheel > 0 ? 1.0 / 1.25 : 1.25, ratio);
-    }
-    if (activated) {
-        scan_drag_start_x_ = io.MousePos.x;
-        scan_drag_view_from_ = scan_view_from_khz_;
-        scan_drag_view_to_ = scan_view_to_khz_;
-        scan_drag_moved_ = false;
-    }
-    if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        const double dx = io.MousePos.x - scan_drag_start_x_;
-        if (std::fabs(dx) > 4.0) {
-            scan_drag_moved_ = true;
-        }
-        if (scan_drag_moved_) {
-            const double span = scan_drag_view_to_ - scan_drag_view_from_;
-            if (span < full_span - 1e-9) {
-                const double shift = (-dx / std::max(1.0, static_cast<double>(size.x))) * span;
-                double nf = std::clamp(scan_drag_view_from_ + shift, full_from,
-                                       full_to - span);
-                scan_view_from_khz_ = nf;
-                scan_view_to_khz_ = nf + span;
-                scan_hover_freq_khz_ = -1.0;
-            }
-        }
-    }
-    clampView();
-    const double x_min = scan_view_from_khz_;
-    const double x_max = scan_view_to_khz_;
-    const double x_span = std::max(1e-6, x_max - x_min);
-    const uint32_t tune_step = radio_.step_khz > 0 ? radio_.step_khz : 1;
-    if (hovered && !scan_drag_moved_) {
-        const double ratio =
-            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
-        const double raw = x_min + ratio * x_span;
-        scan_hover_freq_khz_ = static_cast<double>(
-            engine::snapScanFrequencyKhz(raw, tune_step, static_cast<uint32_t>(full_from),
-                                         static_cast<uint32_t>(full_to)));
-    } else if (!hovered) {
-        scan_hover_freq_khz_ = -1.0;
-    }
-    if (deactivated && !scan_drag_moved_ && hovered &&
-        scan_hover_freq_khz_ >= 0.0 && !radio_.scan_points.empty()) {
-        protocol::ScanPoint nearest;
-        if (engine::nearestScanPoint(radio_.scan_points, scan_hover_freq_khz_, &nearest)) {
-            engine_.radio().tuneToScanFrequency(nearest.freq_khz);
-            char msg[96];
-            std::snprintf(msg, sizeof(msg), "Tuned scan point %.2f kHz / %.1f dBf",
-                          static_cast<double>(nearest.freq_khz), nearest.level);
-            status_message_ = msg;
-        }
-    }
-
-    const ImVec2 plot_min(p0.x + 4, p0.y + 4);
-    const ImVec2 plot_max(p1.x - 4, p1.y - 14);
-    const float plot_w = std::max(1.0f, plot_max.x - plot_min.x);
-    const float plot_h = std::max(1.0f, plot_max.y - plot_min.y);
-    const auto& pts = radio_.scan_points;
-    double y_min = 0.0;
-    double y_max = 90.0;
-    if (!pts.empty()) {
-        double lo = pts.front().level;
-        double hi = pts.front().level;
-        for (const auto& pt : pts) {
-            lo = std::min(lo, pt.level);
-            hi = std::max(hi, pt.level);
-        }
-        y_min = std::floor((lo - 5.0) / 5.0) * 5.0;
-        y_max = std::ceil((hi + 5.0) / 5.0) * 5.0;
-        if (y_max - y_min < 20.0) {
-            y_max = y_min + 20.0;
-        }
-    }
-    const double y_span = std::max(1e-6, y_max - y_min);
-    auto xOf = [&](double khz) {
-        return plot_min.x + plot_w * static_cast<float>(std::clamp((khz - x_min) / x_span, 0.0, 1.0));
-    };
-    auto yOf = [&](double level) {
-        return plot_max.y - plot_h * static_cast<float>(std::clamp((level - y_min) / y_span, 0.0, 1.0));
-    };
-    for (int i = 0; i <= 4; ++i) {
-        const float gx = plot_min.x + plot_w * static_cast<float>(i) / 4.0f;
-        const float gy = plot_min.y + plot_h * static_cast<float>(i) / 4.0f;
-        dl->AddLine(ImVec2(gx, plot_min.y), ImVec2(gx, plot_max.y),
-                    IM_COL32(30, 40, 50, 150));
-        dl->AddLine(ImVec2(plot_min.x, gy), ImVec2(plot_max.x, gy),
-                    IM_COL32(30, 40, 50, 150));
-        const double f = x_min + x_span * static_cast<double>(i) / 4.0;
-        char label[32];
-        if (x_max >= 1000.0) {
-            std::snprintf(label, sizeof(label), "%.3f", f / 1000.0);
-        } else {
-            std::snprintf(label, sizeof(label), "%.0f", f);
-        }
-        const ImVec2 ts = ImGui::CalcTextSize(label);
-        const float lx = std::clamp(gx - ts.x / 2.0f, p0.x + 2.0f, p1.x - ts.x - 2.0f);
-        dl->AddText(ImVec2(lx, p1.y - ts.y - 1.0f), IM_COL32(111, 131, 148, 255), label);
-    }
-    {
-        char label[32];
-        std::snprintf(label, sizeof(label), "%.0f dBf", y_max);
-        dl->AddText(ImVec2(plot_min.x + 2, plot_min.y + 1),
-                    IM_COL32(111, 131, 148, 220), label);
-        std::snprintf(label, sizeof(label), "%.0f dBf", y_min);
-        dl->AddText(ImVec2(plot_min.x + 2, plot_max.y - 13),
-                    IM_COL32(111, 131, 148, 220), label);
-    }
-
-    if (!pts.empty()) {
-        std::vector<const protocol::ScanPoint*> visible;
-        for (const auto& pt : pts) {
-            if (static_cast<double>(pt.freq_khz) >= x_min &&
-                static_cast<double>(pt.freq_khz) <= x_max) {
-                visible.push_back(&pt);
-            }
-        }
-        const ImU32 fill_color = IM_COL32(54, 169, 255, 36);
-        for (size_t i = 1; i < visible.size(); ++i) {
-            const ImVec2 a(xOf(visible[i - 1]->freq_khz), yOf(visible[i - 1]->level));
-            const ImVec2 b(xOf(visible[i]->freq_khz), yOf(visible[i]->level));
-            dl->AddQuadFilled(ImVec2(a.x, plot_max.y), a, b, ImVec2(b.x, plot_max.y),
-                              fill_color);
-            dl->AddLine(a, b, IM_COL32(72, 190, 220, 255), 1.6f);
-        }
-        for (const auto& pt : visible) {
-            const ImVec2 p(xOf(pt->freq_khz), yOf(pt->level));
-            dl->AddCircleFilled(p, 2.0f, IM_COL32(80, 225, 190, 255));
-        }
-        if (radio_.has_scan_peak &&
-            static_cast<double>(radio_.scan_peak.freq_khz) >= x_min &&
-            static_cast<double>(radio_.scan_peak.freq_khz) <= x_max) {
-            const ImVec2 pp(xOf(radio_.scan_peak.freq_khz), yOf(radio_.scan_peak.level));
-            dl->AddCircle(pp, 5.0f, IM_COL32(255, 210, 63, 255), 0, 1.5f);
-            char label[64];
-            if (radio_.scan_peak.freq_khz >= 1000) {
-                std::snprintf(label, sizeof(label), "Peak %.3f MHz %.1f dBf",
-                              static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
-                              radio_.scan_peak.level);
-            } else {
-                std::snprintf(label, sizeof(label), "Peak %u kHz %.1f dBf",
-                              radio_.scan_peak.freq_khz, radio_.scan_peak.level);
-            }
-            dl->AddText(ImVec2(std::min(pp.x + 6.0f, plot_max.x - 140.0f),
-                               std::max(plot_min.y, pp.y - 14.0f)),
-                        IM_COL32(255, 210, 63, 255), label);
-        }
-    }
-    if (scan_hover_freq_khz_ >= x_min && scan_hover_freq_khz_ <= x_max) {
-        const double hf = scan_hover_freq_khz_;
-        double bw_khz = 0.0;
-        if (scan_bw_khz_ > 0) {
-            bw_khz = static_cast<double>(scan_bw_khz_);
-        } else if (radio_.demod == protocol::Demod::AM ||
-                   radio_.demod == protocol::Demod::NFM ||
-                   radio_.demod == protocol::Demod::SAM ||
-                   radio_.demod == protocol::Demod::CW ||
-                   radio_.demod == protocol::Demod::RTTY ||
-                   radio_.demod == protocol::Demod::PSK) {
-            bw_khz = 3.0;
-        } else if (radio_.bw_khz > 0) {
-            bw_khz = static_cast<double>(radio_.bw_khz);
-        }
-        const float hx = xOf(hf);
-        if (bw_khz > 0.0) {
-            const float bx0 = xOf(hf - bw_khz / 2.0);
-            const float bx1 = xOf(hf + bw_khz / 2.0);
-            dl->AddRectFilled(ImVec2(std::min(bx0, bx1), plot_min.y),
-                              ImVec2(std::max(bx0, bx1), plot_max.y),
-                              IM_COL32(255, 255, 255, 32));
-        }
-        dl->AddLine(ImVec2(hx, plot_min.y), ImVec2(hx, plot_max.y),
-                    IM_COL32(255, 82, 82, 220), 1.0f);
-        double nearest_y = plot_min.y + 16.0;
-        protocol::ScanPoint near;
-        if (engine::nearestScanPoint(pts, hf, &near)) {
-            nearest_y = yOf(near.level) - 4.0;
-        }
-        const float apex_y = std::max(plot_min.y + 18.0f, static_cast<float>(nearest_y));
-        dl->AddTriangleFilled(ImVec2(hx, apex_y), ImVec2(hx - 5, apex_y - 8),
-                              ImVec2(hx + 5, apex_y - 8), IM_COL32(255, 210, 63, 255));
-        char label[32];
-        if (hf >= 1000.0) {
-            std::snprintf(label, sizeof(label), "%.3f MHz", hf / 1000.0);
-        } else {
-            std::snprintf(label, sizeof(label), "%.1f kHz", hf);
-        }
-        const ImVec2 ts = ImGui::CalcTextSize(label);
-        const float lx = std::clamp(hx - ts.x / 2.0f, p0.x + 3.0f, p1.x - ts.x - 3.0f);
-        dl->AddText(ImVec2(lx, apex_y - 22.0f), IM_COL32(255, 210, 63, 255), label);
-    } else if (pts.empty()) {
-        dl->AddText(ImVec2(p0.x + 8, p0.y + 8), IM_COL32(110, 122, 134, 255),
-                    "No scan data yet");
-    }
-}
-
-void DesktopApp::saveFavorites()
-{
-    if (!favorites_.save("tef-console-favorites.json")) {
-        status_message_ = "Failed to save tef-console-favorites.json";
-    }
+    ImGui::EndChild();
 }
 
 void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
 {
+    if (radio_.auth_role == engine::AuthRole::Guest) {
+        return;
+    }
     auto& radio = engine_.radio();
     protocol::Band band = protocol::Band::FM;
     if (item.freq_khz >= 150 && item.freq_khz <= 300) {
@@ -1771,19 +1970,11 @@ void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
         band = protocol::Band::MW;
     } else if (item.freq_khz > 1710 && item.freq_khz <= 30000) {
         band = protocol::Band::SW;
-    } else if (item.freq_khz >= 46000 && item.freq_khz < 108000) {
-        band = (item.freq_khz >= 65000 && item.freq_khz <= 74000) ? protocol::Band::OIRT
-                                                                 : protocol::Band::FM;
+    } else if (item.freq_khz >= 65000 && item.freq_khz <= 74000) {
+        band = protocol::Band::OIRT;
     } else if (item.freq_khz >= 108000 && item.freq_khz <= 137000 &&
                (item.demod == protocol::Demod::AM || item.demod == protocol::Demod::NFM)) {
         band = protocol::Band::AIR;
-    } else if (item.freq_khz >= 46000) {
-        band = protocol::Band::FM;
-    } else {
-        band = protocol::Band::SW;
-    }
-    if (radio_.raw_mode != protocol::RawMode::Off) {
-        radio.setExtMode(item.demod);
     }
     radio.setExtBand(band);
     radio.setExtMode(item.demod);
@@ -1804,14 +1995,21 @@ void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
     demod_index_ = engine::signalPresetIndex(protocol::RawMode::Off, item.demod);
     fine_10hz_ = item.fine_10hz;
     narrow_pitch_ = item.narrow_pitch_hz;
-    status_message_ = "Tuned favorite: " + item.name;
 }
 
 void DesktopApp::drawFavoritesPanel()
 {
-    ImGui::SeparatorText(tr("Favorites", "收藏夹"));
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
+
+    ImGui::TextColored(pal.text_secondary, "%s", tr("FAVORITES", "收藏夹"));
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 36.0f);
+    if (ImGui::SmallButton(fav_add_expanded_ ? "−" : "+")) {
+        fav_add_expanded_ = !fav_add_expanded_;
+    }
+
     std::vector<engine::FavoriteCategory> all_categories;
-    all_categories.push_back({"broadcast", "Broadcast"});
+    all_categories.push_back({"broadcast", tr("Broadcast", "广播")});
     all_categories.push_back({"ham", "HAM"});
     for (const auto& category : favorites_.categories()) {
         all_categories.push_back(category);
@@ -1821,103 +2019,115 @@ void DesktopApp::drawFavoritesPanel()
     fav_filter_index_ =
         std::clamp(fav_filter_index_, 0, static_cast<int>(all_categories.size()));
 
-    ImGui::SetNextItemWidth(150);
-    ImGui::Combo("Category", &fav_category_index_, [](void* data, int idx) {
-        auto* list = static_cast<std::vector<engine::FavoriteCategory>*>(data);
-        return idx >= 0 && idx < static_cast<int>(list->size())
-                   ? (*list)[static_cast<size_t>(idx)].name.c_str()
-                   : "";
-    }, &all_categories, static_cast<int>(all_categories.size()));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(150);
-    ImGui::InputText("Name", fav_name_, sizeof(fav_name_));
-    if (ImGui::Button(tr("Add current", "添加当前"))) {
-        engine::FavoriteItem item;
-        item.category = all_categories[static_cast<size_t>(fav_category_index_)].id;
-        item.name = fav_name_;
-        item.freq_khz = radio_.freq_khz > 0 ? radio_.freq_khz
-                                            : static_cast<uint32_t>(std::max(0, freq_khz_));
-        item.demod = radio_.demod;
-        item.bandwidth = radio_.bandwidth;
-        item.fine_10hz = fine_10hz_;
-        item.narrow_pitch_hz = narrow_pitch_;
-        if (favorites_.addItem(item)) {
-            saveFavorites();
-            fav_name_[0] = '\0';
-            status_message_ = "Favorite added";
+    if (fav_add_expanded_) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##fav_name", tr("Station name (optional)", "电台名称（可选）"),
+                                 fav_name_, sizeof(fav_name_));
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 74.0f);
+        ImGui::Combo("##fav_cat", &fav_category_index_, [](void* data, int idx) {
+            auto* list = static_cast<std::vector<engine::FavoriteCategory>*>(data);
+            return idx >= 0 && idx < static_cast<int>(list->size())
+                       ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                       : "";
+        }, &all_categories, static_cast<int>(all_categories.size()));
+        ImGui::SameLine(0, 4);
+        if (primaryButton(tr("Add", "添加"), pal, ImVec2(-FLT_MIN, 0))) {
+            engine::FavoriteItem item;
+            item.category = all_categories[static_cast<size_t>(fav_category_index_)].id;
+            item.name = fav_name_;
+            item.freq_khz = radio_.freq_khz > 0 ? radio_.freq_khz
+                                                : static_cast<uint32_t>(std::max(1, freq_khz_));
+            item.demod = radio_.demod;
+            item.bandwidth = radio_.bandwidth;
+            item.fine_10hz = fine_10hz_;
+            item.narrow_pitch_hz = narrow_pitch_;
+            if (favorites_.addItem(item)) {
+                saveFavorites();
+                fav_name_[0] = '\0';
+                fav_add_expanded_ = false;
+            }
         }
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 74.0f);
+        ImGui::InputTextWithHint("##new_cat", tr("New category", "新建分类"),
+                                 fav_new_category_, sizeof(fav_new_category_));
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button(tr("Create", "创建"), ImVec2(-FLT_MIN, 0)) &&
+            fav_new_category_[0] != '\0') {
+            if (favorites_.addCategory(fav_new_category_)) {
+                saveFavorites();
+                fav_new_category_[0] = '\0';
+            }
+        }
+        ImGui::Spacing();
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(100);
-    ImGui::InputText("New cat", fav_new_category_, sizeof(fav_new_category_));
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Add cat", "新建分类")) && fav_new_category_[0] != '\0') {
-        if (favorites_.addCategory(fav_new_category_)) {
-            saveFavorites();
-            fav_new_category_[0] = '\0';
-        }
-    }
-    ImGui::SetNextItemWidth(150);
-    ImGui::Combo("Filter", &fav_filter_index_, [](void* data, int idx) {
-        auto* list = static_cast<std::vector<engine::FavoriteCategory>*>(data);
-        if (idx == 0) {
-            return "All";
-        }
-        if (idx > 0 && idx <= static_cast<int>(list->size())) {
-            return (*list)[static_cast<size_t>(idx - 1)].name.c_str();
+
+    // Filter row — cleanly avoids dangling SameLine() bug.
+    const bool can_delete_filter =
+        fav_filter_index_ > 0 && fav_filter_index_ <= static_cast<int>(all_categories.size()) &&
+        all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id != "broadcast" &&
+        all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id != "ham";
+    std::pair<std::vector<engine::FavoriteCategory>*, const char*> filter_ctx{
+        &all_categories, tr("All Categories", "全部分类")};
+    ImGui::SetNextItemWidth(can_delete_filter ? (ImGui::GetContentRegionAvail().x - 62.0f)
+                                              : -FLT_MIN);
+    ImGui::Combo("##fav_filter", &fav_filter_index_, [](void* data, int idx) {
+        auto* pair = static_cast<std::pair<std::vector<engine::FavoriteCategory>*, const char*>*>(data);
+        if (idx == 0) return pair->second;
+        if (idx > 0 && idx <= static_cast<int>(pair->first->size())) {
+            return (*pair->first)[static_cast<size_t>(idx - 1)].name.c_str();
         }
         return "";
-    }, &all_categories, static_cast<int>(all_categories.size()) + 1);
-    ImGui::SameLine();
-    if (fav_filter_index_ > 0 && fav_filter_index_ <= static_cast<int>(all_categories.size())) {
+    }, &filter_ctx, static_cast<int>(all_categories.size()) + 1);
+    if (can_delete_filter) {
+        ImGui::SameLine(0, 4);
         const std::string filter_id =
             all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id;
-        if (filter_id != "broadcast" && filter_id != "ham") {
-            if (ImGui::SmallButton(tr("Delete category", "删除分类"))) {
-                if (favorites_.deleteCategory(filter_id)) {
-                    saveFavorites();
-                    fav_filter_index_ = 0;
-                }
+        if (ImGui::Button(tr("Del", "删类"), ImVec2(-FLT_MIN, 0))) {
+            if (favorites_.deleteCategory(filter_id)) {
+                saveFavorites();
+                fav_filter_index_ = 0;
             }
         }
     }
 
-    ImGui::BeginChild("fav_list", ImVec2(0, 120), ImGuiChildFlags_Border);
+    ImGui::BeginChild("fav_list", ImVec2(0, 140.0f), ImGuiChildFlags_Border);
     const auto& items = favorites_.items();
-    if (items.empty()) {
-        ImGui::TextDisabled("No favorites yet.");
-    }
-    std::string remove_id;
     const std::string filter_id =
         fav_filter_index_ > 0
             ? all_categories[static_cast<size_t>(fav_filter_index_ - 1)].id
             : std::string();
+    int shown = 0;
+    std::string remove_id;
     for (const engine::FavoriteItem& item : items) {
         if (!filter_id.empty() && item.category != filter_id) {
             continue;
         }
+        ++shown;
         ImGui::PushID(item.id.c_str());
-        if (ImGui::SmallButton("Tune")) {
+        char label[128];
+        if (item.freq_khz >= 1000) {
+            std::snprintf(label, sizeof(label), "%.2f MHz  %s",
+                          static_cast<double>(item.freq_khz) / 1000.0, item.name.c_str());
+        } else {
+            std::snprintf(label, sizeof(label), "%u kHz  %s", item.freq_khz, item.name.c_str());
+        }
+        const float del_w = 24.0f;
+        ImGui::BeginDisabled(read_only);
+        if (ImGui::Selectable(label, false, 0,
+                              ImVec2(ImGui::GetContentRegionAvail().x - del_w - 6.0f, 0))) {
             applyFavorite(item);
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        char label[160];
-        if (item.freq_khz >= 1000) {
-            std::snprintf(label, sizeof(label), "%s  [%s]  %.3f MHz %s", item.name.c_str(),
-                          favorites_.categoryName(item.category).c_str(),
-                          static_cast<double>(item.freq_khz) / 1000.0,
-                          protocol::demodName(item.demod));
-        } else {
-            std::snprintf(label, sizeof(label), "%s  [%s]  %u kHz %s", item.name.c_str(),
-                          favorites_.categoryName(item.category).c_str(), item.freq_khz,
-                          protocol::demodName(item.demod));
-        }
-        ImGui::TextUnformatted(label);
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Del")) {
+        if (ImGui::SmallButton("x")) {
             remove_id = item.id;
         }
         ImGui::PopID();
+    }
+    if (shown == 0) {
+        ImGui::TextColored(pal.text_muted, "%s",
+                           tr("No favorites yet. Click ★ Save above.",
+                              "暂无收藏，点击上方 ★ 收藏 即可保存。"));
     }
     if (!remove_id.empty()) {
         favorites_.removeItem(remove_id);
@@ -1926,47 +2136,343 @@ void DesktopApp::drawFavoritesPanel()
     ImGui::EndChild();
 }
 
-void DesktopApp::drawSpectrumPanel()
+void DesktopApp::drawReceiverControlsPanel()
 {
-    ImGui::SeparatorText(tr("Audio Spectrum & Waterfall", "音频频谱与瀑布"));
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
+    auto& radio = engine_.radio();
+
+    ImGui::TextColored(pal.text_secondary, "%s", tr("RECEIVER CONTROLS", "接收机控制"));
+    ImGui::BeginDisabled(read_only);
+
+    // Bandwidth selector (demod-aware).
+    if (radio_.raw_mode == protocol::RawMode::Off) {
+        const auto bw_options = protocol::bandwidthOptionsForDemod(radio_.demod);
+        if (!bw_options.empty()) {
+            int bw_idx = 0;
+            for (int i = 0; i < static_cast<int>(bw_options.size()); ++i) {
+                if (bw_options[static_cast<size_t>(i)].value == radio_.bandwidth) {
+                    bw_idx = i;
+                    break;
+                }
+            }
+            if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+            ImGui::TextColored(pal.text_secondary, "%s", tr("Bandwidth", "中频带宽"));
+            if (font_label_ != nullptr) ImGui::PopFont();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::Combo("##bw", &bw_idx, [](void* data, int idx) {
+                    auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
+                    return idx >= 0 && idx < static_cast<int>(list->size())
+                               ? (*list)[static_cast<size_t>(idx)].label
+                               : "";
+                }, const_cast<std::vector<protocol::BandwidthOption>*>(&bw_options),
+                static_cast<int>(bw_options.size()))) {
+                radio.setBandwidth(bw_options[static_cast<size_t>(bw_idx)].value);
+            }
+            if (radio_.bandwidth == 200) {
+                const int suggested = engine::narrowPitchForDemod(
+                    radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
+                if (ImGui::SmallButton(tr("Match W200 pitch", "匹配 W200 音高"))) {
+                    narrow_pitch_ = suggested;
+                    radio.setNarrowPitch(suggested);
+                }
+                ImGui::SameLine();
+                ImGui::TextColored(pal.text_secondary, "%d Hz", suggested);
+            }
+        }
+    }
+
+    // Properly labeled Volume & Squelch sliders (never clipped!).
+    auto drawLabeledSlider = [&](const char* label, const char* id, int* val, int lo, int hi,
+                                 const char* fmt) -> bool {
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        ImGui::TextColored(pal.text_secondary, "%s", label);
+        if (font_label_ != nullptr) ImGui::PopFont();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt(id, val, lo, hi, fmt);
+        return ImGui::IsItemDeactivatedAfterEdit();
+    };
+
+    if (drawLabeledSlider(tr("Volume", "调谐器音量"), "##vol", &volume_, 0, 100, "%d%%")) {
+        radio.setVolume(volume_);
+    }
+    if (drawLabeledSlider(tr("Squelch", "静噪门限"), "##sql", &squelch_, -1, 120, "%d dBf")) {
+        radio.setSquelch(squelch_);
+    }
+
+    auto drawLabeledCombo = [&](const char* label, const char* id, int* idx,
+                                const char* const* items, int count) -> bool {
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        ImGui::TextColored(pal.text_secondary, "%s", label);
+        if (font_label_ != nullptr) ImGui::PopFont();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        return ImGui::Combo(id, idx, items, count);
+    };
+
+    const char* deemphasis_items[] = {"50 us", "75 us", tr("Off", "关闭")};
+    if (drawLabeledCombo(tr("De-emphasis", "去加重"), "##deemph", &deemphasis_,
+                         deemphasis_items, 3)) {
+        radio.setDeemphasis(deemphasis_);
+    }
+    const char* agc_items[] = {"AGC 0", "AGC 1", "AGC 2", "AGC 3"};
+    if (drawLabeledCombo(tr("RF AGC", "射频 AGC"), "##agc", &agc_, agc_items, 4)) {
+        radio.setAgc(agc_);
+    }
+    const char* output_items[] = {tr("Auto / Stereo", "自动立体声"), tr("Mono", "单声道"), "MPX"};
+    if (drawLabeledCombo(tr("Audio Output", "音频输出模式"), "##outmode", &output_mode_,
+                         output_items, 3)) {
+        radio.setOutputMode(output_mode_);
+    }
+    const char* antenna_items[] = {"ANT 0", "ANT 1", "ANT 2", "ANT 3"};
+    if (drawLabeledCombo(tr("Antenna", "天线输入"), "##ant", &antenna_, antenna_items, 4)) {
+        radio.setAntenna(antenna_);
+    }
+
+    ImGui::Spacing();
+    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+    ImGui::TextColored(pal.text_secondary, "%s", tr("DSP Processing", "音频处理"));
+    if (font_label_ != nullptr) ImGui::PopFont();
+    const float chip_w = std::max(54.0f, (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f);
+    if (segmentButton("EQ", eq_, pal, ImVec2(chip_w, 26))) {
+        eq_ = !eq_;
+        radio.setEqIms(eq_, ims_, nr_);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton("IMS", ims_, pal, ImVec2(chip_w, 26))) {
+        ims_ = !ims_;
+        radio.setEqIms(eq_, ims_, nr_);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("NR", "降噪"), nr_, pal, ImVec2(chip_w, 26))) {
+        nr_ = !nr_;
+        radio.setEqIms(eq_, ims_, nr_);
+    }
+
+    ImGui::EndDisabled();
+}
+
+void DesktopApp::drawLevelLine(const std::deque<float>& values, float min_v, float max_v,
+                               const char* id, float height, unsigned int color)
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    ImVec2 size(ImGui::GetContentRegionAvail().x, height);
+    if (size.x < 10.0f) {
+        return;
+    }
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), pal.u32_inset, 6.0f);
+    dl->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), pal.u32_border, 6.0f);
+    for (int i = 1; i < 4; ++i) {
+        float y = p0.y + size.y * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(p0.x + 1, y), ImVec2(p0.x + size.x - 1, y), pal.u32_grid);
+    }
+    if (values.size() < 2) {
+        const ImVec2 ts = ImGui::CalcTextSize(id);
+        dl->AddText(ImVec2(p0.x + (size.x - ts.x) * 0.5f, p0.y + (size.y - ts.y) * 0.5f),
+                    pal.u32_axis, id);
+        return;
+    }
+    const size_t count = values.size();
+    for (size_t i = 1; i < count; ++i) {
+        float x0 = p0.x + size.x * static_cast<float>(i - 1) / static_cast<float>(count - 1);
+        float x1 = p0.x + size.x * static_cast<float>(i) / static_cast<float>(count - 1);
+        float y0 = p0.y + size.y * (1.0f - levelToNorm(values[i - 1], min_v, max_v));
+        float y1 = p0.y + size.y * (1.0f - levelToNorm(values[i], min_v, max_v));
+        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), color, 1.8f);
+    }
+}
+
+void DesktopApp::drawSpectrumTab()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    auto snap = engine_.audio().snapshot();
+
+    // Compact Audio Capture / Monitor / Recorder toolbar strip.
+    auto applyDeviceSelection = [&]() {
+        if (snap.running && !engine_.isRecording()) {
+            engine_.stopAudio();
+            const std::string in_id =
+                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+            const std::string out_id =
+                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+            if (!engine_.startAudio(in_id, out_id)) {
+                audio_error_ = engine_.audio().lastError();
+            } else {
+                audio_error_.clear();
+            }
+        }
+    };
+
+    if (!snap.running) {
+        if (primaryButton(tr("Start Audio", "开始采集"), pal)) {
+            audio_prefs_.input_id =
+                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+            audio_prefs_.output_id =
+                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+            audio_prefs_.monitor_enabled = monitor_enabled_;
+            audio_prefs_.monitor_volume = monitor_volume_;
+            persistAudioPrefs();
+            if (!engine_.startAudio(audio_prefs_.input_id, audio_prefs_.output_id)) {
+                audio_error_ = engine_.audio().lastError();
+            } else {
+                audio_error_.clear();
+            }
+        }
+    } else {
+        if (ImGui::Button(tr("Stop Audio", "停止采集"))) {
+            engine_.stopAudio();
+        }
+    }
+    ImGui::SameLine(0, 6);
+    if (segmentButton(monitor_enabled_ ? tr("Monitor: ON", "监听: 开")
+                                       : tr("Monitor: MUTED", "监听: 静音"),
+                      monitor_enabled_, pal)) {
+        monitor_enabled_ = !monitor_enabled_;
+        engine_.audio().setMonitorEnabled(monitor_enabled_);
+        engine_.audio().setMonitorVolume(monitor_volume_);
+        audio_prefs_.monitor_enabled = monitor_enabled_;
+        persistAudioPrefs();
+    }
+    ImGui::SameLine(0, 6);
+    ImGui::SetNextItemWidth(92.0f);
+    if (ImGui::SliderFloat("##mon_vol", &monitor_volume_, 0.0f, 1.5f, "%.2fx")) {
+        engine_.audio().setMonitorVolume(monitor_volume_);
+        audio_prefs_.monitor_volume = monitor_volume_;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        persistAudioPrefs();
+    }
+    ImGui::SameLine(0, 8);
+    if (engine_.isRecording()) {
+        const std::string t = formatRecTime(engine_.recorder().elapsedSeconds());
+        std::string lbl = std::string(tr("● Stop ", "● 停止 ")) + t;
+        if (dangerButton(lbl.c_str(), pal)) {
+            engine_.stopRecording();
+        }
+    } else {
+        if (ImGui::Button(tr("● Record WAV", "● 录制 WAV"))) {
+            audio_error_.clear();
+            engine_.recorder().configureGate(rec_gate_enabled_,
+                                             static_cast<double>(rec_gate_threshold_db_),
+                                             static_cast<double>(rec_gate_hold_sec_) * 1000.0);
+            if (!engine_.startRecording(record_path_)) {
+                audio_error_ = engine_.recorder().lastError();
+            }
+        }
+    }
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button(tr("Refresh", "刷新设备"))) {
+        refreshDevices();
+    }
+    ImGui::SameLine(0, 10);
+    ImGui::TextColored(snap.running ? pal.good : pal.text_secondary, "%.1f dBFS",
+                       static_cast<double>(engine_.audioLevelDbfs()));
+
+    // Device & recording gate second row (compact, never truncated).
+    const float dev_w = std::max(120.0f, (ImGui::GetContentRegionAvail().x - 210.0f) * 0.5f);
+    if (!inputs_.empty()) {
+        ImGui::SetNextItemWidth(dev_w);
+        if (ImGui::Combo("##in_dev", &input_index_, [](void* data, int idx) {
+                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                return idx >= 0 && idx < static_cast<int>(list->size())
+                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                           : "";
+            }, &inputs_, static_cast<int>(inputs_.size()))) {
+            audio_prefs_.input_id = inputs_[static_cast<size_t>(input_index_)].id;
+            persistAudioPrefs();
+            applyDeviceSelection();
+        }
+        ImGui::SameLine(0, 6);
+    }
+    if (!outputs_.empty()) {
+        ImGui::SetNextItemWidth(dev_w);
+        if (ImGui::Combo("##out_dev", &output_index_, [](void* data, int idx) {
+                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                return idx >= 0 && idx < static_cast<int>(list->size())
+                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                           : "";
+            }, &outputs_, static_cast<int>(outputs_.size()))) {
+            audio_prefs_.output_id = outputs_[static_cast<size_t>(output_index_)].id;
+            persistAudioPrefs();
+            applyDeviceSelection();
+        }
+        ImGui::SameLine(0, 6);
+    }
+    bool gate_changed = ImGui::Checkbox(tr("Gate", "静音门限"), &rec_gate_enabled_);
+    if (rec_gate_enabled_) {
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(58.0f);
+        if (ImGui::InputInt("##gate_db", &rec_gate_threshold_db_, 0, 0)) {
+            rec_gate_threshold_db_ = std::clamp(rec_gate_threshold_db_, -80, 0);
+            gate_changed = true;
+        }
+        ImGui::SameLine(0, 2);
+        ImGui::TextColored(pal.text_secondary, "dBFS");
+    }
+    if (gate_changed) {
+        engine_.recorder().configureGate(rec_gate_enabled_,
+                                         static_cast<double>(rec_gate_threshold_db_),
+                                         static_cast<double>(rec_gate_hold_sec_) * 1000.0);
+    }
+
+    if (!audio_error_.empty()) {
+        ImGui::TextColored(pal.danger, "%s: %s", tr("Audio error", "音频错误"),
+                           audio_error_.c_str());
+    }
+    if (radio_.transport_kind == engine::TransportKind::XdrTcp && radio_.session_ready) {
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("XDR TCP controls remote tuner; local audio input feeds spectrum & host decoders.",
+                              "当前为 XDR TCP 远程控台，音频频谱与主机解码使用本机选定音频输入。"));
+        if (font_label_ != nullptr) ImGui::PopFont();
+    }
+
+    ImGui::Separator();
+
+    // Spectrum & Waterfall Controls.
     auto spec = engine_.spectrum().snapshot();
     static const int kRangeValues[] = {2000, 4000, 6000, 12000, 24000};
     static const char* const kRangeNames[] = {"0-2 kHz", "0-4 kHz", "0-6 kHz", "0-12 kHz",
                                               "0-24 kHz"};
     wf_range_index_ = std::clamp(wf_range_index_, 0, 4);
-    ImGui::SetNextItemWidth(110);
-    ImGui::Combo("Range", &wf_range_index_, kRangeNames, 5);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(130);
-    ImGui::SliderInt("Gain dB", &wf_gain_db_, -20, 40);
-    ImGui::SameLine();
-    ImGui::Checkbox("FT8 slots", &wf_mark_ft8_);
-    ImGui::SameLine();
-    ImGui::Checkbox("WSPR slots", &wf_mark_wspr_);
+    ImGui::SetNextItemWidth(98.0f);
+    ImGui::Combo("##wf_range", &wf_range_index_, kRangeNames, 5);
+    ImGui::SameLine(0, 6);
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::SliderInt("##wf_gain", &wf_gain_db_, -20, 40, "Gain %+d dB");
+    ImGui::SameLine(0, 8);
+    ImGui::Checkbox("FT8", &wf_mark_ft8_);
+    ImGui::SameLine(0, 6);
+    ImGui::Checkbox("WSPR", &wf_mark_wspr_);
     if (wf_marker_hz_ > 0) {
-        ImGui::SameLine();
-        if (ImGui::Button("Clear marker")) {
+        ImGui::SameLine(0, 6);
+        if (ImGui::SmallButton(tr("Clear marker", "清除标尺"))) {
             wf_marker_hz_ = 0;
         }
     }
-    const float max_freq = static_cast<float>(kRangeValues[wf_range_index_]);
-    ImGui::Text("FFT %d @ %.0f Hz   Peak %.1f dB @ %.0f Hz   Marker: %s", spec.fft_size,
-                spec.sample_rate, spec.peak_db, spec.peak_freq_hz,
-                wf_marker_hz_ > 0 ? (std::to_string(wf_marker_hz_) + " Hz").c_str() : "--");
+    ImGui::SameLine(0, 10);
+    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+    ImGui::TextColored(pal.text_secondary, "Peak %.1f dB @ %.0f Hz", spec.peak_db,
+                       spec.peak_freq_hz);
+    if (font_label_ != nullptr) ImGui::PopFont();
 
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    ImVec2 spec_size(avail.x, 140.0f);
-    if (spec_size.x < 20.0f) {
+    // Responsive heights so Spectrum + Waterfall fill the remaining pane cleanly with zero scroll.
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float spec_h = std::clamp(avail.y * 0.42f, 130.0f, 240.0f);
+    const float wf_h = std::max(140.0f, avail.y - spec_h - 10.0f);
+    if (avail.x < 40.0f) {
         return;
     }
+
+    const float max_freq = static_cast<float>(kRangeValues[wf_range_index_]);
     int visible_cols = spec.waterfall_cols;
     if (spec.frequencies_hz.size() == static_cast<size_t>(spec.waterfall_cols) &&
         spec.waterfall_cols > 0) {
         visible_cols = 0;
         for (float f : spec.frequencies_hz) {
-            if (f <= max_freq) {
-                ++visible_cols;
-            }
+            if (f <= max_freq) ++visible_cols;
         }
         visible_cols = std::max(2, std::min(visible_cols, spec.waterfall_cols));
     }
@@ -1976,18 +2482,21 @@ void DesktopApp::drawSpectrumPanel()
             : max_freq;
     const float freq_scale = max_bin_freq > 1.0f ? max_bin_freq : max_freq;
 
+    // FFT Spectrum Plot.
     ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImVec2 spec_size(avail.x, spec_h);
     ImGui::Dummy(spec_size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y),
-                      IM_COL32(10, 14, 18, 255), 4.0f);
-    dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y),
-                IM_COL32(45, 55, 65, 255), 4.0f);
+    dl->AddRectFilled(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_inset, 6.0f);
+    dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_border, 6.0f);
+
     for (int i = 1; i <= 3; ++i) {
-        const float x = p0.x + spec_size.x * static_cast<float>(i) / 4.0f;
-        dl->AddLine(ImVec2(x, p0.y + 1), ImVec2(x, p0.y + spec_size.y - 1),
-                    IM_COL32(28, 36, 44, 180));
+        const float gx = p0.x + spec_size.x * static_cast<float>(i) / 4.0f;
+        const float gy = p0.y + spec_size.y * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(gx, p0.y + 1), ImVec2(gx, p0.y + spec_size.y - 1), pal.u32_grid);
+        dl->AddLine(ImVec2(p0.x + 1, gy), ImVec2(p0.x + spec_size.x - 1, gy), pal.u32_grid);
     }
+
     if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
         const float min_db = -110.0f + static_cast<float>(wf_gain_db_) * 0.5f;
         const float max_db = 0.0f + static_cast<float>(wf_gain_db_) * 0.5f;
@@ -1996,44 +2505,47 @@ void DesktopApp::drawSpectrumPanel()
         ImVec2 prev;
         for (size_t i = 1; i < bins; ++i) {
             const float f = spec.frequencies_hz[i];
-            if (f > freq_scale) {
-                break;
-            }
+            if (f > freq_scale) break;
             const float x = p0.x + spec_size.x * (f / freq_scale);
-            const float y = p0.y + spec_size.y - 3 -
-                            (spec_size.y - 10) * levelToNorm(spec.bins_db[i], min_db, max_db);
+            const float y = p0.y + spec_size.y - 16.0f -
+                            (spec_size.y - 24.0f) * levelToNorm(spec.bins_db[i], min_db, max_db);
             ImVec2 cur(x, y);
             if (!first) {
-                dl->AddLine(prev, cur, IM_COL32(58, 210, 159, 255), 1.4f);
+                dl->AddLine(prev, cur, pal.u32_good, 1.6f);
             }
             first = false;
             prev = cur;
         }
-        char label[32];
-        std::snprintf(label, sizeof(label), "%.1f kHz", static_cast<double>(freq_scale) / 1000.0);
-        dl->AddText(ImVec2(p0.x + spec_size.x - 62, p0.y + spec_size.y - 15),
-                    IM_COL32(111, 131, 148, 255), label);
-        dl->AddText(ImVec2(p0.x + 4, p0.y + spec_size.y - 15),
-                    IM_COL32(111, 131, 148, 255), "0 Hz");
     } else {
-        dl->AddText(ImVec2(p0.x + 8, p0.y + 8), IM_COL32(110, 122, 134, 255),
-                    "Start audio capture to see spectrum");
+        const char* hint = tr("Start audio capture to view real-time FFT spectrum",
+                              "点击「开始采集」查看实时音频 FFT 频谱");
+        const ImVec2 ts = ImGui::CalcTextSize(hint);
+        dl->AddText(ImVec2(p0.x + (spec_size.x - ts.x) * 0.5f,
+                           p0.y + (spec_size.y - ts.y) * 0.5f),
+                    pal.u32_axis, hint);
     }
+    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+    for (int i = 0; i <= 4; ++i) {
+        char flbl[24];
+        const float fk = freq_scale * static_cast<float>(i) / 4000.0f;
+        std::snprintf(flbl, sizeof(flbl), i == 0 ? "0 Hz" : "%.1f kHz", static_cast<double>(fk));
+        const ImVec2 ts = ImGui::CalcTextSize(flbl);
+        const float lx = std::clamp(p0.x + spec_size.x * static_cast<float>(i) / 4.0f - ts.x * 0.5f,
+                                    p0.x + 5.0f, p0.x + spec_size.x - ts.x - 5.0f);
+        dl->AddText(ImVec2(lx, p0.y + spec_size.y - ts.y - 2.0f), pal.u32_axis, flbl);
+    }
+    if (font_label_ != nullptr) ImGui::PopFont();
 
-    ImVec2 wf_size(avail.x, 140.0f);
-    if (wf_size.x < 20.0f) {
-        return;
-    }
+    // GL Waterfall Plot.
+    ImVec2 wf_size(avail.x, wf_h);
     ImVec2 w0 = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos(w0);
     ImGui::InvisibleButton("waterfall_interact", wf_size);
     const bool hovered = ImGui::IsItemHovered();
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
     dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
-                      IM_COL32(8, 11, 15, 255), 4.0f);
-    dl->AddRect(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
-                IM_COL32(45, 55, 65, 255), 4.0f);
+    dl->AddRectFilled(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y), pal.u32_inset, 6.0f);
+    dl->AddRect(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y), pal.u32_border, 6.0f);
+
     const bool have_wf = spec.waterfall_rows > 0 && spec.waterfall_cols > 1 &&
                          visible_cols >= 2 &&
                          spec.waterfall_db.size() >=
@@ -2065,9 +2577,7 @@ void DesktopApp::drawSpectrumPanel()
                     dst[3] = 255;
                 }
             }
-            if (waterfall_texture_ == 0) {
-                glGenTextures(1, &waterfall_texture_);
-            }
+            if (waterfall_texture_ == 0) glGenTextures(1, &waterfall_texture_);
             glBindTexture(GL_TEXTURE_2D, waterfall_texture_);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2082,13 +2592,12 @@ void DesktopApp::drawSpectrumPanel()
             wf_tex_last_upload_ms_ = now;
         }
         if (waterfall_texture_ != 0) {
-            dl->AddImage(reinterpret_cast<ImTextureID>(
-                             static_cast<uintptr_t>(waterfall_texture_)),
-                         w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y),
+            dl->AddImage(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(waterfall_texture_)),
+                         ImVec2(w0.x + 1, w0.y + 1),
+                         ImVec2(w0.x + wf_size.x - 1, w0.y + wf_size.y - 1),
                          ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
         }
 
-        // FT8 / WSPR slot marker lines aligned to waterfall row timestamps.
         const bool have_times =
             spec.waterfall_times_ms.size() == static_cast<size_t>(rows) && rows >= 2 &&
             spec.waterfall_times_ms.back() > spec.waterfall_times_ms.front() + 1000U;
@@ -2106,35 +2615,30 @@ void DesktopApp::drawSpectrumPanel()
                         const double frac = static_cast<double>(newest - t) /
                                             static_cast<double>(newest - oldest);
                         const float y = w0.y + static_cast<float>(frac) * wf_size.y;
-                        if (y >= w0.y + 1 && y <= w0.y + wf_size.y - 1) {
+                        if (y >= w0.y + 2 && y <= w0.y + wf_size.y - 2) {
                             drawDashedLine(dl, ImVec2(w0.x + 1, y),
-                                           ImVec2(w0.x + wf_size.x - 1, y), color, 5.0f,
-                                           3.0f);
+                                           ImVec2(w0.x + wf_size.x - 1, y), color, 5.0f, 3.0f);
                             const std::string text =
                                 std::string(label) + " " + utcHmsText(t) + " UTC";
-                            dl->AddText(ImVec2(w0.x + wf_size.x - 126, y - 12), color,
-                                        text.c_str());
+                            dl->AddText(ImVec2(w0.x + wf_size.x - 132, y - 14), color, text.c_str());
                         }
                     }
-                    if (t < period) {
-                        break;
-                    }
+                    if (t < period) break;
                     t -= period;
                 }
             };
-            if (wf_mark_ft8_) {
-                drawSlots(15000U, 0U, "FT8", IM_COL32(61, 220, 132, 235), 12);
-            }
-            if (wf_mark_wspr_) {
-                drawSlots(120000U, 1000U, "WSPR", IM_COL32(90, 176, 255, 235), 6);
-            }
+            if (wf_mark_ft8_) drawSlots(15000U, 0U, "FT8", pal.u32_good, 12);
+            if (wf_mark_wspr_) drawSlots(120000U, 1000U, "WSPR", pal.u32_accent, 6);
         }
     } else {
-        dl->AddText(ImVec2(w0.x + 8, w0.y + 8), IM_COL32(110, 122, 134, 255),
-                    "Start audio capture to see waterfall");
+        const char* hint = tr("Waterfall standby (click spectrum to set decoder tone marker)",
+                              "瀑布图待机（采集后点击可锁定解码音调标尺）");
+        const ImVec2 ts = ImGui::CalcTextSize(hint);
+        dl->AddText(ImVec2(w0.x + (wf_size.x - ts.x) * 0.5f,
+                           w0.y + (wf_size.y - ts.y) * 0.5f),
+                    pal.u32_axis, hint);
     }
 
-    // Hover cursor, click marker and click-to-tune for decoder tone params.
     wf_hover_hz_ = -1.0f;
     if (hovered && wf_size.x > 0.0f) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -2157,10 +2661,10 @@ void DesktopApp::drawSpectrumPanel()
                 rtty_mark_hz_ = std::clamp(marker - shift / 2, 200, 4000);
                 rtty_space_hz_ = std::clamp(marker + shift / 2, 200, 4000);
                 static const double kBauds[] = {45.45, 50.0, 75.0, 110.0};
-                engine_.decoders().configureRtty(
-                    static_cast<double>(rtty_mark_hz_),
-                    static_cast<double>(rtty_space_hz_),
-                    kBauds[std::clamp(rtty_baud_index_, 0, 3)], rtty_reverse_);
+                engine_.decoders().configureRtty(static_cast<double>(rtty_mark_hz_),
+                                                 static_cast<double>(rtty_space_hz_),
+                                                 kBauds[std::clamp(rtty_baud_index_, 0, 3)],
+                                                 rtty_reverse_);
             } else if (mode == decode::DecoderMode::NAVTEX) {
                 const int shift = std::max(10, std::abs(navtex_space_hz_ - navtex_mark_hz_));
                 navtex_mark_hz_ = std::clamp(marker - shift / 2, 200, 5000);
@@ -2168,196 +2672,282 @@ void DesktopApp::drawSpectrumPanel()
                 engine_.decoders().configureNavtex(navtex_mark_hz_, navtex_space_hz_,
                                                    navtex_auto_tone_, navtex_invert_);
             }
-            status_message_ = "Audio marker " + std::to_string(marker) + " Hz";
         }
     }
     const ImVec2 total_min(p0.x, p0.y);
     const ImVec2 total_max(w0.x + wf_size.x, w0.y + wf_size.y);
-    if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= freq_scale && wf_size.x > 0) {
+    if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= freq_scale) {
         const float x = p0.x + spec_size.x * (static_cast<float>(wf_marker_hz_) / freq_scale);
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
-                       IM_COL32(255, 210, 63, 220), 4.0f, 3.0f);
-        const std::string label = std::to_string(wf_marker_hz_) + " Hz";
-        dl->AddText(ImVec2(std::min(x + 3.0f, total_max.x - 60.0f), total_min.y + 2),
-                    IM_COL32(255, 210, 63, 255), label.c_str());
+                       pal.u32_warn, 4.0f, 3.0f);
     }
-    if (wf_hover_hz_ >= 0.0f && wf_size.x > 0) {
+    if (wf_hover_hz_ >= 0.0f) {
         const float x = p0.x + spec_size.x * (wf_hover_hz_ / freq_scale);
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
-                       IM_COL32(180, 210, 240, 140), 3.0f, 3.0f);
+                       pal.u32_accent, 3.0f, 3.0f);
         char label[32];
         std::snprintf(label, sizeof(label), "%.0f Hz", static_cast<double>(wf_hover_hz_));
-        dl->AddText(ImVec2(std::min(x + 4.0f, total_max.x - 54.0f), total_max.y - 15),
-                    IM_COL32(180, 210, 240, 220), label);
+        dl->AddText(ImVec2(std::min(x + 5.0f, total_max.x - 60.0f), total_max.y - 18),
+                    pal.u32_accent, label);
     }
 }
 
-void DesktopApp::drawAudioPanel()
+void DesktopApp::drawScanTab()
 {
-    ImGui::SeparatorText(tr("Audio Capture / Monitor / Recorder", "音频采集 / 监听 / 录音"));
-    auto snap = engine_.audio().snapshot();
-    ImGui::Text("Capture: %s   Monitor: %s", snap.running ? "running" : "stopped",
-                snap.monitor_available ? (snap.monitor_enabled ? "on" : "muted") : "unavailable");
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
 
-    auto applyDeviceSelection = [&]() {
-        if (snap.running && !engine_.isRecording()) {
-            engine_.stopAudio();
-            const std::string in_id =
-                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
-            const std::string out_id =
-                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
-            if (!engine_.startAudio(in_id, out_id)) {
-                audio_error_ = engine_.audio().lastError();
-            } else {
-                audio_error_.clear();
-            }
+    // Row 1: Parameters (cleanly laid out, zero clipping).
+    ImGui::SetNextItemWidth(86.0f);
+    ImGui::InputInt(tr("From kHz", "起始 kHz"), &scan_from_khz_, 0, 0);
+    ImGui::SameLine(0, 10);
+    ImGui::SetNextItemWidth(86.0f);
+    ImGui::InputInt(tr("To kHz", "结束 kHz"), &scan_to_khz_, 0, 0);
+    ImGui::SameLine(0, 10);
+    ImGui::SetNextItemWidth(64.0f);
+    ImGui::InputInt(tr("Step", "步进"), &scan_step_khz_, 0, 0);
+    ImGui::SameLine(0, 10);
+    ImGui::SetNextItemWidth(58.0f);
+    ImGui::InputInt("BW kHz", &scan_bw_khz_, 0, 0);
+    ImGui::SameLine(0, 10);
+    ImGui::Checkbox(tr("Repeat", "循环"), &scan_repeat_);
+    ImGui::SameLine(0, 8);
+    ImGui::Checkbox(tr("Max hold", "最大保持"), &scan_max_hold_);
+
+    scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
+    scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
+    scan_step_khz_ = std::max(1, scan_step_khz_);
+    const double full_from = static_cast<double>(scan_from_khz_);
+    const double full_to = static_cast<double>(std::max(scan_from_khz_ + 1, scan_to_khz_));
+    const double full_span = full_to - full_from;
+    const double min_span =
+        std::min(full_span, std::max(0.5, static_cast<double>(scan_step_khz_) * 1.5));
+
+    auto clampView = [&]() {
+        if (scan_view_to_khz_ <= scan_view_from_khz_) {
+            scan_view_from_khz_ = full_from;
+            scan_view_to_khz_ = full_to;
+            return;
         }
+        const double span = std::clamp(scan_view_to_khz_ - scan_view_from_khz_, min_span, full_span);
+        scan_view_from_khz_ = std::clamp(scan_view_from_khz_, full_from, full_to - span);
+        scan_view_to_khz_ = scan_view_from_khz_ + span;
     };
-    if (ImGui::Button(tr("Refresh Audio", "刷新音频"))) {
-        if (refreshDevices()) {
-            status_message_ = "Audio devices refreshed (" +
-                              std::to_string(inputs_.size()) + " in / " +
-                              std::to_string(outputs_.size()) + " out)";
-        }
-    }
-    ImGui::SameLine();
-    if (!snap.running) {
-        if (ImGui::Button(tr("Start Audio", "开始采集"))) {
-            audio_prefs_.input_id =
-                inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
-            audio_prefs_.output_id =
-                outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
-            audio_prefs_.monitor_enabled = monitor_enabled_;
-            audio_prefs_.monitor_volume = monitor_volume_;
-            persistAudioPrefs();
-            if (!engine_.startAudio(audio_prefs_.input_id, audio_prefs_.output_id)) {
-                audio_error_ = engine_.audio().lastError();
-            } else {
-                audio_error_.clear();
-            }
+    auto zoomBy = [&](double factor, double anchor_ratio) {
+        clampView();
+        const double span = scan_view_to_khz_ - scan_view_from_khz_;
+        const double new_span = std::clamp(span * factor, min_span, full_span);
+        const double anchor = scan_view_from_khz_ + span * anchor_ratio;
+        double nf = std::clamp(anchor - new_span * anchor_ratio, full_from, full_to - new_span);
+        scan_view_from_khz_ = nf;
+        scan_view_to_khz_ = nf + new_span;
+    };
+    clampView();
+
+    // Row 2: Actions (all buttons fully visible).
+    ImGui::BeginDisabled(read_only);
+    if (radio_.scan_active) {
+        if (dangerButton(tr("Stop Scan", "停止扫描"), pal)) {
+            engine_.radio().stopScan();
         }
     } else {
-        if (ImGui::Button(tr("Stop Audio", "停止采集"))) {
-            engine_.stopAudio();
+        if (primaryButton(tr("Start Scan", "开始扫描"), pal)) {
+            engine_.radio().setScanMaxHold(scan_max_hold_);
+            engine_.radio().startScan(static_cast<uint32_t>(scan_from_khz_),
+                                      static_cast<uint32_t>(scan_to_khz_),
+                                      static_cast<uint32_t>(scan_step_khz_),
+                                      std::max(0, scan_bw_khz_) * 1000, scan_repeat_);
         }
     }
-    ImGui::SameLine();
-    if (ImGui::Button(snap.running ? tr("Stop Monitor", "停止监听")
-                                   : tr("Start Monitor", "开始监听"))) {
-        monitor_enabled_ = !snap.monitor_enabled;
-        engine_.audio().setMonitorEnabled(monitor_enabled_);
-        engine_.audio().setMonitorVolume(monitor_volume_);
-        audio_prefs_.monitor_enabled = monitor_enabled_;
-        persistAudioPrefs();
+    ImGui::SameLine(0, 6);
+    if (ImGui::Button(tr("Tune Peak", "调谐峰值"))) {
+        engine_.radio().tuneToScanPeak();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 12);
+    if (ImGui::Button(tr("Zoom +", "放大"))) zoomBy(1.0 / 1.25, 0.5);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Zoom -", "缩小"))) zoomBy(1.25, 0.5);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Reset", "重置"))) {
+        scan_view_from_khz_ = full_from;
+        scan_view_to_khz_ = full_to;
+    }
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Band Defaults", "波段默认"))) {
+        const engine::ScanContext ctx =
+            engine::scanContextFor(radio_.demod, radio_.band, radio_.raw_mode);
+        scan_from_khz_ = static_cast<int>(ctx.from_khz);
+        scan_to_khz_ = static_cast<int>(ctx.to_khz);
+        scan_step_khz_ = static_cast<int>(ctx.step_khz);
+        scan_view_from_khz_ = 0.0;
+        scan_view_to_khz_ = 0.0;
     }
 
-    if (!inputs_.empty()) {
-        if (ImGui::Combo("Input", &input_index_, [](void* data, int idx) {
-                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
-                return idx >= 0 && idx < static_cast<int>(list->size())
-                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
-                           : "";
-            }, &inputs_, static_cast<int>(inputs_.size()))) {
-            audio_prefs_.input_id = inputs_[static_cast<size_t>(input_index_)].id;
-            persistAudioPrefs();
-            applyDeviceSelection();
-        }
-    }
-    if (!outputs_.empty()) {
-        if (ImGui::Combo("Output", &output_index_, [](void* data, int idx) {
-                auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
-                return idx >= 0 && idx < static_cast<int>(list->size())
-                           ? (*list)[static_cast<size_t>(idx)].name.c_str()
-                           : "";
-            }, &outputs_, static_cast<int>(outputs_.size()))) {
-            audio_prefs_.output_id = outputs_[static_cast<size_t>(output_index_)].id;
-            persistAudioPrefs();
-            applyDeviceSelection();
-        }
-    }
-    if (ImGui::SliderFloat("Monitor Volume", &monitor_volume_, 0.0f, 1.5f, "%.2f")) {
-        engine_.audio().setMonitorVolume(monitor_volume_);
-        audio_prefs_.monitor_volume = monitor_volume_;
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-        persistAudioPrefs();
-    }
-    if (ImGui::Checkbox("Monitor enabled", &monitor_enabled_)) {
-        engine_.audio().setMonitorEnabled(monitor_enabled_);
-        audio_prefs_.monitor_enabled = monitor_enabled_;
-        persistAudioPrefs();
+    if (radio_.scan_active) {
+        ImGui::SameLine(0, 10);
+        ImGui::TextColored(pal.good, "%s %d pts", tr("Scanning...", "扫描中..."),
+                           radio_.scan_round_points);
+    } else if (radio_.has_scan_peak) {
+        ImGui::SameLine(0, 10);
+        ImGui::TextColored(pal.warn, "Peak %.2f MHz · %.1f dBf",
+                           static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
+                           radio_.scan_peak.level);
     }
 
-    ImGui::Text("Audio %.1f dBFS   Captured frames: %llu",
-                static_cast<double>(engine_.audioLevelDbfs()),
-                static_cast<unsigned long long>(snap.captured_frames));
-    drawLevelLine(audio_history_, -80.0f, 0.0f, "audio history", 70.0f,
-                  IM_COL32(74, 144, 226, 255));
-    if (!audio_error_.empty()) {
-        ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.30f, 1.0f), "Audio error: %s",
-                           audio_error_.c_str());
-    }
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImVec2 size(avail.x, std::max(220.0f, avail.y - 4.0f));
+    if (size.x < 20.0f) return;
 
-    ImGui::SeparatorText(tr("Recording", "录音"));
-    ImGui::SetNextItemWidth(-120.0f);
-    ImGui::InputText("##recpath", record_path_, sizeof(record_path_));
-    ImGui::SameLine();
-    if (engine_.isRecording()) {
-        if (ImGui::Button(tr("Stop Rec", "停止录音"))) {
-            engine_.stopRecording();
-        }
-    } else {
-        if (ImGui::Button(tr("Record", "开始录音"))) {
-            audio_error_.clear();
-            engine_.recorder().configureGate(rec_gate_enabled_,
-                                             static_cast<double>(rec_gate_threshold_db_),
-                                             static_cast<double>(rec_gate_hold_sec_) * 1000.0);
-            if (!engine_.startRecording(record_path_)) {
-                audio_error_ = engine_.recorder().lastError();
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("scan_chart_interact", size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    dl->AddRectFilled(p0, p1, pal.u32_inset, 6.0f);
+    dl->AddRect(p0, p1, pal.u32_border, 6.0f);
+
+    if (hovered && io.MouseWheel != 0.0f && !ImGui::IsAnyItemActive()) {
+        const double ratio =
+            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
+        zoomBy(io.MouseWheel > 0 ? 1.0 / 1.25 : 1.25, ratio);
+    }
+    if (activated) {
+        scan_drag_start_x_ = io.MousePos.x;
+        scan_drag_view_from_ = scan_view_from_khz_;
+        scan_drag_view_to_ = scan_view_to_khz_;
+        scan_drag_moved_ = false;
+    }
+    if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        const double dx = io.MousePos.x - scan_drag_start_x_;
+        if (std::fabs(dx) > 4.0) scan_drag_moved_ = true;
+        if (scan_drag_moved_) {
+            const double span = scan_drag_view_to_ - scan_drag_view_from_;
+            if (span < full_span - 1e-9) {
+                const double shift = (-dx / std::max(1.0, static_cast<double>(size.x))) * span;
+                double nf = std::clamp(scan_drag_view_from_ + shift, full_from, full_to - span);
+                scan_view_from_khz_ = nf;
+                scan_view_to_khz_ = nf + span;
+                scan_hover_freq_khz_ = -1.0;
             }
         }
     }
-    bool gate_changed = ImGui::Checkbox(tr("Mute-pause gate", "静音暂停"), &rec_gate_enabled_);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(80);
-    if (ImGui::InputInt("dBFS", &rec_gate_threshold_db_, 1, 5)) {
-        rec_gate_threshold_db_ = std::clamp(rec_gate_threshold_db_, -80, 0);
-        gate_changed = true;
+    clampView();
+
+    const double x_min = scan_view_from_khz_;
+    const double x_max = scan_view_to_khz_;
+    const double x_span = std::max(1e-6, x_max - x_min);
+    const uint32_t tune_step = radio_.step_khz > 0 ? radio_.step_khz : 1;
+    if (hovered && !scan_drag_moved_) {
+        const double ratio =
+            std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
+        scan_hover_freq_khz_ = static_cast<double>(
+            engine::snapScanFrequencyKhz(x_min + ratio * x_span, tune_step,
+                                         static_cast<uint32_t>(full_from),
+                                         static_cast<uint32_t>(full_to)));
+    } else if (!hovered) {
+        scan_hover_freq_khz_ = -1.0;
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(80);
-    if (ImGui::InputFloat("Hold s", &rec_gate_hold_sec_, 0.1f, 1.0f, "%.1f")) {
-        rec_gate_hold_sec_ = std::clamp(rec_gate_hold_sec_, 0.0f, 10.0f);
-        gate_changed = true;
+    if (!read_only && deactivated && !scan_drag_moved_ && hovered &&
+        scan_hover_freq_khz_ >= 0.0 && !radio_.scan_points.empty()) {
+        protocol::ScanPoint nearest;
+        if (engine::nearestScanPoint(radio_.scan_points, scan_hover_freq_khz_, &nearest)) {
+            engine_.radio().tuneToScanFrequency(nearest.freq_khz);
+        }
     }
-    if (gate_changed) {
-        engine_.recorder().configureGate(rec_gate_enabled_,
-                                         static_cast<double>(rec_gate_threshold_db_),
-                                         static_cast<double>(rec_gate_hold_sec_) * 1000.0);
+
+    const ImVec2 plot_min(p0.x + 8, p0.y + 8);
+    const ImVec2 plot_max(p1.x - 8, p1.y - 20);
+    const float plot_w = std::max(1.0f, plot_max.x - plot_min.x);
+    const float plot_h = std::max(1.0f, plot_max.y - plot_min.y);
+    const auto& pts = radio_.scan_points;
+    double y_min = 0.0, y_max = 90.0;
+    if (!pts.empty()) {
+        double lo = pts.front().level, hi = pts.front().level;
+        for (const auto& pt : pts) {
+            lo = std::min(lo, pt.level);
+            hi = std::max(hi, pt.level);
+        }
+        y_min = std::floor((lo - 5.0) / 5.0) * 5.0;
+        y_max = std::ceil((hi + 5.0) / 5.0) * 5.0;
+        if (y_max - y_min < 20.0) y_max = y_min + 20.0;
     }
-    ImGui::TextDisabled("Format: WAV PCM16 stereo (record_format=wav; MP3 export disabled — no encoder vendored)");
-    const auto& rec = engine_.recorder();
-    if (engine_.isRecording()) {
-        const std::string time_text = formatRecTime(rec.elapsedSeconds());
-        if (rec.gatePaused()) {
-            ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f),
-                               "Recording PAUSED: %.1f dBFS < %.0f dBFS  [%s] skipped %llu",
-                               rec.lastLevelDb(), rec.gateThresholdDb(), time_text.c_str(),
-                               static_cast<unsigned long long>(rec.framesSkipped()));
-        } else if (rec.gateEnabled()) {
-            ImGui::Text("Recording %s  %.1f dBFS  gate %.0f dBFS / hold %.1f s  frames %llu",
-                        time_text.c_str(), rec.lastLevelDb(), rec.gateThresholdDb(),
-                        rec.gateHoldMs() / 1000.0,
-                        static_cast<unsigned long long>(rec.framesWritten()));
+    const double y_span = std::max(1e-6, y_max - y_min);
+    auto xOf = [&](double khz) {
+        return plot_min.x + plot_w * static_cast<float>(std::clamp((khz - x_min) / x_span, 0.0, 1.0));
+    };
+    auto yOf = [&](double level) {
+        return plot_max.y - plot_h * static_cast<float>(std::clamp((level - y_min) / y_span, 0.0, 1.0));
+    };
+
+    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+    for (int i = 0; i <= 4; ++i) {
+        const float gx = plot_min.x + plot_w * static_cast<float>(i) / 4.0f;
+        const float gy = plot_min.y + plot_h * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(gx, plot_min.y), ImVec2(gx, plot_max.y), pal.u32_grid);
+        dl->AddLine(ImVec2(plot_min.x, gy), ImVec2(plot_max.x, gy), pal.u32_grid);
+        const double f = x_min + x_span * static_cast<double>(i) / 4.0;
+        char label[32];
+        if (x_max >= 1000.0) std::snprintf(label, sizeof(label), "%.2f MHz", f / 1000.0);
+        else std::snprintf(label, sizeof(label), "%.0f kHz", f);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const float lx = std::clamp(gx - ts.x * 0.5f, p0.x + 4.0f, p1.x - ts.x - 4.0f);
+        dl->AddText(ImVec2(lx, p1.y - ts.y - 3.0f), pal.u32_axis, label);
+    }
+    char ybuf[24];
+    std::snprintf(ybuf, sizeof(ybuf), "%.0f dBf", y_max);
+    dl->AddText(ImVec2(plot_min.x + 4, plot_min.y + 2), pal.u32_axis, ybuf);
+    std::snprintf(ybuf, sizeof(ybuf), "%.0f dBf", y_min);
+    dl->AddText(ImVec2(plot_min.x + 4, plot_max.y - 16), pal.u32_axis, ybuf);
+    if (font_label_ != nullptr) ImGui::PopFont();
+
+    if (!pts.empty()) {
+        std::vector<const protocol::ScanPoint*> visible;
+        for (const auto& pt : pts) {
+            if (static_cast<double>(pt.freq_khz) >= x_min &&
+                static_cast<double>(pt.freq_khz) <= x_max) {
+                visible.push_back(&pt);
+            }
+        }
+        for (size_t i = 1; i < visible.size(); ++i) {
+            const ImVec2 a(xOf(visible[i - 1]->freq_khz), yOf(visible[i - 1]->level));
+            const ImVec2 b(xOf(visible[i]->freq_khz), yOf(visible[i]->level));
+            dl->AddQuadFilled(ImVec2(a.x, plot_max.y), a, b, ImVec2(b.x, plot_max.y),
+                              pal.u32_accent_fill);
+            dl->AddLine(a, b, pal.u32_accent, 1.8f);
+        }
+        if (radio_.has_scan_peak &&
+            static_cast<double>(radio_.scan_peak.freq_khz) >= x_min &&
+            static_cast<double>(radio_.scan_peak.freq_khz) <= x_max) {
+            const ImVec2 pp(xOf(radio_.scan_peak.freq_khz), yOf(radio_.scan_peak.level));
+            dl->AddCircle(pp, 5.5f, pal.u32_warn, 0, 1.8f);
+        }
+    } else {
+        // Centered empty state text (never overlaps top-left 90 dBf axis label!).
+        const char* empty_hint = tr("No scan data yet — click Start Scan (scroll zoom, drag pan, click to tune)",
+                                    "暂无扫描数据 — 点击「开始扫描」（支持滚轮缩放、拖拽平移、点击调谐）");
+        const ImVec2 ts = ImGui::CalcTextSize(empty_hint);
+        dl->AddText(ImVec2(plot_min.x + (plot_w - ts.x) * 0.5f,
+                           plot_min.y + (plot_h - ts.y) * 0.5f),
+                    pal.u32_axis, empty_hint);
+    }
+
+    if (scan_hover_freq_khz_ >= x_min && scan_hover_freq_khz_ <= x_max) {
+        const float hx = xOf(scan_hover_freq_khz_);
+        dl->AddLine(ImVec2(hx, plot_min.y), ImVec2(hx, plot_max.y), pal.u32_danger, 1.0f);
+        char label[32];
+        if (scan_hover_freq_khz_ >= 1000.0) {
+            std::snprintf(label, sizeof(label), "%.3f MHz", scan_hover_freq_khz_ / 1000.0);
         } else {
-            ImGui::Text("Recording %s  %.1f dBFS  frames %llu", time_text.c_str(),
-                        rec.lastLevelDb(),
-                        static_cast<unsigned long long>(rec.framesWritten()));
+            std::snprintf(label, sizeof(label), "%.1f kHz", scan_hover_freq_khz_);
         }
-        if (!rec.gateEnabled() || !rec.gatePaused()) {
-            ImGui::TextDisabled("Skipped frames: %llu",
-                                static_cast<unsigned long long>(rec.framesSkipped()));
-        }
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const float lx = std::clamp(hx - ts.x * 0.5f, plot_min.x + 2, plot_max.x - ts.x - 2);
+        dl->AddText(ImVec2(lx, plot_min.y + 4), pal.u32_warn, label);
     }
 }
 
@@ -2380,16 +2970,12 @@ void DesktopApp::exportDecoderText(int format)
             size_t start = 0;
             while (start <= block.size()) {
                 size_t end = block.find('\n', start);
-                if (end == std::string::npos) {
-                    end = block.size();
-                }
+                if (end == std::string::npos) end = block.size();
                 const std::string line = block.substr(start, end - start);
                 if (!line.empty()) {
                     content += csvEscape(source) + "," + csvEscape(line) + "\n";
                 }
-                if (end == block.size()) {
-                    break;
-                }
+                if (end == block.size()) break;
                 start = end + 1;
             }
         };
@@ -2398,90 +2984,74 @@ void DesktopApp::exportDecoderText(int format)
             addLines(std::string("firmware:") + radio_.decoder_mode, radio_.decoder_text);
         }
     } else {
-        content = "{\n";
-        content += "  \"decoder_mode\": \"" +
-                   jsonEscape(decode::decoderModeId(mode)) + "\",\n";
-        content += "  \"decoder_name\": \"" +
-                   jsonEscape(decode::decoderModeName(mode)) + "\",\n";
-        content += "  \"text\": \"" + jsonEscape(text) + "\",\n";
-        content += "  \"firmware_mode\": \"" + jsonEscape(radio_.decoder_mode) +
-                   "\",\n";
-        content += "  \"firmware_text\": \"" + jsonEscape(radio_.decoder_text) +
-                   "\"\n}\n";
+        content = "{\n  \"decoder_mode\": \"" + jsonEscape(decode::decoderModeId(mode)) +
+                  "\",\n  \"text\": \"" + jsonEscape(text) +
+                  "\",\n  \"firmware_text\": \"" + jsonEscape(radio_.decoder_text) + "\"\n}\n";
     }
-    if (writeTextFile(path, content)) {
-        status_message_ = "Exported " + path;
-    } else {
-        status_message_ = "Export failed: " + path;
-    }
+    status_message_ = writeTextFile(path, content)
+                          ? (std::string(tr("Exported ", "已导出 ")) + path)
+                          : (std::string(tr("Export failed: ", "导出失败: ")) + path);
 }
 
 void DesktopApp::drawDecoderParameters(decode::DecoderMode mode)
 {
     if (mode == decode::DecoderMode::CW) {
-        ImGui::SeparatorText("CW parameters");
-        ImGui::SetNextItemWidth(120);
-        bool changed = ImGui::SliderInt("Tone Hz", &cw_tone_hz_, 300, 1500);
-        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130);
+        bool changed = ImGui::SliderInt(tr("Tone Hz", "音调 Hz"), &cw_tone_hz_, 300, 1500);
+        ImGui::SameLine(0, 10);
         ImGui::SetNextItemWidth(120);
         changed |= ImGui::SliderInt("WPM", &cw_wpm_, 5, 60);
-        if (changed) {
-            engine_.decoders().configureCw(cw_tone_hz_, cw_wpm_);
-        }
+        if (changed) engine_.decoders().configureCw(cw_tone_hz_, cw_wpm_);
     } else if (mode == decode::DecoderMode::RTTY) {
-        ImGui::SeparatorText("RTTY parameters");
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(100);
         bool changed = ImGui::InputInt("Mark Hz", &rtty_mark_hz_, 5, 50);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(110);
+        ImGui::SameLine(0, 8);
+        ImGui::SetNextItemWidth(100);
         changed |= ImGui::InputInt("Space Hz", &rtty_space_hz_, 5, 50);
         rtty_mark_hz_ = std::clamp(rtty_mark_hz_, 200, 4000);
         rtty_space_hz_ = std::clamp(rtty_space_hz_, 200, 4000);
         static const char* const kBaudNames[] = {"45.45", "50", "75", "110"};
         static const double kBaudValues[] = {45.45, 50.0, 75.0, 110.0};
         rtty_baud_index_ = std::clamp(rtty_baud_index_, 0, 3);
-        ImGui::SetNextItemWidth(100);
-        changed |= ImGui::Combo("Baud", &rtty_baud_index_, kBaudNames, 4);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox("Reverse bits", &rtty_reverse_);
+        ImGui::SameLine(0, 8);
+        ImGui::SetNextItemWidth(80);
+        changed |= ImGui::Combo(tr("Baud", "波特率"), &rtty_baud_index_, kBaudNames, 4);
+        ImGui::SameLine(0, 8);
+        changed |= ImGui::Checkbox(tr("Reverse", "反转"), &rtty_reverse_);
         if (changed) {
-            engine_.decoders().configureRtty(
-                static_cast<double>(rtty_mark_hz_), static_cast<double>(rtty_space_hz_),
-                kBaudValues[rtty_baud_index_], rtty_reverse_);
+            engine_.decoders().configureRtty(static_cast<double>(rtty_mark_hz_),
+                                             static_cast<double>(rtty_space_hz_),
+                                             kBaudValues[rtty_baud_index_], rtty_reverse_);
         }
     } else if (mode == decode::DecoderMode::PSK31) {
-        ImGui::SeparatorText("PSK31 parameters");
-        ImGui::SetNextItemWidth(120);
-        bool changed = ImGui::SliderInt("Tone Hz", &psk_tone_hz_, 200, 4000);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox("Auto tone", &psk_auto_tone_);
-        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130);
+        bool changed = ImGui::SliderInt(tr("Tone Hz", "音调 Hz"), &psk_tone_hz_, 200, 4000);
+        ImGui::SameLine(0, 8);
+        changed |= ImGui::Checkbox(tr("Auto tone", "自动音调"), &psk_auto_tone_);
+        ImGui::SameLine(0, 8);
         changed |= ImGui::Checkbox("AFC", &psk_afc_);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox("Invert", &psk_invert_);
+        ImGui::SameLine(0, 8);
+        changed |= ImGui::Checkbox(tr("Invert", "反相"), &psk_invert_);
         if (changed) {
-            engine_.decoders().configurePsk31(psk_tone_hz_, psk_auto_tone_, psk_afc_,
-                                              psk_invert_);
+            engine_.decoders().configurePsk31(psk_tone_hz_, psk_auto_tone_, psk_afc_, psk_invert_);
         }
     } else if (mode == decode::DecoderMode::NAVTEX) {
-        ImGui::SeparatorText("NAVTEX parameters");
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(100);
         bool changed = ImGui::InputInt("Mark Hz", &navtex_mark_hz_, 5, 50);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(110);
+        ImGui::SameLine(0, 8);
+        ImGui::SetNextItemWidth(100);
         changed |= ImGui::InputInt("Space Hz", &navtex_space_hz_, 5, 50);
         navtex_mark_hz_ = std::clamp(navtex_mark_hz_, 200, 5000);
         navtex_space_hz_ = std::clamp(navtex_space_hz_, 200, 5000);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox("Auto tone", &navtex_auto_tone_);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox("Invert", &navtex_invert_);
+        ImGui::SameLine(0, 8);
+        changed |= ImGui::Checkbox(tr("Auto tone", "自动音调"), &navtex_auto_tone_);
+        ImGui::SameLine(0, 8);
+        changed |= ImGui::Checkbox(tr("Invert", "反相"), &navtex_invert_);
         if (changed) {
             engine_.decoders().configureNavtex(navtex_mark_hz_, navtex_space_hz_,
                                                navtex_auto_tone_, navtex_invert_);
         }
     } else if (mode == decode::DecoderMode::WEFAX) {
-        ImGui::SeparatorText("WEFAX parameters");
         static const char* const kLpmNames[] = {"60 LPM", "120 LPM", "240 LPM"};
         static const int kLpmValues[] = {60, 120, 240};
         wefax_lpm_index_ = std::clamp(wefax_lpm_index_, 0, 2);
@@ -2498,52 +3068,21 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
         return;
     }
     const uint8_t* rgba = nullptr;
-    int w = 0;
-    int h = 0;
+    int w = 0, h = 0, kind = 0, key_rows = 0;
     uint32_t image_id = 0;
-    int kind = 0;
-    int key_rows = 0;
     const decode::SstvImage* sstv_shown = nullptr;
     const decode::WefaxImage* wefax_shown = nullptr;
 
     if (mode == decode::DecoderMode::SSTV) {
-        if (!sstv_gallery_.empty()) {
-            sstv_gallery_index_ = std::clamp(
-                sstv_gallery_index_, 0, static_cast<int>(sstv_gallery_.size()));
-            char preview[64];
-            if (sstv_gallery_index_ == 0) {
-                std::snprintf(preview, sizeof(preview), "Live");
-            } else {
-                std::snprintf(preview, sizeof(preview), "Saved #%d", sstv_gallery_index_);
-            }
-            if (ImGui::BeginCombo("Gallery", preview)) {
-                if (ImGui::Selectable("Live", sstv_gallery_index_ == 0)) {
-                    sstv_gallery_index_ = 0;
-                }
-                for (int i = 0; i < static_cast<int>(sstv_gallery_.size()); ++i) {
-                    char label[64];
-                    std::snprintf(label, sizeof(label), "Saved #%d (%s %dx%d)", i + 1,
-                                  sstv_gallery_[static_cast<size_t>(i)].mode.c_str(),
-                                  sstv_gallery_[static_cast<size_t>(i)].width,
-                                  sstv_gallery_[static_cast<size_t>(i)].height);
-                    if (ImGui::Selectable(label, sstv_gallery_index_ == i + 1)) {
-                        sstv_gallery_index_ = i + 1;
-                    }
-                }
-                ImGui::EndCombo();
-            }
-        } else {
-            sstv_gallery_index_ = 0;
-        }
         const decode::SstvImage* img =
-            sstv_gallery_index_ == 0
+            sstv_gallery_index_ == 0 || sstv_gallery_.empty()
                 ? &engine_.decoders().sstvImage()
-                : &sstv_gallery_[static_cast<size_t>(sstv_gallery_index_ - 1)];
+                : &sstv_gallery_[static_cast<size_t>(
+                      std::clamp(sstv_gallery_index_ - 1, 0,
+                                 static_cast<int>(sstv_gallery_.size()) - 1))];
         if (img->width > 0 && img->height > 0 &&
-            img->rgb.size() >= static_cast<size_t>(img->width) *
-                                  static_cast<size_t>(img->height) * 3U) {
-            const size_t pixels = static_cast<size_t>(img->width) *
-                                  static_cast<size_t>(img->height);
+            img->rgb.size() >= static_cast<size_t>(img->width) * static_cast<size_t>(img->height) * 3U) {
+            const size_t pixels = static_cast<size_t>(img->width) * static_cast<size_t>(img->height);
             image_rgba_scratch_.resize(pixels * 4U);
             for (size_t i = 0; i < pixels; ++i) {
                 image_rgba_scratch_[i * 4 + 0] = img->rgb[i * 3 + 0];
@@ -2560,42 +3099,15 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
             sstv_shown = img;
         }
     } else {
-        if (!wefax_gallery_.empty()) {
-            wefax_gallery_index_ = std::clamp(
-                wefax_gallery_index_, 0, static_cast<int>(wefax_gallery_.size()));
-            char preview[64];
-            if (wefax_gallery_index_ == 0) {
-                std::snprintf(preview, sizeof(preview), "Live");
-            } else {
-                std::snprintf(preview, sizeof(preview), "Saved #%d", wefax_gallery_index_);
-            }
-            if (ImGui::BeginCombo("Gallery", preview)) {
-                if (ImGui::Selectable("Live", wefax_gallery_index_ == 0)) {
-                    wefax_gallery_index_ = 0;
-                }
-                for (int i = 0; i < static_cast<int>(wefax_gallery_.size()); ++i) {
-                    char label[64];
-                    std::snprintf(label, sizeof(label), "Saved #%d (%d LPM %d lines)",
-                                  i + 1, wefax_gallery_[static_cast<size_t>(i)].lpm,
-                                  wefax_gallery_[static_cast<size_t>(i)].lines);
-                    if (ImGui::Selectable(label, wefax_gallery_index_ == i + 1)) {
-                        wefax_gallery_index_ = i + 1;
-                    }
-                }
-                ImGui::EndCombo();
-            }
-        } else {
-            wefax_gallery_index_ = 0;
-        }
         const decode::WefaxImage* img =
-            wefax_gallery_index_ == 0
+            wefax_gallery_index_ == 0 || wefax_gallery_.empty()
                 ? &engine_.decoders().wefaxImage()
-                : &wefax_gallery_[static_cast<size_t>(wefax_gallery_index_ - 1)];
-        if (img->width > 0 && img->lines > 0 && !img->gray.empty() &&
-            img->gray.size() >= static_cast<size_t>(img->width) *
-                                    static_cast<size_t>(img->lines)) {
-            const size_t pixels = static_cast<size_t>(img->width) *
-                                  static_cast<size_t>(img->lines);
+                : &wefax_gallery_[static_cast<size_t>(
+                      std::clamp(wefax_gallery_index_ - 1, 0,
+                                 static_cast<int>(wefax_gallery_.size()) - 1))];
+        if (img->width > 0 && img->lines > 0 &&
+            img->gray.size() >= static_cast<size_t>(img->width) * static_cast<size_t>(img->lines)) {
+            const size_t pixels = static_cast<size_t>(img->width) * static_cast<size_t>(img->lines);
             image_rgba_scratch_.resize(pixels * 4U);
             for (size_t i = 0; i < pixels; ++i) {
                 const uint8_t g = img->gray[i];
@@ -2615,17 +3127,13 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
     }
 
     if (rgba == nullptr) {
-        if (mode == decode::DecoderMode::SSTV) {
-            ImGui::TextDisabled("SSTV: waiting for VIS/image...");
-        } else {
-            ImGui::TextDisabled("WEFAX: waiting for start tone/image...");
-        }
+        ImGui::TextDisabled("%s", mode == decode::DecoderMode::SSTV
+                                      ? tr("SSTV: waiting for VIS header...", "SSTV：等待 VIS 同步头...")
+                                      : tr("WEFAX: waiting for start tone...", "WEFAX：等待启动音..."));
         return;
     }
 
-    if (image_texture_ == 0) {
-        glGenTextures(1, &image_texture_);
-    }
+    if (image_texture_ == 0) glGenTextures(1, &image_texture_);
     if (texture_key_mode_ != kind || texture_key_id_ != image_id ||
         texture_key_rows_ != key_rows) {
         glBindTexture(GL_TEXTURE_2D, image_texture_);
@@ -2634,210 +3142,554 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, rgba);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
         texture_key_mode_ = kind;
         texture_key_id_ = image_id;
         texture_key_rows_ = key_rows;
     }
     const float avail = std::max(120.0f, ImGui::GetContentRegionAvail().x);
-    float scale = std::min(avail, 520.0f) / static_cast<float>(w);
-    if (h * scale > 280.0f) {
-        scale = 280.0f / static_cast<float>(h);
-    }
-    const float dw = static_cast<float>(w) * scale;
-    const float dh = static_cast<float>(h) * scale;
+    float scale = std::min(avail, 480.0f) / static_cast<float>(w);
+    if (h * scale > 220.0f) scale = 220.0f / static_cast<float>(h);
     ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(image_texture_)),
-                 ImVec2(dw, dh), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
-    if (sstv_shown != nullptr) {
-        if (ImGui::Button("Save PPM")) {
-            if (writePpmFile("tef-console-sstv.ppm", sstv_shown->width,
-                             sstv_shown->height, sstv_shown->rgb.data())) {
-                status_message_ = "Saved tef-console-sstv.ppm";
-            } else {
-                status_message_ = "Save failed: tef-console-sstv.ppm";
-            }
-        }
-        ImGui::SameLine();
-        ImGui::Text("%s %dx%d rows %d/%d%s", sstv_shown->mode.c_str(),
-                    sstv_shown->width, sstv_shown->height, sstv_shown->rows,
-                    sstv_shown->height, sstv_shown->complete ? " complete" : "");
-    } else if (wefax_shown != nullptr) {
-        if (ImGui::Button("Save PGM")) {
-            if (writePgmFile("tef-console-wefax.pgm", wefax_shown->width,
-                             wefax_shown->lines, wefax_shown->gray.data())) {
-                status_message_ = "Saved tef-console-wefax.pgm";
-            } else {
-                status_message_ = "Save failed: tef-console-wefax.pgm";
-            }
-        }
-        ImGui::SameLine();
-        ImGui::Text("WEFAX %d LPM %d lines %d px%s", wefax_shown->lpm,
-                    wefax_shown->lines, wefax_shown->width,
-                    wefax_shown->complete ? " complete" : "");
+                 ImVec2(static_cast<float>(w) * scale, static_cast<float>(h) * scale),
+                 ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+    if (sstv_shown != nullptr && ImGui::Button(tr("Save PPM", "保存 PPM"))) {
+        writePpmFile("tef-console-sstv.ppm", sstv_shown->width, sstv_shown->height,
+                     sstv_shown->rgb.data());
+    } else if (wefax_shown != nullptr && ImGui::Button(tr("Save PGM", "保存 PGM"))) {
+        writePgmFile("tef-console-wefax.pgm", wefax_shown->width, wefax_shown->lines,
+                     wefax_shown->gray.data());
     }
 }
 
-void DesktopApp::drawDecoderPanel()
+void DesktopApp::drawDecoderTab()
 {
-    ImGui::SeparatorText(tr("Data decoder (host audio)", "数据解码（主机音频）"));
+    const ThemePalette pal = makePalette(ui_light_);
     decode::DecoderMode current = engine_.decoders().activeMode();
     const auto& presets = engine::decoderPresets();
     int current_index = engine::decoderPresetIndex(current);
-    if (ImGui::Combo("Mode", &current_index, [](void* data, int idx) {
+
+    ImGui::SetNextItemWidth(160.0f);
+    if (ImGui::Combo(tr("Decoder", "解码器"), &current_index, [](void* data, int idx) {
             const auto* list = static_cast<const std::vector<engine::DecoderPreset>*>(data);
-            if (idx < 0 || idx >= static_cast<int>(list->size())) {
-                return "";
-            }
-            return (*list)[static_cast<size_t>(idx)].label;
+            return (idx >= 0 && idx < static_cast<int>(list->size()))
+                       ? (*list)[static_cast<size_t>(idx)].label
+                       : "";
         }, const_cast<std::vector<engine::DecoderPreset>*>(&presets),
         static_cast<int>(presets.size()))) {
-        const engine::DecoderPreset& preset = presets[static_cast<size_t>(current_index)];
+        const auto& preset = presets[static_cast<size_t>(current_index)];
         engine_.decoders().selectMode(preset.mode);
-        auto route = engine::applyDecoderPreset(engine_.radio(), preset.mode);
-        if (!route.message.empty()) {
-            status_message_ = route.message;
-        }
-    }
-    const engine::DecoderPreset* active_preset = engine::findDecoderPreset(current);
-    if (active_preset != nullptr) {
-        ImGui::TextWrapped("%s", active_preset->hint);
-        if (!engine::decoderPresetMatchesSignal(*active_preset, radio_.raw_mode, radio_.demod)) {
-            ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f),
-                               "Signal path differs from preset route.");
-            ImGui::SameLine();
-            if (ImGui::Button("Apply route")) {
-                auto route = engine::applyDecoderPreset(engine_.radio(), current);
-                if (!route.message.empty()) {
-                    status_message_ = route.message;
-                }
-            }
+        if (radio_.auth_role != engine::AuthRole::Guest) {
+            auto route = engine::applyDecoderPreset(engine_.radio(), preset.mode);
+            if (!route.message.empty()) status_message_ = route.message;
         }
     }
     auto status = engine_.decoders().status();
-    ImGui::SameLine();
-    ImGui::Text("| %s", status.status.c_str());
-    if (status.wpm > 0.0 || status.baud > 0.0) {
-        ImGui::SameLine();
-        if (status.wpm > 0.0) {
-            ImGui::Text(" %.1f WPM", status.wpm);
-        }
-        if (status.baud > 0.0) {
-            ImGui::Text(" %.1f baud", status.baud);
-        }
-        if (status.snr_db > 0.0) {
-            ImGui::Text(" %.1f dB", status.snr_db);
-        }
+    ImGui::SameLine(0, 10);
+    ImGui::TextColored(pal.accent, "%s", status.status.c_str());
+    if (status.wpm > 0.0) {
+        ImGui::SameLine(0, 8);
+        ImGui::Text("%.1f WPM", status.wpm);
     }
-    if (ImGui::Button(tr("Clear Decoder", "清空解码"))) {
-        engine_.decoders().clearText();
+    if (status.snr_db > 0.0) {
+        ImGui::SameLine(0, 8);
+        ImGui::Text("%.1f dB", status.snr_db);
     }
-    ImGui::SameLine();
+
+    const engine::DecoderPreset* active_preset = engine::findDecoderPreset(current);
+    if (active_preset != nullptr) {
+        const char* hint_text =
+            (current == decode::DecoderMode::Off)
+                ? tr("No host decoder active.", "当前未启用主机解码器。")
+                : active_preset->hint;
+        ImGui::TextColored(pal.text_secondary, "%s", hint_text);
+    }
+
+    if (ImGui::Button(tr("Clear", "清空"))) engine_.decoders().clearText();
+    ImGui::SameLine(0, 8);
     ImGui::Checkbox(tr("Auto-scroll", "自动滚动"), &decoder_auto_scroll_);
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Highlight", "高亮"), &decoder_highlight_);
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Export TXT", "导出 TXT"))) {
-        exportDecoderText(0);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("CSV")) {
-        exportDecoderText(1);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("JSON")) {
-        exportDecoderText(2);
-    }
-    ImGui::SameLine();
-    ImGui::Checkbox("Auto-save", &decoder_auto_save_);
-    if (decoder_auto_save_) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(70);
-        if (ImGui::InputInt("s", &decoder_auto_save_sec_, 10, 60)) {
-            decoder_auto_save_sec_ = std::clamp(decoder_auto_save_sec_, 5, 3600);
-            last_auto_save_ms_ = 0;
-        }
-    }
+    ImGui::SameLine(0, 8);
+    ImGui::Checkbox(tr("Highlight", "呼号高亮"), &decoder_highlight_);
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button("TXT")) exportDecoderText(0);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button("CSV")) exportDecoderText(1);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button("JSON")) exportDecoderText(2);
+    ImGui::SameLine(0, 8);
+    ImGui::Checkbox(tr("Auto-save", "自动保存"), &decoder_auto_save_);
 
     drawDecoderParameters(current);
     drawDecoderImages(current);
 
     const std::string& text = engine_.decoders().text();
-    ImGui::BeginChild("decoder_text", ImVec2(0, 170), ImGuiChildFlags_Border);
+    ImGui::BeginChild("decoder_text", ImVec2(0, -FLT_MIN), ImGuiChildFlags_Border);
     if (text.empty() && radio_.decoder_text.empty()) {
-        ImGui::TextDisabled("Select a decoder and start audio capture.");
+        ImGui::TextColored(pal.text_muted, "%s",
+                           tr("Select a host decoder and start audio capture to decode live signals.",
+                              "选择解码器并开启音频采集后，实时解码内容将显示在此处。"));
     } else {
-        if (!text.empty()) {
-            drawDecodeText(text, decoder_highlight_, decoder_auto_scroll_);
-        }
+        if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+        if (!text.empty()) drawDecodeText(text, decoder_highlight_, decoder_auto_scroll_, pal);
         if (!radio_.decoder_text.empty()) {
             ImGui::Separator();
-            ImGui::TextDisabled("Firmware @DEC (%s):", radio_.decoder_mode.c_str());
-            drawDecodeText(radio_.decoder_text, decoder_highlight_, decoder_auto_scroll_);
+            ImGui::TextColored(pal.text_secondary, "@DEC (%s):", radio_.decoder_mode.c_str());
+            drawDecodeText(radio_.decoder_text, decoder_highlight_, decoder_auto_scroll_, pal);
         }
-        if (decoder_auto_scroll_ && text.empty()) {
-            ImGui::SetScrollHereY(1.0f);
-        }
+        if (font_mono_ != nullptr) ImGui::PopFont();
     }
     ImGui::EndChild();
 }
 
-void DesktopApp::drawLogPanel()
+void DesktopApp::drawRdsTab()
 {
-    ImGui::SeparatorText(tr("Protocol Log", "协议日志"));
-    if (ImGui::Button(tr("Clear Log", "清空日志"))) {
-        engine_.radio().clearLogs();
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
+
+    ImGui::TextColored(pal.text_secondary, "%s", tr("SIGNAL LEVEL HISTORY", "信号电平趋势"));
+    drawLevelLine(signal_history_, -10.0f, 80.0f,
+                  tr("Waiting for tuner signal telemetry", "等待调谐器信号遥测"), 110.0f,
+                  pal.u32_good);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+    if (radio_.rds.pi >= 0) {
+        ImGui::Text("PI: %04X    PTY: %d (%s)", radio_.rds.pi, radio_.rds.pty,
+                    radio_.rds.pty_label.c_str());
+    } else {
+        ImGui::TextColored(pal.text_secondary, "PI: ----    PTY: --");
     }
-    ImGui::SameLine();
-    if (!status_message_.empty()) {
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f), "%s", status_message_.c_str());
+    ImGui::Text("PS: %s", radio_.rds.ps.empty() ? "--------" : radio_.rds.ps.c_str());
+    ImGui::TextWrapped("RT: %s", radio_.rds.rt.empty() ? "--" : radio_.rds.rt.c_str());
+    ImGui::TextColored(pal.text_secondary, "TP:%s  TA:%s  MS:%s",
+                       radio_.rds.tp ? "ON" : "OFF", radio_.rds.ta ? "ON" : "OFF",
+                       radio_.rds.ms ? "MUSIC" : "SPEECH");
+    if (font_mono_ != nullptr) ImGui::PopFont();
+
+    if (!radio_.rds.af.empty()) {
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("Alternative Frequencies (click to tune):",
+                              "AF 备选频率（点击直接调谐）："));
+        ImGui::BeginDisabled(read_only);
+        for (size_t i = 0; i < radio_.rds.af.size(); ++i) {
+            const uint8_t code = radio_.rds.af[i];
+            const int khz = protocol::RdsDecoder::afToFreqKhz(code);
+            char label[24];
+            if (khz > 0) std::snprintf(label, sizeof(label), "%.1f MHz", static_cast<double>(khz) / 1000.0);
+            else std::snprintf(label, sizeof(label), "AF%u", static_cast<unsigned>(code));
+            if (i > 0 && i % 8 != 0) ImGui::SameLine(0, 4);
+            ImGui::PushID(static_cast<int>(code));
+            if (ImGui::SmallButton(label) && khz > 0) {
+                if (radio_.band != protocol::Band::FM) engine_.radio().setExtBand(protocol::Band::FM);
+                engine_.radio().setExtTuneHz(static_cast<uint32_t>(khz) * 1000U);
+                freq_khz_ = khz;
+                last_snapshot_freq_ = khz;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndDisabled();
     }
-    ImGui::SetNextItemWidth(130);
-    ImGui::InputText("Call", call_query_, sizeof(call_query_));
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Lookup call", "查询呼号"))) {
+
+    ImGui::Spacing();
+    ImGui::TextColored(pal.text_secondary, "%s", tr("RDS HISTORY", "RDS 变更历史"));
+    ImGui::BeginChild("rds_hist", ImVec2(0, -FLT_MIN), ImGuiChildFlags_Border);
+    if (radio_.rds.history.empty()) {
+        ImGui::TextColored(pal.text_muted, "%s", tr("No RDS events yet.", "暂无 RDS 记录。"));
+    } else {
+        if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+        for (const auto& line : radio_.rds.history) {
+            ImGui::TextUnformatted(line.c_str());
+        }
+        ImGui::SetScrollHereY(1.0f);
+        if (font_mono_ != nullptr) ImGui::PopFont();
+    }
+    ImGui::EndChild();
+}
+
+void DesktopApp::drawAdvancedTab()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
+    const bool is_tcp = radio_.transport_kind == engine::TransportKind::XdrTcp;
+    auto& radio = engine_.radio();
+
+    if (is_tcp) {
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("XDR TCP mode active: USB-only firmware management commands (VI/WI/BI/NI) are unavailable on TCP.",
+                              "当前为 XDR TCP 模式：仅开放调谐器核心指令，USB 专属固件管理指令（VI/WI/BI/NI）自动禁用。"));
+        ImGui::Separator();
+    }
+
+    if (radio_.has_capabilities) {
+        ImGui::TextWrapped("Firmware %s | Chip %d (%s) | FMSI:%s | IQ:%s",
+                           radio_.firmware_version.c_str(), radio_.chip_version,
+                           radio_.chip_model.c_str(),
+                           radio_.cap_fmsi_unlocked ? "unlocked" : (radio_.cap_fmsi ? "locked" : "no"),
+                           radio_.cap_iq_supported ? "yes" : "no");
+        ImGui::Separator();
+    }
+
+    ImGui::BeginDisabled(read_only);
+    if (ImGui::CollapsingHeader(tr("V3 / @ Extension & Calibration", "V3 / @ 扩展与底层校准"),
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(90);
+        ImGui::InputInt("AM Filter", &am_filter_, 1, 1);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Set @FILTER am")) {
+            am_filter_ = std::clamp(am_filter_, 0, 14);
+            if (am_filter_ > 0) radio.setExtFilterAm(am_filter_);
+        }
+        ImGui::SameLine(0, 16);
+        ImGui::SetNextItemWidth(100);
+        ImGui::InputInt("@BW Hz", &ext_bw_hz_, 100, 1000);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Set @BW") && ext_bw_hz_ > 0) {
+            radio.setExtBandwidth(static_cast<uint32_t>(ext_bw_hz_));
+        }
+
+        ImGui::SetNextItemWidth(100);
+        ImGui::InputInt("Narrow Pitch", &narrow_pitch_, 50, 100);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Set N")) radio.setNarrowPitch(narrow_pitch_);
+        ImGui::SameLine(0, 16);
+        ImGui::SetNextItemWidth(100);
+        ImGui::InputInt("PPM", &ppm_, 1, 10);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Set O")) radio.setCalibrationPpm(ppm_);
+
+        if (ImGui::Checkbox(tr("Mute while tuning (inv)", "调谐静音反转"), &no_mute_tuning_)) {
+            radio.setExtMuteTune(!no_mute_tuning_);
+        }
+        ImGui::SameLine(0, 12);
+        if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
+            radio.setExtSsbAgc(ssb_agc_fast_);
+        }
+        ImGui::SameLine(0, 12);
+        if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {
+            radio.setExtFmsi(fmsi_enabled_);
+        }
+        ImGui::SameLine(0, 12);
+        if (ImGui::Checkbox(tr("Auto squelch", "自动静噪"), &auto_squelch_)) {
+            radio.setAutoSquelch(auto_squelch_);
+        }
+        ImGui::SameLine(0, 12);
+        if (ImGui::Checkbox("DX scan", &dx_scan_)) {
+            radio.setDxScan(dx_scan_);
+        }
+
+        const char* sam_side_items[] = {"SAM both", "SAM USB", "SAM LSB"};
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::Combo("##sam_side", &sam_side_, sam_side_items, 3)) {
+            radio.setExtSamSide(sam_side_);
+        }
+        ImGui::SameLine(0, 8);
+        const char* polar_items[] = {"Polar off", "Polar stereo", "Polar mono"};
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::Combo("##polar", &polar_mode_, polar_items, 3)) {
+            radio.setExtPolar(polar_mode_);
+        }
+        ImGui::SameLine(0, 8);
+        ImGui::BeginDisabled(is_tcp);
+        if (ImGui::Button("V?")) radio.statusDump();
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button("VQ")) radio.debugSnapshot();
+        ImGui::EndDisabled();
+    }
+    ImGui::EndDisabled();
+
+    ImGui::Spacing();
+    // Offline callsign / DXCC lookup.
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputTextWithHint("##call_q", tr("Callsign (e.g. BA1AA)", "呼号查询（如 BA1AA）"),
+                             call_query_, sizeof(call_query_));
+    ImGui::SameLine(0, 6);
+    if (ImGui::Button(tr("Lookup DXCC", "查询呼号"))) {
         engine::CallsignInfo info;
         if (engine::lookupCallsign(call_query_, &info)) {
-            call_result_ = info.call + "  |  " + info.text + "  |  prefix " + info.matched +
-                           (info.exact ? " (exact)" : "");
+            call_result_ = info.call + " | " + info.text + " (" + info.matched + ")";
         } else {
-            call_result_ = "No prefix match";
+            call_result_ = tr("No prefix match", "未匹配到 DXCC 前缀");
         }
     }
     if (!call_result_.empty()) {
-        ImGui::SameLine();
-        ImGui::TextWrapped("%s", call_result_.c_str());
+        ImGui::SameLine(0, 10);
+        ImGui::TextColored(pal.good, "%s", call_result_.c_str());
     }
-    ImGui::BeginChild("log_child", ImVec2(0, 170), ImGuiChildFlags_Border);
+
+    ImGui::Spacing();
+    ImGui::TextColored(pal.text_secondary, "%s", tr("PROTOCOL LOG (PASSWORDS REDACTED)",
+                                                    "协议诊断日志（密码与认证哈希已脱敏）"));
+    ImGui::SameLine(0, 12);
+    if (ImGui::SmallButton(tr("Clear Log", "清空日志"))) {
+        engine_.radio().clearLogs();
+    }
+    ImGui::BeginChild("log_child", ImVec2(0, -FLT_MIN), ImGuiChildFlags_Border);
+    if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
     auto logs = engine_.radio().logs();
     const size_t start = logs.size() > 250 ? logs.size() - 250 : 0;
     for (size_t i = start; i < logs.size(); ++i) {
         const auto& entry = logs[i];
-        ImVec4 color(0.75f, 0.80f, 0.85f, 1.0f);
-        const char* prefix = "";
+        ImVec4 color = pal.text_secondary;
+        const char* prefix = "SYS ";
         switch (entry.kind) {
-        case engine::LogEntry::Kind::Tx:
-            color = ImVec4(0.45f, 0.72f, 0.95f, 1.0f);
-            prefix = "TX ";
-            break;
-        case engine::LogEntry::Kind::Rx:
-            color = ImVec4(0.62f, 0.85f, 0.68f, 1.0f);
-            prefix = "RX ";
-            break;
-        case engine::LogEntry::Kind::Error:
-            color = ImVec4(0.95f, 0.40f, 0.35f, 1.0f);
-            prefix = "ERR ";
-            break;
+        case engine::LogEntry::Kind::Tx: color = pal.accent; prefix = "TX  "; break;
+        case engine::LogEntry::Kind::Rx: color = pal.good; prefix = "RX  "; break;
+        case engine::LogEntry::Kind::Error: color = pal.danger; prefix = "ERR "; break;
         case engine::LogEntry::Kind::System:
-        default:
-            color = ImVec4(0.70f, 0.74f, 0.78f, 1.0f);
-            prefix = "SYS ";
-            break;
+        default: color = pal.text_secondary; prefix = "SYS "; break;
         }
         ImGui::TextColored(color, "%s%s", prefix, entry.text.c_str());
     }
     ImGui::SetScrollHereY(1.0f);
+    if (font_mono_ != nullptr) ImGui::PopFont();
     ImGui::EndChild();
+}
+
+void DesktopApp::drawServerManagerModal()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    if (server_modal_open_requested_) {
+        ImGui::OpenPopup("XDR TCP Server Manager");
+        server_modal_open_requested_ = false;
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(720.0f * ui_scale_, 460.0f * ui_scale_), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("XDR TCP Server Manager", nullptr, 0)) {
+        return;
+    }
+
+    ImGui::TextColored(pal.text_secondary, "%s",
+                       tr("Manage remote TEF6686 / xdrd XDR-GTK TCP servers (SHA-1 auth, auto-reconnect).",
+                          "管理远程 TEF6686 / xdrd XDR TCP 服务器（支持 SHA-1 认证、访客只读与断线重连）。"));
+    ImGui::Separator();
+
+    if (ImGui::BeginTable("srv_mgr_cols", 2, ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("list", ImGuiTableColumnFlags_WidthFixed, 290.0f * ui_scale_);
+        ImGui::TableSetupColumn("form", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextRow();
+
+        // Left: Saved servers list.
+        ImGui::TableSetColumnIndex(0);
+        if (ImGui::Button(tr("+ New Server", "+ 新增服务器"), ImVec2(-FLT_MIN, 0))) {
+            editing_server_id_.clear();
+            srv_edit_name_[0] = '\0';
+            srv_edit_host_[0] = '\0';
+            srv_edit_port_ = 7373;
+            srv_edit_password_[0] = '\0';
+            srv_edit_guest_ = false;
+            srv_edit_auto_reconnect_ = true;
+            srv_edit_note_[0] = '\0';
+            srv_edit_audio_url_[0] = '\0';
+        }
+        ImGui::BeginChild("srv_list", ImVec2(0, 310.0f * ui_scale_), ImGuiChildFlags_Border);
+        const auto& profiles = server_profiles_.profiles();
+        std::string delete_id;
+        for (int i = 0; i < static_cast<int>(profiles.size()); ++i) {
+            const auto& p = profiles[static_cast<size_t>(i)];
+            ImGui::PushID(p.id.c_str());
+            const bool is_sel = (editing_server_id_ == p.id);
+            if (ImGui::Selectable(p.name.c_str(), is_sel)) {
+                editing_server_id_ = p.id;
+                std::snprintf(srv_edit_name_, sizeof(srv_edit_name_), "%s", p.name.c_str());
+                std::snprintf(srv_edit_host_, sizeof(srv_edit_host_), "%s", p.host.c_str());
+                srv_edit_port_ = p.port;
+                std::snprintf(srv_edit_password_, sizeof(srv_edit_password_), "%s",
+                              p.password.c_str());
+                srv_edit_guest_ = p.guest_only;
+                srv_edit_auto_reconnect_ = p.auto_reconnect;
+                std::snprintf(srv_edit_note_, sizeof(srv_edit_note_), "%s", p.note.c_str());
+                std::snprintf(srv_edit_audio_url_, sizeof(srv_edit_audio_url_), "%s",
+                              p.audio_stream_url.c_str());
+            }
+            if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+            ImGui::TextColored(pal.text_secondary, "  %s:%u %s%s", p.host.c_str(),
+                               static_cast<unsigned>(p.port),
+                               p.guest_only ? "[Guest] " : "",
+                               p.last_rtt_ms >= 0 ? (std::to_string(p.last_rtt_ms) + "ms").c_str()
+                                                  : "");
+            if (font_label_ != nullptr) ImGui::PopFont();
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Connect", "连接"))) {
+                conn_mode_ = 1;
+                selected_server_index_ = i;
+                saveUiPrefs();
+                connectServerProfile(p);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Del", "删除"))) {
+                delete_id = p.id;
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        if (profiles.empty()) {
+            ImGui::TextColored(pal.text_muted, "%s",
+                               tr("No saved servers yet.\nFill the form on the right to add one.",
+                                  "暂无已保存服务器。\n请在右侧填写地址并保存。"));
+        }
+        if (!delete_id.empty()) {
+            server_profiles_.removeProfile(delete_id);
+            if (editing_server_id_ == delete_id) editing_server_id_.clear();
+            saveServerProfiles();
+        }
+        ImGui::EndChild();
+
+        if (ImGui::Button(tr("Export (no passwords)", "安全导出（去密码）"), ImVec2(-FLT_MIN, 0))) {
+            if (server_profiles_.save("tef-console-servers-export.json", false)) {
+                status_message_ = tr("Exported tef-console-servers-export.json (passwords stripped)",
+                                     "已导出 tef-console-servers-export.json（已剥离密码）");
+            }
+        }
+
+        // Right: Edit / Add Form.
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           editing_server_id_.empty()
+                               ? tr("NEW SERVER PROFILE", "新增服务器配置")
+                               : tr("EDIT SERVER PROFILE", "编辑服务器配置"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##srv_name", tr("Display name (e.g. Balcony TEF)", "显示名称（如 阳台 TEF6686）"),
+                                 srv_edit_name_, sizeof(srv_edit_name_));
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 86.0f);
+        ImGui::InputTextWithHint("##srv_host", tr("Host / IP (or host:port)", "主机 / IP（支持直接粘贴 host:port）"),
+                                 srv_edit_host_, sizeof(srv_edit_host_));
+        ImGui::SameLine(0, 6);
+        ImGui::SetNextItemWidth(80.0f);
+        ImGui::InputInt("##srv_port", &srv_edit_port_, 0, 0);
+        srv_edit_port_ = std::clamp(srv_edit_port_, 1, 65535);
+
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 68.0f);
+        ImGui::InputTextWithHint("##srv_pw", tr("Password (SHA-1 auth)", "连接密码（SHA-1 认证）"),
+                                 srv_edit_password_, sizeof(srv_edit_password_),
+                                 srv_edit_show_pw_ ? 0 : ImGuiInputTextFlags_Password);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button(srv_edit_show_pw_ ? tr("Hide", "隐藏") : tr("Show", "显示"),
+                          ImVec2(62.0f, 0))) {
+            srv_edit_show_pw_ = !srv_edit_show_pw_;
+        }
+
+        ImGui::Checkbox(tr("Guest read-only mode (xdrd a1)", "访客只读模式（xdrd a1）"),
+                        &srv_edit_guest_);
+        ImGui::Checkbox(tr("Auto-reconnect with exponential backoff", "断线自动重连（指数退避）"),
+                        &srv_edit_auto_reconnect_);
+
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##srv_note", tr("Note / Antenna location (optional)", "备注 / 天线位置（可选）"),
+                                 srv_edit_note_, sizeof(srv_edit_note_));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##srv_audio",
+                                 tr("Companion audio URL (optional, reserved)", "伴随音频流 URL（可选预留）"),
+                                 srv_edit_audio_url_, sizeof(srv_edit_audio_url_));
+
+        ImGui::Spacing();
+        auto buildProfile = [&]() -> engine::ServerProfile {
+            engine::ServerProfile p;
+            p.id = editing_server_id_;
+            p.name = srv_edit_name_;
+            p.host = srv_edit_host_;
+            p.port = static_cast<uint16_t>(srv_edit_port_);
+            p.password = srv_edit_password_;
+            p.guest_only = srv_edit_guest_;
+            p.auto_reconnect = srv_edit_auto_reconnect_;
+            p.note = srv_edit_note_;
+            p.audio_stream_url = srv_edit_audio_url_;
+            return p;
+        };
+
+        if (primaryButton(tr("Save & Connect", "保存并连接"), pal)) {
+            engine::ServerProfile p = buildProfile();
+            std::string saved_id = p.id;
+            bool ok = false;
+            if (p.id.empty()) {
+                ok = server_profiles_.addProfile(p, &saved_id);
+            } else {
+                ok = server_profiles_.updateProfile(p);
+            }
+            if (ok) {
+                saveServerProfiles();
+                if (const auto* saved = server_profiles_.findProfile(saved_id)) {
+                    conn_mode_ = 1;
+                    saveUiPrefs();
+                    connectServerProfile(*saved);
+                    ImGui::CloseCurrentPopup();
+                }
+            } else {
+                status_message_ = tr("Please enter a valid host/IP", "请输入有效的主机或 IP 地址");
+            }
+        }
+        ImGui::SameLine(0, 8);
+        if (ImGui::Button(tr("Save Only", "仅保存"))) {
+            engine::ServerProfile p = buildProfile();
+            std::string saved_id = p.id;
+            bool ok = p.id.empty() ? server_profiles_.addProfile(p, &saved_id)
+                                   : server_profiles_.updateProfile(p);
+            if (ok) {
+                editing_server_id_ = saved_id;
+                saveServerProfiles();
+            }
+        }
+        ImGui::SameLine(0, 8);
+        if (ImGui::Button(tr("Close", "关闭"))) {
+            ImGui::CloseCurrentPopup();
+        }
+
+        ImGui::EndTable();
+    }
+
+    ImGui::EndPopup();
+}
+
+void DesktopApp::drawAboutModal()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    if (about_open_requested_) {
+        ImGui::OpenPopup("About TEF668X Console");
+        about_open_requested_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(540.0f * ui_scale_, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("About TEF668X Console", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(pal.accent, "TEF668X Console  v0.2");
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("Precision Receiver Console · USB/Serial & XDR TCP",
+                              "精密无线电控制台 · 支持本地串口/USB 与 XDR TCP 网络"));
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_secondary, "%s", tr("KEYBOARD SHORTCUTS", "快捷键"));
+        if (ImGui::BeginTable("shortcuts_tbl", 2, ImGuiTableFlags_SizingStretchSame)) {
+            auto row = [&](const char* k, const char* desc) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                if (font_mono_ != nullptr) ImGui::PushFont(font_mono_);
+                ImGui::TextColored(pal.accent, "%s", k);
+                if (font_mono_ != nullptr) ImGui::PopFont();
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(desc);
+            };
+            row("[ / ]", tr("Step tune down / up", "按步进降频 / 升频"));
+            row("Wheel", tr("Scroll over frequency to tune", "频率大屏滚轮调频"));
+            row("F2 / M", tr("Audio capture / Mute monitor", "音频采集 / 静音监听"));
+            row("F5 / F6", tr("Band scan / WAV record", "波段扫描 / WAV 录音"));
+            row("Ctrl+L", tr("Toggle Dark / Light theme", "切换深色 / 浅色主题"));
+            row("Ctrl+G", tr("Toggle English / Chinese", "切换中英文界面"));
+            ImGui::EndTable();
+        }
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_secondary,
+                           "Dear ImGui · miniaudio · nlohmann/json · ft8_lib · GPL-3.0");
+        ImGui::Spacing();
+        if (primaryButton(tr("Close", "关闭"), pal, ImVec2(100.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 void DesktopApp::drawUi()
@@ -2849,29 +3701,59 @@ void DesktopApp::drawUi()
     ImGui::Begin("TEF668X Console", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                     ImGuiWindowFlags_NoSavedSettings);
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+
     drawToolbar();
-    ImGui::Spacing();
-    ImGui::BeginChild("left_panel", ImVec2(370.0f * ui_scale_, 0), ImGuiChildFlags_Border);
-    drawTunerPanel();
-    ImGui::Separator();
-    drawScanPanel();
-    ImGui::Separator();
+    drawConnectionBanner();
+    drawHeroDeck();
+
+    const float left_w = std::clamp(io.DisplaySize.x * 0.22f, 240.0f, 310.0f * ui_scale_);
+    ImGui::BeginChild("left_pane", ImVec2(left_w, 0), ImGuiChildFlags_Border);
     drawFavoritesPanel();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    drawReceiverControlsPanel();
     ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("right_panel", ImVec2(0, 0), ImGuiChildFlags_Border);
-    drawSignalPanel();
-    ImGui::Separator();
-    drawAudioPanel();
-    ImGui::Separator();
-    drawSpectrumPanel();
-    ImGui::Separator();
-    drawDecoderPanel();
-    ImGui::Separator();
-    drawLogPanel();
+
+    ImGui::SameLine(0, 8);
+    ImGui::BeginChild("right_pane", ImVec2(0, 0), ImGuiChildFlags_Border);
+    if (ImGui::BeginTabBar("workspace_tabs")) {
+        auto tabFlags = [&](int idx) -> ImGuiTabItemFlags {
+            return requested_tab_ == idx ? ImGuiTabItemFlags_SetSelected : 0;
+        };
+        if (ImGui::BeginTabItem(tr("Spectrum & Waterfall", "频谱与瀑布"), nullptr, tabFlags(0))) {
+            active_tab_ = 0;
+            drawSpectrumTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Band Scan", "波段扫描"), nullptr, tabFlags(1))) {
+            active_tab_ = 1;
+            drawScanTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Decoders", "数据解码"), nullptr, tabFlags(2))) {
+            active_tab_ = 2;
+            drawDecoderTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RDS", nullptr, tabFlags(3))) {
+            active_tab_ = 3;
+            drawRdsTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Advanced & Log", "高级与日志"), nullptr, tabFlags(4))) {
+            active_tab_ = 4;
+            drawAdvancedTab();
+            ImGui::EndTabItem();
+        }
+        requested_tab_ = -1;
+        ImGui::EndTabBar();
+    }
     ImGui::EndChild();
+
     ImGui::End();
+    drawServerManagerModal();
     drawAboutModal();
 }
 
@@ -2898,10 +3780,11 @@ int DesktopApp::run()
         drawUi();
         ImGui::Render();
 
-        int w = 0, h = 0;
-        SDL_GetWindowSize(window_, &w, &h);
-        glViewport(0, 0, w, h);
-        glClearColor(0.055f, 0.070f, 0.085f, 1.0f);
+        int fb_w = 0, fb_h = 0;
+        SDL_GL_GetDrawableSize(window_, &fb_w, &fb_h);
+        glViewport(0, 0, fb_w, fb_h);
+        const ThemePalette pal = makePalette(ui_light_);
+        glClearColor(pal.canvas_bg.x, pal.canvas_bg.y, pal.canvas_bg.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window_);

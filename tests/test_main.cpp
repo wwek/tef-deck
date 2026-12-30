@@ -5812,6 +5812,231 @@ void testExtendedXdrProtocolUpgrades()
     }
 }
 
+void testOscilloscopeAutoScaleAndScanZoom()
+{
+    // 1. Real-time Audio Oscilloscope: rising-edge zero-crossing trigger, clamping, and IQ feed.
+    {
+        dsp::SpectrumConfig cfg;
+        cfg.fft_size = 1024;
+        cfg.sample_rate = 48000.0f;
+        dsp::SpectrumAnalyzer analyzer(cfg);
+
+        // Feed 1 kHz sine wave (0.4 amplitude) over 60 ms (2880 samples).
+        constexpr size_t kN = 2880;
+        std::vector<float> sine(kN, 0.0f);
+        for (size_t i = 0; i < kN; ++i) {
+            sine[i] = 0.4f * std::sin(2.0f * 3.14159265f * 1000.0f *
+                                      static_cast<float>(i) / 48000.0f + 1.1f);
+        }
+        analyzer.process(sine.data(), sine.size());
+        const dsp::OscilloscopeSnapshot snap1 = analyzer.oscilloscopeSnapshot(20.0f, 1.0f, 256);
+        check(snap1.triggered, "Oscilloscope locks rising-edge zero crossing on 1 kHz sine");
+        check(snap1.samples.size() == 256, "Oscilloscope honors max_points downsampling");
+        check(snap1.samples[0] >= -0.05f && snap1.samples[0] <= 0.15f &&
+                  snap1.samples[2] > snap1.samples[0],
+              "Oscilloscope waveform starts near 0 on a rising slope");
+        check(snap1.peak_amplitude > 0.35f && snap1.peak_amplitude < 0.45f &&
+                  snap1.rms_amplitude > 0.25f && snap1.rms_amplitude < 0.32f,
+              "Oscilloscope reports accurate peak and RMS");
+
+        // Amplitude gain scales output and clamps invalid window_ms / gain safely (2 ms @ 48 kHz = 96 samples).
+        const dsp::OscilloscopeSnapshot snap2 = analyzer.oscilloscopeSnapshot(0.1f, 2.0f, 128);
+        check(snap2.window_ms >= 2.0f && snap2.gain == 2.0f && snap2.samples.size() == 96,
+              "Oscilloscope clamps window_ms floor and applies 2x gain");
+        float max_abs_2 = 0.0f;
+        for (float v : snap2.samples) {
+            max_abs_2 = std::max(max_abs_2, std::fabs(v));
+        }
+        check(max_abs_2 > 0.7f && max_abs_2 <= 0.85f,
+              "Oscilloscope 2x gain doubles 0.4 sine amplitude to ~0.8");
+
+        // Silence / DC offset falls back cleanly to free-run (triggered == false).
+        std::vector<float> dc(8192, 0.25f);
+        analyzer.pushOscilloscopeAudio(dc.data(), dc.size());
+        const dsp::OscilloscopeSnapshot snap_dc = analyzer.oscilloscopeSnapshot(10.0f, 1.0f, 64);
+        check(!snap_dc.triggered && snap_dc.samples.size() == 64 &&
+                  std::fabs(snap_dc.rms_amplitude - 0.25f) < 0.01f,
+              "Oscilloscope falls back to free-run on constant DC signal");
+    }
+
+    // 2. Adaptive / Auto Scale Waterfall: anti-flicker asymmetric EMA, min span, NaN resilience.
+    {
+        dsp::WaterfallAutoScaleConfig acfg;
+        acfg.enabled = true;
+        acfg.min_span_db = 24.0f;
+        acfg.alpha_expand = 0.30f;
+        acfg.alpha_decay = 0.05f;
+        dsp::WaterfallAutoScale auto_scale(acfg);
+
+        // Baseline noise floor at -95 dB with one peak at -45 dB.
+        std::vector<float> quiet(256, -95.0f);
+        quiet[100] = -45.0f;
+        quiet[101] = -46.0f;
+        quiet[102] = -47.0f;
+        quiet[103] = -48.0f;
+        quiet[104] = -49.0f;
+        quiet[105] = -50.0f;
+        auto_scale.update(quiet.data(), quiet.size());
+        const float init_lo = auto_scale.minDb();
+        const float init_hi = auto_scale.maxDb();
+        check(init_hi - init_lo >= 24.0f, "WaterfallAutoScale enforces >= 24 dB span");
+
+        // Sudden strong burst to -10 dB expands rapidly (alpha_expand).
+        std::vector<float> burst = quiet;
+        for (size_t i = 95; i <= 110; ++i) burst[i] = -10.0f;
+        auto_scale.update(burst.data(), burst.size());
+        const float after_burst_hi = auto_scale.maxDb();
+        const float expand_delta = after_burst_hi - init_hi;
+
+        // Return to quiet decays much more slowly (alpha_decay < alpha_expand) to prevent flicker.
+        auto_scale.update(quiet.data(), quiet.size());
+        const float after_quiet_hi = auto_scale.maxDb();
+        const float decay_delta = after_burst_hi - after_quiet_hi;
+        check(expand_delta > 5.0f && decay_delta > 0.0f && decay_delta < expand_delta * 0.5f,
+              "WaterfallAutoScale expands quickly on bursts and decays slowly to avoid flicker");
+
+        // NaN / Inf bins are safely ignored without poisoning smoothed bounds.
+        std::vector<float> corrupt = {std::numeric_limits<float>::quiet_NaN(),
+                                      std::numeric_limits<float>::infinity(),
+                                      -std::numeric_limits<float>::infinity()};
+        auto_scale.update(corrupt.data(), corrupt.size());
+        check(std::isfinite(auto_scale.minDb()) && std::isfinite(auto_scale.maxDb()),
+              "WaterfallAutoScale ignores NaN/Inf frames");
+
+        // Disabling returns fixed bounds immediately.
+        acfg.enabled = false;
+        acfg.fixed_min_db = -105.0f;
+        acfg.fixed_max_db = -15.0f;
+        auto_scale.configure(acfg);
+        check(std::fabs(auto_scale.minDb() - (-105.0f)) < 1e-4f &&
+                  std::fabs(auto_scale.maxDb() - (-15.0f)) < 1e-4f,
+              "WaterfallAutoScale falls back to fixed bounds when disabled");
+
+        // SpectrumAnalyzer snapshot populates valid auto_min_db / auto_max_db.
+        dsp::SpectrumAnalyzer spec_an;
+        std::vector<float> tone(4096, 0.0f);
+        for (size_t i = 0; i < tone.size(); ++i) {
+            tone[i] = 0.5f * std::sin(2.0f * 3.14159265f * 1500.0f *
+                                      static_cast<float>(i) / 48000.0f);
+        }
+        spec_an.process(tone.data(), tone.size());
+        const auto s = spec_an.snapshot();
+        check(std::isfinite(s.auto_min_db) && std::isfinite(s.auto_max_db) &&
+                  (s.auto_max_db - s.auto_min_db) >= 24.0f,
+              "SpectrumSnapshot exposes finite adaptive auto_min_db/auto_max_db bounds");
+    }
+
+    // 3. Band Scan Zoom & Pan viewport bounds.
+    {
+        engine::ScanViewport vp;
+        vp.setFullRange(520.0, 1710.0, 9.0);
+        check(std::fabs(vp.zoomRatio() - 1.0) < 1e-6 &&
+                  std::fabs(vp.view_from_khz - 520.0) < 1e-6 &&
+                  std::fabs(vp.view_to_khz - 1710.0) < 1e-6,
+              "ScanViewport initializes to full band range at 1.0x");
+
+        // Zoom in 2x around center (1115 kHz).
+        vp.zoomBy(0.5, 0.5);
+        check(std::fabs(vp.zoomRatio() - 2.0) < 1e-3 &&
+                  std::fabs((vp.view_from_khz + vp.view_to_khz) * 0.5 - 1115.0) < 1e-3,
+              "ScanViewport zooms symmetrically around anchor");
+
+        // Extreme zoom clamps to min_span_khz without inverting or collapsing.
+        for (int i = 0; i < 40; ++i) {
+            vp.zoomBy(0.5, 0.25);
+        }
+        check(vp.viewSpanKhz() >= vp.min_span_khz - 1e-6 &&
+                  vp.view_from_khz >= 520.0 - 1e-6 && vp.view_to_khz <= 1710.0 + 1e-6,
+              "ScanViewport enforces min_span_khz and full-range boundaries");
+
+        // Pan right past end clamps cleanly to full_to_khz, pan left past start clamps to full_from_khz.
+        vp.reset();
+        vp.zoomBy(0.5, 0.5);
+        vp.panByNormalizedDelta(10.0);
+        check(std::fabs(vp.view_to_khz - 1710.0) < 1e-6, "ScanViewport pan right clamps at upper bound");
+        vp.panByNormalizedDelta(-10.0);
+        check(std::fabs(vp.view_from_khz - 520.0) < 1e-6, "ScanViewport pan left clamps at lower bound");
+
+        vp.reset();
+        check(std::fabs(vp.zoomRatio() - 1.0) < 1e-6, "ScanViewport reset restores 1.0x full range");
+    }
+
+    // 4. 9 kHz MW step snapping & Single-Scan Max Hold merge / cross-band reset fix.
+    {
+        check(engine::snapScanFrequencyKhz(520.0, 9, 520, 1710) == 522,
+              "9 kHz snap clamps 520 -> 522 kHz");
+        check(engine::snapScanFrequencyKhz(638.0, 9, 520, 1710) == 639,
+              "9 kHz snap aligns 638 -> 639 kHz");
+        check(engine::snapScanFrequencyKhz(1214.0, 9, 520, 1710) == 1215,
+              "9 kHz snap aligns 1214 -> 1215 kHz");
+        check(engine::snapScanFrequencyKhz(1709.0, 9, 520, 1710) == 1710,
+              "9 kHz snap aligns 1709 -> 1710 kHz");
+
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        engine::RadioController ctrl(std::move(transport));
+        check(ctrl.connect("loop", 115200), "Connects loopback transport for scan max-hold test");
+        raw->queueRx("OK");
+        raw->queueRx("@BAND,MW,531000");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+        // Single scan #1 with Max Hold ON (MW 520..1710 step 9).
+        ctrl.setScanMaxHold(true);
+        check(ctrl.startScan(520, 1710, 9, 0, false), "Starts single scan #1 with Max Hold");
+        raw->queueRx("U531=30.0,639=55.0,720=40.0");
+        raw->queueRx("U"); // Scan end
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // Single scan #2 on SAME band/range/step: must merge max(old, new) and stay sorted.
+        check(ctrl.startScan(520, 1710, 9, 0, false), "Starts single scan #2 with Max Hold");
+        raw->queueRx("U720=62.5,531=20.0,639=48.0,999=44.0");
+        raw->queueRx("U");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        auto st1 = ctrl.snapshot();
+        check(st1.scan_points.size() == 4, "Single-scan Max Hold merges 4 unique MW frequencies");
+        check(st1.scan_points[0].freq_khz == 531 && std::fabs(st1.scan_points[0].level - 30.0) < 0.01,
+              "Max Hold keeps higher 30.0 dBf at 531 kHz");
+        check(st1.scan_points[1].freq_khz == 639 && std::fabs(st1.scan_points[1].level - 55.0) < 0.01,
+              "Max Hold keeps higher 55.0 dBf at 639 kHz");
+        check(st1.scan_points[2].freq_khz == 720 && std::fabs(st1.scan_points[2].level - 62.5) < 0.01,
+              "Max Hold updates to higher 62.5 dBf at 720 kHz");
+        check(st1.scan_points[3].freq_khz == 999 && std::fabs(st1.scan_points[3].level - 44.0) < 0.01,
+              "Max Hold keeps points sorted ascending (999 kHz at index 3)");
+        check(st1.has_scan_peak && st1.scan_peak.freq_khz == 720 &&
+                  std::fabs(st1.scan_peak.level - 62.5) < 0.01,
+              "Max Hold updates scan_peak to merged maximum");
+
+        // Changing scan range/step MUST clear stale Max Hold points (no cross-range pollution).
+        check(ctrl.startScan(87500, 108000, 100, 0, false),
+              "Starts scan on different range with Max Hold still ON");
+        auto st2 = ctrl.snapshot();
+        check(st2.scan_points.empty() && !st2.has_scan_peak,
+              "Changing scan range resets Max Hold points automatically");
+        raw->queueRx("U90000=45.0");
+        raw->queueRx("U");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+        // Band change (@BAND) clears stale scan points when idle.
+        raw->queueRx("@BAND,SW,7074000");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        auto st3 = ctrl.snapshot();
+        check(st3.scan_points.empty(), "Band switch clears stale scan points from prior band");
+
+        // Explicit clearScanData() clears scan points and peak.
+        check(ctrl.startScan(7000, 7300, 5, 0, false), "Starts SW scan");
+        raw->queueRx("U7074=50.0");
+        raw->queueRx("U");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        ctrl.clearScanData();
+        auto st4 = ctrl.snapshot();
+        check(st4.scan_points.empty() && !st4.has_scan_peak,
+              "clearScanData clears points and scan peak");
+
+        ctrl.disconnect();
+    }
+}
+
 } // namespace
 
 int main()
@@ -5834,6 +6059,7 @@ int main()
     testSignalUnitsAndAdvancedRds();
     testDualPlaneSignalRoutingAndPresets();
     testExtendedXdrProtocolUpgrades();
+    testOscilloscopeAutoScaleAndScanZoom();
     testSpectrum();
     testComplexIqEngine();
     testCwDecoder();

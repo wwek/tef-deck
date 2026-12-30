@@ -28,8 +28,23 @@ class UpdateLogicTest {
     @Test
     fun officialUrlWhitelistAcceptsApiAndReleasesOnly() {
         assertTrue(UpdateLogic.isOfficialUrl(UpdateLogic.API_LATEST_URL))
+        assertTrue(UpdateLogic.isOfficialUrl("https://api.github.com/repos/wwek/tef-deck/releases"))
+        assertTrue(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases"))
         assertTrue(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag/v0.2.0"))
         assertTrue(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-android-arm64-v8a.apk"))
+        // Strict /releases boundary (must reject /readme, /releases2, spoofed repo).
+        assertFalse(UpdateLogic.isOfficialUrl("https://api.github.com/repos/wwek/tef-deck/readme"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://api.github.com/repos/wwek/tef-deck/releases2"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck.evil.com/releases/tag/v0.2.0"))
+        // Path traversal, backslashes, encoded traversal, @, ?, # must all be rejected.
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/../../../attacker/evil/releases/download/v1/malware.apk"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/%2e%2e/evil"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/%2E%2E/%2Fevil"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag\\v0.2.0"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/%5cevil"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag/v1@evil.com"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag/v1?x=1"))
+        assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag/v1#frag"))
         assertFalse(UpdateLogic.isOfficialUrl("http://github.com/wwek/tef-deck/releases/tag/v0.2.0"))
         assertFalse(UpdateLogic.isOfficialUrl("https://evil.example/wwek/tef-deck/releases/v0.2.0"))
         assertFalse(UpdateLogic.isOfficialUrl("https://github.com/wwek/tef-deck/releases/tag/v1 \"bad"))
@@ -49,8 +64,11 @@ class UpdateLogicTest {
         )
         val enc = UpdateLogic.mirrorUrl("https://mirror.example/fetch?u={urlenc}", official)
         assertTrue(enc.startsWith("https://mirror.example/fetch?u=https%3A%2F%2Fgithub.com"))
-        // Reject HTTP mirror, spaces, or non-official target URL.
+        // Reject HTTP mirror, invalid host authority, excessive placeholders, or non-official target URL.
         assertEquals("", UpdateLogic.mirrorUrl("http://mirror.example/{url}", official))
+        assertEquals("", UpdateLogic.mirrorUrl("https://{url}", official))
+        assertEquals("", UpdateLogic.mirrorUrl("https://user@mirror.example/{url}", official))
+        assertEquals("", UpdateLogic.mirrorUrl("https://mirror.example/{url}/{url}/{url}", official))
         assertEquals("", UpdateLogic.mirrorUrl("https://mirror.example/bad url/{url}", official))
         assertEquals("", UpdateLogic.mirrorUrl("https://mirror.example/{url}", "https://evil.example/a.apk"))
         assertTrue(UpdateLogic.mirrorEnabled(UpdateLogic.SOURCE_AUTO, "https://mirror.example/{url}"))

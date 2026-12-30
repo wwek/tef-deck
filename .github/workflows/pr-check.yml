@@ -70,8 +70,8 @@ jobs:
               if line.startswith("+") and not line.startswith("+++")
           )
           patterns = [
-              ("Private key block", r"-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
-              ("GitHub PAT", r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+              ("Private key block", r"-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----"),
+              ("GitHub PAT", r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
               ("AWS access key", r"\bAKIA[0-9A-Z]{16}\b"),
           ]
           found = []

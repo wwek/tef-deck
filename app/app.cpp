@@ -32,7 +32,11 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 namespace tefconsole::app {
@@ -996,15 +1000,25 @@ void DesktopApp::saveUiPrefs()
     if (!out) {
         return;
     }
+    auto sanitizeLine = [](const std::string& raw) {
+        std::string clean;
+        clean.reserve(raw.size());
+        for (unsigned char ch : raw) {
+            if (ch != '\r' && ch != '\n' && ch != '\0') {
+                clean.push_back(static_cast<char>(ch));
+            }
+        }
+        return clean;
+    };
     out << "language=" << (ui_chinese_ ? "zh" : "en") << "\n";
     out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
     out << "conn_mode=" << (conn_mode_ == 1 ? "tcp" : "serial") << "\n";
     out << "scale=" << ui_scale_ << "\n";
     out << "auto_check_updates=" << (update_prefs_.auto_check_updates ? "1" : "0") << "\n";
     out << "last_update_check=" << update_prefs_.last_check_epoch << "\n";
-    out << "skipped_version=" << update_prefs_.skipped_version << "\n";
+    out << "skipped_version=" << sanitizeLine(update_prefs_.skipped_version) << "\n";
     out << "update_source=" << static_cast<int>(update_prefs_.update_source) << "\n";
-    out << "update_mirror=" << update_prefs_.mirror_template << "\n";
+    out << "update_mirror=" << sanitizeLine(update_prefs_.mirror_template) << "\n";
 }
 
 void DesktopApp::openReleaseUrl(const std::string& url)
@@ -1014,23 +1028,22 @@ void DesktopApp::openReleaseUrl(const std::string& url)
     }
 #ifdef _WIN32
     ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__APPLE__)
-    const pid_t pid = ::fork();
-    if (pid == 0) {
-        char cmd[] = "open";
-        std::string u = url;
-        char* argv[] = {cmd, u.data(), nullptr};
-        ::execvp("open", argv);
-        ::_exit(127);
-    }
 #else
-    const pid_t pid = ::fork();
-    if (pid == 0) {
-        char cmd[] = "xdg-open";
-        std::string u = url;
-        char* argv[] = {cmd, u.data(), nullptr};
-        ::execvp("xdg-open", argv);
-        ::_exit(127);
+#if defined(__APPLE__)
+    std::string cmd = "open";
+#else
+    std::string cmd = "xdg-open";
+#endif
+    std::string target = url;
+    char* argv[] = {cmd.data(), target.data(), nullptr};
+    pid_t pid = -1;
+    if (::posix_spawnp(&pid, cmd.c_str(), nullptr, nullptr, argv, environ) == 0 && pid > 0) {
+        // Reap launcher asynchronously so no zombie process leaks without blocking UI.
+        std::thread([pid]() {
+            int st = 0;
+            while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+            }
+        }).detach();
     }
 #endif
 }
@@ -4013,9 +4026,10 @@ void DesktopApp::drawAboutModal()
             saveUiPrefs();
         }
         ImGui::SetNextItemWidth(340.0f * ui_scale_);
-        if (ImGui::InputTextWithHint(tr("Mirror", "镜像模板"),
-                                     "https://mirror.example/{url}",
-                                     update_mirror_buf_, sizeof(update_mirror_buf_))) {
+        ImGui::InputTextWithHint(tr("Mirror", "镜像模板"),
+                                 "https://mirror.example/{url}",
+                                 update_mirror_buf_, sizeof(update_mirror_buf_));
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
             update_prefs_.mirror_template = update_mirror_buf_;
             saveUiPrefs();
         }

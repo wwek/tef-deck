@@ -4054,18 +4054,52 @@ void testUpdateChecker()
           "SemVer two invalid strings safely compare equal");
     check(!engine::parseSemVer("1.2.3.4").valid, "SemVer rejects 4-part version");
 
-    // Official release URL whitelist.
+    // Official release URL whitelist (exact prefix boundary & traversal defense).
+    check(engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases"),
+          "Accepts exact GitHub releases URL");
     check(engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v0.2.0"),
           "Accepts official GitHub release tag URL");
     check(engine::isOfficialReleaseUrl(
               "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-macos-arm64.zip"),
           "Accepts official GitHub release asset URL");
+    check(engine::isOfficialReleaseUrl("https://api.github.com/repos/wwek/tef-deck/releases"),
+          "Accepts exact GitHub Releases API URL");
+    check(!engine::isOfficialReleaseUrl("https://api.github.com/repos/wwek/tef-deck/readme"),
+          "Rejects non-releases GitHub API path under /r");
+    check(!engine::isOfficialReleaseUrl("https://api.github.com/repos/wwek/tef-deck/releases2"),
+          "Rejects lookalike /releases2 prefix");
+    check(!engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck.evil.com/releases/tag/v1"),
+          "Rejects spoofing repo prefix");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/../../../attacker/evil/releases/download/v1/a.zip"),
+          "Rejects .. path traversal");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/%2e%2e/evil"),
+          "Rejects lowercase percent-encoded %2e%2e traversal");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/%2E%2E/%2Fevil"),
+          "Rejects uppercase percent-encoded traversal");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/tag\\v0.2.0"),
+          "Rejects backslash in URL");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/%5cevil"),
+          "Rejects encoded backslash %5c");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/tag/v1@evil.com"),
+          "Rejects @ character in URL");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/tag/v1?x=1"),
+          "Rejects query string in official URL");
+    check(!engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/tag/v1#frag"),
+          "Rejects fragment in official URL");
     check(!engine::isOfficialReleaseUrl("https://evil.example/wwek/tef-deck/releases/v0.2.0"),
           "Rejects non-GitHub URL");
     check(!engine::isOfficialReleaseUrl("http://github.com/wwek/tef-deck/releases/tag/v0.2.0"),
           "Rejects insecure HTTP URL");
     check(!engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v1;rm"),
-          "Rejects URL with suspicious characters"); // semicolon allowed or rejected check below
+          "Rejects URL with suspicious characters");
     check(!engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v1 \"x"),
           "Rejects URL with spaces or quotes");
 
@@ -4156,6 +4190,12 @@ void testUpdateChecker()
           "Mirror {urlenc} template percent-encodes official URL");
     check(engine::buildMirrorUrl("http://mirror.example/{url}", official_api).empty(),
           "Mirror rejects non-HTTPS template");
+    check(engine::buildMirrorUrl("https://{url}", official_api).empty(),
+          "Mirror rejects placeholder in authority");
+    check(engine::buildMirrorUrl("https://user@mirror.example/{url}", official_api).empty(),
+          "Mirror rejects userinfo @ in authority");
+    check(engine::buildMirrorUrl("https://mirror.example/{url}/{url}/{url}", official_api).empty(),
+          "Mirror rejects excessive placeholder expansion");
     check(engine::buildMirrorUrl("https://mirror.example/{url}", "https://evil.example/x").empty(),
           "Mirror rejects non-official target URL");
 

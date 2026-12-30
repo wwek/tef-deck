@@ -13,10 +13,11 @@
 - **Desktop (macOS / Linux / Windows)**: `ServerProfileStore::save()` creates temporary files on POSIX with strict `0600` permissions (`open(..., O_CREAT | O_TRUNC, 0600)`), retries `EINTR`, flushes via `fsync()`, and atomically replaces the target via `rename()`. Safe profile export strips all passwords by default.
 - **Log Redaction**: Passwords, SHA-1 challenge responses, and sensitive firmware management commands (`NP,<password>`, `WF,<ssid>,<password>`) are strictly redacted before entering protocol logs.
 
-### 3. In-App Update Checks
-- Update checks contact only the hardcoded official GitHub Releases API (`https://api.github.com/repos/wwek/tef-deck/releases/latest`) over HTTPS.
-- Download URLs are validated against the strict prefix `https://github.com/wwek/tef-deck/releases`. External browser navigation is triggered only when the user explicitly clicks a download button.
-- Always verify downloaded release archives against the published `SHA256SUMS.txt`.
+### 3. In-App Update Checks & Mirror Trust Boundary
+- Update checks target only official HTTPS URLs under `https://api.github.com/repos/wwek/tef-deck/releases` and `https://github.com/wwek/tef-deck/releases` (strict prefix boundary; path traversal `..`, backslashes, `@`, `?`, `#`, and percent-encoded `%2e`/`%2f`/`%5c`/`%00` are rejected, and redirects are restricted to HTTPS).
+- Users may optionally configure a custom **HTTPS mirror template** (`{url}` / `{urlenc}`) with `Auto`, `GitHub Only`, or `Mirror Only` source policies. Custom mirrors are user-supplied trust boundaries—only use mirrors you control or trust.
+- On **Desktop**, clicking **Download Update** opens the validated official GitHub release URL in the system browser. On **Android**, in-app APK download requires a verified 64-hex SHA-256 checksum from `SHA256SUMS.txt` (with no silent downgrade if `SHA256SUMS.txt` fails to fetch) before launching the system package installer via `FileProvider`.
+- Always verify manually downloaded archives against the published `SHA256SUMS.txt`.
 
 ### 4. Compliance Boundary (RX-Only)
 - TEF Deck is strictly **receive-only (RX-Only)** with zero RF transmission or decryption capabilities, and ships with **no pre-configured third-party public server addresses or credentials**.

@@ -2,6 +2,7 @@ package cn.tefconsole.app
 
 import java.io.File
 import java.io.FileInputStream
+import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -36,7 +37,7 @@ object UpdateLogic {
     const val SOURCE_MIRROR_ONLY = 2
 
     private const val OFFICIAL_REL_PREFIX = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
-    private const val OFFICIAL_API_PREFIX = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/r"
+    private const val OFFICIAL_API_PREFIX = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases"
 
     private data class ParsedSemVer(
         val major: Int = 0,
@@ -144,12 +145,39 @@ object UpdateLogic {
     fun isOfficialUrl(url: String): Boolean {
         val matchRel = url.startsWith(OFFICIAL_REL_PREFIX) &&
             (url.length == OFFICIAL_REL_PREFIX.length || url[OFFICIAL_REL_PREFIX.length] == '/')
-        val matchApi = url.startsWith(OFFICIAL_API_PREFIX)
+        val matchApi = url.startsWith(OFFICIAL_API_PREFIX) &&
+            (url.length == OFFICIAL_API_PREFIX.length || url[OFFICIAL_API_PREFIX.length] == '/')
         if (!matchRel && !matchApi) return false
-        return url.none { ch ->
-            ch.code <= 0x20 || ch.code == 0x7F || ch == '"' || ch == '\'' ||
-                ch == '`' || ch == '<' || ch == '>' || ch == ';'
+        if (url.any { ch ->
+                ch.code <= 0x20 || ch.code >= 0x7F || ch == '"' || ch == '\'' ||
+                    ch == '`' || ch == '<' || ch == '>' || ch == ';' ||
+                    ch == '\\' || ch == '?' || ch == '#' || ch == '@'
+            }
+        ) {
+            return false
         }
+        if (url.contains("..")) return false
+        val lower = url.lowercase(Locale.US)
+        if (lower.contains("%2e") || lower.contains("%2f") ||
+            lower.contains("%5c") || lower.contains("%00")
+        ) {
+            return false
+        }
+        val uri = try {
+            URI(url)
+        } catch (_: Throwable) {
+            return false
+        }
+        if (uri.scheme != "https" || uri.userInfo != null ||
+            uri.rawQuery != null || uri.rawFragment != null
+        ) {
+            return false
+        }
+        val host = uri.host ?: return false
+        if (host != "github.com" && host != "api.github.com") return false
+        val rawPath = uri.rawPath ?: return false
+        if (rawPath.split('/').any { it == "." || it == ".." }) return false
+        return true
     }
 
     fun mirrorEnabled(source: Int, template: String): Boolean =
@@ -177,17 +205,47 @@ object UpdateLogic {
         val tpl = template.trim()
         if (tpl.length < 12 || tpl.length > 400 || url.isEmpty() || url.length > 600) return ""
         if (!tpl.startsWith("https://")) return ""
-        if (tpl.any { it.code <= 0x20 || it.code == 0x7F || it == '"' || it == '\'' || it == '`' || it == '<' || it == '>' || it == ';' }) {
+        if (tpl.any {
+                it.code <= 0x20 || it.code >= 0x7F || it == '"' || it == '\'' ||
+                    it == '`' || it == '<' || it == '>' || it == ';' || it == '\\'
+            }
+        ) {
             return ""
         }
+        val authEnd = tpl.indexOfAny(charArrayOf('/', '?', '#'), startIndex = 8)
+            .let { if (it < 0) tpl.length else it }
+        val authority = tpl.substring(8, authEnd)
+        if (authority.isEmpty() || authority.contains('@') ||
+            authority.contains('{') || authority.contains('}') ||
+            authority.startsWith('.') || authority.endsWith('.') || authority.startsWith('-')
+        ) {
+            return ""
+        }
+        if (!authority.all { ch ->
+                ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                    ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']'
+            }
+        ) {
+            return ""
+        }
+        if (!authority.contains('.') && authority != "localhost") return ""
         if (!isOfficialUrl(url)) return ""
         val out = if (tpl.contains("{url}") || tpl.contains("{urlenc}")) {
             val sb = StringBuilder(tpl.length + url.length + 16)
+            var placeholders = 0
             var i = 0
             while (i < tpl.length) {
                 when {
-                    tpl.startsWith("{url}", i) -> { sb.append(url); i += 5 }
-                    tpl.startsWith("{urlenc}", i) -> { sb.append(percentEncode(url)); i += 8 }
+                    tpl.startsWith("{url}", i) -> {
+                        if (++placeholders > 2) return ""
+                        sb.append(url)
+                        i += 5
+                    }
+                    tpl.startsWith("{urlenc}", i) -> {
+                        if (++placeholders > 2) return ""
+                        sb.append(percentEncode(url))
+                        i += 8
+                    }
                     else -> { sb.append(tpl[i]); i++ }
                 }
             }

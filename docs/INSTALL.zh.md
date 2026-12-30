@@ -32,8 +32,8 @@ Get-FileHash .\tef-deck-*-windows-x64.zip -Algorithm SHA256
 
 桌面端与 Android 端均内置零第三方依赖的 GitHub Releases 更新检查器：
 - 默认启动时每 **24 小时**最多静默请求一次 `https://api.github.com/repos/wwek/tef-deck/releases/latest`（可在桌面端 **关于** 弹窗或 Android **设置 → 更新与关于** 中关闭）。
-- 支持**跳过此版本**（持久化存储）与随时手动点击**检查更新**。
-- 严格校验官方前缀 `https://github.com/wwek/tef-deck/releases`，绝不静默下载或执行程序，仅在用户主动点击**下载更新**时跳转系统浏览器。
+- 支持**跳过此版本**（持久化存储）、随时手动点击**检查更新**，以及可选的用户自配 **HTTPS 镜像模板**（支持 `{url}` / `{urlenc}`，提供「自动回退 / 仅 GitHub / 仅镜像」三种策略）。
+- 严格校验官方 `https://github.com/wwek/tef-deck/releases` 与 `https://api.github.com/repos/wwek/tef-deck/releases` URL（拦截路径穿越与 HTTP 降级）。桌面端点击**下载更新**在系统浏览器打开官方链接；Android 端支持应用内下载 APK 并强制核验 `SHA256SUMS.txt` 的 SHA-256 哈希通过后，再通过 `FileProvider` 拉起系统安装器。
 
 ## 维护者发布流程
 

@@ -7,12 +7,14 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -93,10 +95,19 @@ class UpdateManager(context: Context) {
         }
     }
 
-    private fun httpGetText(url: String, userAgent: String, timeoutMs: Int = 5000): Pair<Int, String> {
+    private suspend fun httpGetText(
+        url: String,
+        userAgent: String,
+        timeoutMs: Int = 5000,
+        maxBytes: Int = MAX_TEXT_BYTES,
+    ): Pair<Int, String> {
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            val parsed = URL(url)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                return -1 to ""
+            }
+            conn = (parsed.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = true
                 connectTimeout = timeoutMs
@@ -105,13 +116,38 @@ class UpdateManager(context: Context) {
                 setRequestProperty("User-Agent", userAgent)
             }
             val code = conn.responseCode
+            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
+                Log.w(TAG, "Refused non-HTTPS redirect for $url")
+                return -1 to ""
+            }
             if (code == HttpURLConnection.HTTP_OK) {
-                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
-                    .use { it.readText() }
-                code to body
+                val contentLen = conn.contentLengthLong
+                if (contentLen > maxBytes.toLong()) {
+                    Log.w(TAG, "Text response exceeded $maxBytes bytes for $url")
+                    return -1 to ""
+                }
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                conn.inputStream.use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            Log.w(TAG, "Text stream exceeded $maxBytes bytes for $url")
+                            return -1 to ""
+                        }
+                        baos.write(buf, 0, n)
+                    }
+                }
+                code to baos.toString(Charsets.UTF_8.name())
             } else {
                 code to ""
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "HTTP GET failed for $url", t)
             -1 to ""
@@ -119,6 +155,9 @@ class UpdateManager(context: Context) {
             conn?.disconnect()
         }
     }
+
+    @Volatile
+    private var lastMetadataFromOfficialGitHub: Boolean = false
 
     suspend fun checkForUpdates(currentVersion: String, manual: Boolean): UpdateCheckOutcome =
         withContext(Dispatchers.IO) {
@@ -130,9 +169,11 @@ class UpdateManager(context: Context) {
             val ua = "TEFDeck/$currentVersion"
             var lastCode = -1
             for (url in candidates) {
-                val (code, body) = httpGetText(url, ua, 5000)
+                currentCoroutineContext().ensureActive()
+                val (code, body) = httpGetText(url, ua, 5000, MAX_TEXT_BYTES)
                 lastCode = code
                 if (code == HttpURLConnection.HTTP_OK && body.isNotEmpty()) {
+                    lastMetadataFromOfficialGitHub = (url == UpdateLogic.API_LATEST_URL)
                     val release = UpdateLogic.parseLatestReleaseJson(body)
                         ?: return@withContext UpdateCheckOutcome.Error(UpdateCheckOutcome.ErrorReason.NO_RELEASE)
                     return@withContext when {
@@ -156,7 +197,8 @@ class UpdateManager(context: Context) {
 
     /**
      * Downloads the release APK into cacheDir/updates/ and strictly verifies SHA-256
-     * against SHA256SUMS.txt and/or the GitHub API asset digest before returning Ready.
+     * against SHA256SUMS.txt (no silent fallback when SHA256SUMS.txt fails to fetch)
+     * before returning Ready.
      */
     suspend fun downloadAndVerifyApk(
         context: Context,
@@ -169,36 +211,56 @@ class UpdateManager(context: Context) {
         }
         val ua = "TEFDeck/$currentVersion"
 
-        // 1. Fetch SHA256SUMS.txt if present and resolve mandatory expected SHA-256.
+        // 1. Resolve mandatory 64-hex SHA-256 without silent downgrade when SHA256SUMS.txt fails.
         var sumsText = ""
         if (release.sumsUrl.isNotEmpty()) {
             for (url in candidateUrls(release.sumsUrl)) {
-                val (code, body) = httpGetText(url, ua, 6000)
+                currentCoroutineContext().ensureActive()
+                val (code, body) = httpGetText(url, ua, 6000, MAX_TEXT_BYTES)
                 if (code == HttpURLConnection.HTTP_OK && body.isNotEmpty()) {
                     sumsText = body
                     break
                 }
             }
-        }
-        val expected = UpdateLogic.expectedChecksum(sumsText, release.apkName, release.digest)
-        if (expected == null) {
-            return@withContext DownloadApkOutcome.Failed("SHA-256 mismatch between SHA256SUMS and API digest")
-        }
-        if (expected.isEmpty()) {
-            return@withContext DownloadApkOutcome.Failed("Missing SHA-256 checksum; refusing unverified APK")
+            if (sumsText.isEmpty() || UpdateLogic.checksumFor(sumsText, release.apkName).isEmpty()) {
+                return@withContext DownloadApkOutcome.Failed(
+                    "Unable to fetch SHA256SUMS.txt for ${release.apkName}; please download and verify manually on GitHub Releases."
+                )
+            }
+        } else if (!lastMetadataFromOfficialGitHub) {
+            return@withContext DownloadApkOutcome.Failed(
+                "Release metadata came from a mirror without SHA256SUMS.txt; please download and verify manually on GitHub Releases."
+            )
         }
 
-        // 2. Download APK via official URL with optional mirror fallback.
+        val expected = UpdateLogic.expectedChecksum(sumsText, release.apkName, release.digest)
+        if (expected == null) {
+            return@withContext DownloadApkOutcome.Failed("SHA-256 mismatch between SHA256SUMS and API digest; refusing install.")
+        }
+        if (expected.isEmpty()) {
+            return@withContext DownloadApkOutcome.Failed(
+                "Missing SHA-256 checksum; refusing unverified APK. Please verify and download manually on GitHub Releases."
+            )
+        }
+
+        // 2. Clean stale update caches and download APK via official URL with optional mirror fallback.
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        dir.listFiles()?.forEach { stale ->
+            if (stale.isFile) stale.delete()
+        }
         val safeName = release.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val tmpFile = File(dir, "$safeName.part")
         val finalFile = File(dir, safeName)
         var downloaded = false
+        var lastFailReason = "Download failed"
 
         for (url in candidateUrls(release.downloadUrl)) {
+            currentCoroutineContext().ensureActive()
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val parsed = URL(url)
+                if (!parsed.protocol.equals("https", ignoreCase = true)) continue
+                conn = (parsed.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
                     connectTimeout = 8000
@@ -206,26 +268,53 @@ class UpdateManager(context: Context) {
                     setRequestProperty("User-Agent", ua)
                 }
                 if (conn.responseCode != HttpURLConnection.HTTP_OK) continue
-                val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.assetSize
+                if (!conn.url.protocol.equals("https", ignoreCase = true)) {
+                    lastFailReason = "Refused insecure redirect while downloading APK"
+                    continue
+                }
+                val contentLen = conn.contentLengthLong
+                if (contentLen > MAX_APK_BYTES) {
+                    lastFailReason = "APK exceeds maximum allowed size (${MAX_APK_BYTES / (1024 * 1024)} MiB)"
+                    continue
+                }
+                val total = contentLen.takeIf { it > 0L } ?: release.assetSize
                 var readTotal = 0L
+                var lastReportedProgress = -1f
+                var lastReportedMs = 0L
                 conn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         val buf = ByteArray(16384)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
-                            output.write(buf, 0, n)
                             readTotal += n
+                            if (readTotal > MAX_APK_BYTES) {
+                                throw IllegalStateException("APK exceeded ${MAX_APK_BYTES / (1024 * 1024)} MiB limit")
+                            }
+                            output.write(buf, 0, n)
                             if (total > 0L) {
-                                onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                val progress = (readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                val nowMs = System.currentTimeMillis()
+                                if (progress - lastReportedProgress >= 0.01f || nowMs - lastReportedMs >= 100L || progress >= 1f) {
+                                    lastReportedProgress = progress
+                                    lastReportedMs = nowMs
+                                    withContext(Dispatchers.Main) {
+                                        onProgress(progress)
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 downloaded = true
                 break
+            } catch (ce: CancellationException) {
+                tmpFile.delete()
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "APK download failed from $url", t)
+                lastFailReason = t.message ?: "Download failed"
                 tmpFile.delete()
             } finally {
                 conn?.disconnect()
@@ -233,7 +322,7 @@ class UpdateManager(context: Context) {
         }
         if (!downloaded || !tmpFile.exists()) {
             tmpFile.delete()
-            return@withContext DownloadApkOutcome.Failed("Download failed")
+            return@withContext DownloadApkOutcome.Failed(lastFailReason)
         }
 
         // 3. Verify SHA-256 of downloaded APK before exposing it to installer.
@@ -321,5 +410,7 @@ class UpdateManager(context: Context) {
         private const val KEY_SKIPPED_VERSION = "skipped_version"
         private const val KEY_SOURCE = "update_source"
         private const val KEY_MIRROR = "update_mirror"
+        private const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+        private const val MAX_APK_BYTES = 150L * 1024L * 1024L
     }
 }

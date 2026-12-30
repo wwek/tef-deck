@@ -32,8 +32,8 @@ Get-FileHash .\tef-deck-*-windows-x64.zip -Algorithm SHA256
 
 Both Desktop and Android include a lightweight, dependency-free GitHub Releases update checker:
 - Queries `https://api.github.com/repos/wwek/tef-deck/releases/latest` at most once every **24 hours** on startup (can be toggled off in **About** on Desktop or **Settings -> Updates & About** on Android).
-- Supports **Skip this version** (persisted locally) and manual **Check for Updates**.
-- Strictly validates official `https://github.com/wwek/tef-deck/releases` URLs and never downloads or executes binaries silently—clicking **Download** opens the official GitHub release link in your system browser.
+- Supports **Skip this version** (persisted locally), manual **Check for Updates**, and an optional user-configured **HTTPS mirror template** (`{url}` / `{urlenc}`) with `Auto` (GitHub first, mirror fallback), `GitHub Only`, and `Mirror Only` modes.
+- Strictly validates official `https://github.com/wwek/tef-deck/releases` and `https://api.github.com/repos/wwek/tef-deck/releases` URLs (blocking path traversal and HTTP downgrades). On Desktop, clicking **Download Update** opens the official release link in your system browser; on Android, in-app APK download enforces SHA-256 verification against `SHA256SUMS.txt` before launching the system installer via `FileProvider`.
 
 ## Maintainer Release Process
 

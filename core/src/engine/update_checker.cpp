@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -16,9 +18,12 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
-#else
+#elif !defined(__ANDROID__)
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 #ifndef TEF_DECK_VERSION
@@ -414,62 +419,104 @@ bool fetchHttpsUrl(const std::string& url, const std::string& safe_ua, std::stri
     WinHttpCloseHandle(h_session);
     *out_body = std::move(body);
     return !out_body->empty();
+#elif defined(__ANDROID__)
+    (void)safe_ua;
+    (void)out_body;
+    if (out_error) *out_error = "Use Android UpdateManager on Android";
+    return false;
 #else
     int pipefd[2] = {-1, -1};
     if (::pipe(pipefd) != 0) {
         if (out_error) *out_error = "Failed to create pipe";
         return false;
     }
-    const pid_t pid = ::fork();
-    if (pid < 0) {
+
+    // Prepare all strings and argv BEFORE spawning (zero heap allocation after spawn).
+    std::string bin = "curl";
+    std::string a_flags = "-sSL";
+    std::string a_proto_flag = "--proto";
+    std::string a_proto_val = "=https";
+    std::string a_redir_flag = "--proto-redir";
+    std::string a_redir_val = "=https";
+    std::string a_maxfs_flag = "--max-filesize";
+    std::string a_maxfs_val = "524288";
+    std::string a_conn_flag = "--connect-timeout";
+    std::string a_conn_val = "5";
+    std::string a_max_flag = "--max-time";
+    std::string a_max_val = "8";
+    std::string a_write_flag = "-w";
+    std::string a_write_val = "\n%{http_code}";
+    std::string a_h1_flag = "-H";
+    std::string a_h1_val = "Accept: application/vnd.github+json";
+    std::string a_h2_flag = "-H";
+    std::string a_ua_hdr = "User-Agent: " + safe_ua;
+    std::string a_endopts = "--";
+    std::string a_target = url;
+    char* argv[] = {
+        bin.data(),        a_flags.data(),      a_proto_flag.data(), a_proto_val.data(),
+        a_redir_flag.data(), a_redir_val.data(), a_maxfs_flag.data(), a_maxfs_val.data(),
+        a_conn_flag.data(), a_conn_val.data(),  a_max_flag.data(),   a_max_val.data(),
+        a_write_flag.data(), a_write_val.data(), a_h1_flag.data(),   a_h1_val.data(),
+        a_h2_flag.data(),  a_ua_hdr.data(),     a_endopts.data(),    a_target.data(),
+        nullptr,
+    };
+
+    posix_spawn_file_actions_t actions;
+    if (::posix_spawn_file_actions_init(&actions) != 0) {
         ::close(pipefd[0]);
         ::close(pipefd[1]);
-        if (out_error) *out_error = "Failed to fork curl";
+        if (out_error) *out_error = "Failed to initialize spawn actions";
         return false;
     }
-    if (pid == 0) {
+    ::posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    ::posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    ::posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+    ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    pid_t pid = -1;
+    const int spawn_rc = ::posix_spawnp(&pid, "curl", &actions, nullptr, argv, environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    if (spawn_rc != 0 || pid <= 0) {
         ::close(pipefd[0]);
-        ::dup2(pipefd[1], STDOUT_FILENO);
         ::close(pipefd[1]);
-        std::string ua_hdr = "User-Agent: " + safe_ua;
-        std::string bin = "curl";
-        std::string a1 = "-sSL";
-        std::string a2 = "--connect-timeout";
-        std::string a3 = "5";
-        std::string a4 = "--max-time";
-        std::string a5 = "8";
-        std::string a6 = "-w";
-        std::string a7 = "\n%{http_code}";
-        std::string a8 = "-H";
-        std::string a9 = "Accept: application/vnd.github+json";
-        std::string a10 = "-H";
-        std::string target = url;
-        std::vector<char*> argv = {bin.data(), a1.data(), a2.data(), a3.data(), a4.data(),
-                                   a5.data(),  a6.data(), a7.data(), a8.data(), a9.data(),
-                                   a10.data(), ua_hdr.data(), target.data(), nullptr};
-        ::execvp("curl", argv.data());
-        ::_exit(127);
+        if (out_error) *out_error = "Failed to spawn curl";
+        return false;
     }
 
     ::close(pipefd[1]);
     std::string raw;
     char buf[4096];
     constexpr size_t kMaxBytes = 512U * 1024U;
+    constexpr size_t kMaxCapture = kMaxBytes + 64U; // Leave room for trailing \n%{http_code}.
+    bool truncated = false;
     for (;;) {
         const ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             break;
         }
-        if (raw.size() + static_cast<size_t>(n) <= kMaxBytes) {
+        if (n == 0) {
+            break;
+        }
+        if (raw.size() + static_cast<size_t>(n) <= kMaxCapture) {
             raw.append(buf, static_cast<size_t>(n));
+        } else {
+            truncated = true;
         }
     }
     ::close(pipefd[0]);
 
     int status = 0;
-    (void)::waitpid(pid, &status, 0);
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         if (out_error) *out_error = "Network request failed";
+        return false;
+    }
+    if (truncated) {
+        if (out_error) *out_error = "HTTP response exceeded size limit";
         return false;
     }
 
@@ -480,6 +527,10 @@ bool fetchHttpsUrl(const std::string& url, const std::string& safe_ua, std::stri
     }
     const std::string code_str = trimAscii(raw.substr(nl + 1));
     const std::string body = raw.substr(0, nl);
+    if (body.size() > kMaxBytes) {
+        if (out_error) *out_error = "HTTP response exceeded size limit";
+        return false;
+    }
     if (code_str != "200") {
         if (out_error) {
             if (code_str == "404") *out_error = "No published release yet";
@@ -619,24 +670,55 @@ int compareSemVer(const std::string& a, const std::string& b)
 
 bool isOfficialReleaseUrl(const std::string& url)
 {
-    static const std::string kRelPrefix =
-        std::string("https://github.com/") + kUpdateRepoOwner + "/" + kUpdateRepoName + "/releases";
-    static const std::string kApiPrefix =
-        std::string("https://api.github.com/repos/") + kUpdateRepoOwner + "/" + kUpdateRepoName + "/r";
+    constexpr std::string_view kRelPrefix = "https://github.com/wwek/tef-deck/releases";
+    constexpr std::string_view kApiPrefix =
+        "https://api.github.com/repos/wwek/tef-deck/releases";
 
-    const bool match_rel =
-        url.size() >= kRelPrefix.size() && url.compare(0, kRelPrefix.size(), kRelPrefix) == 0 &&
-        (url.size() == kRelPrefix.size() || url[kRelPrefix.size()] == '/');
-    const bool match_api =
-        url.size() >= kApiPrefix.size() && url.compare(0, kApiPrefix.size(), kApiPrefix) == 0;
+    auto matchesPrefix = [&](std::string_view prefix) -> bool {
+        return url.size() >= prefix.size() &&
+               url.compare(0, prefix.size(), prefix.data(), prefix.size()) == 0 &&
+               (url.size() == prefix.size() || url[prefix.size()] == '/');
+    };
+
+    const bool match_rel = matchesPrefix(kRelPrefix);
+    const bool match_api = matchesPrefix(kApiPrefix);
     if (!match_rel && !match_api) {
         return false;
     }
+
     for (unsigned char ch : url) {
-        if (ch <= 0x20 || ch == 0x7F || ch == '"' || ch == '\'' || ch == '`' || ch == '<' ||
-            ch == '>' || ch == ';') {
+        if (ch <= 0x20 || ch >= 0x7F || ch == '"' || ch == '\'' || ch == '`' || ch == '<' ||
+            ch == '>' || ch == ';' || ch == '\\' || ch == '?' || ch == '#' || ch == '@') {
             return false;
         }
+    }
+
+    // Block path traversal ("..", ".", and percent-encoded dot/slash/backslash/NUL).
+    if (url.find("..") != std::string::npos) {
+        return false;
+    }
+    const std::string lower = toLowerAscii(url);
+    if (lower.find("%2e") != std::string::npos || lower.find("%2f") != std::string::npos ||
+        lower.find("%5c") != std::string::npos || lower.find("%00") != std::string::npos) {
+        return false;
+    }
+
+    const size_t path_start = match_rel ? kRelPrefix.size() : kApiPrefix.size();
+    size_t pos = path_start;
+    while (pos < url.size()) {
+        if (url[pos] == '/') {
+            ++pos;
+            continue;
+        }
+        size_t next = url.find('/', pos);
+        if (next == std::string::npos) {
+            next = url.size();
+        }
+        const std::string_view seg(url.data() + pos, next - pos);
+        if (seg == "." || seg == "..") {
+            return false;
+        }
+        pos = next;
     }
     return true;
 }
@@ -651,10 +733,37 @@ std::string buildMirrorUrl(const std::string& template_str, const std::string& o
         return {};
     }
     for (unsigned char ch : tpl) {
-        if (ch <= 0x20 || ch == 0x7F || ch == '"' || ch == '\'' || ch == '`' || ch == '<' ||
-            ch == '>' || ch == ';') {
+        if (ch <= 0x20 || ch >= 0x7F || ch == '"' || ch == '\'' || ch == '`' || ch == '<' ||
+            ch == '>' || ch == ';' || ch == '\\') {
             return {};
         }
+    }
+    // Validate mirror host authority (no empty host, no userinfo '@', no placeholder in host).
+    const size_t auth_start = 8; // after "https://"
+    size_t auth_end = tpl.find_first_of("/?#", auth_start);
+    if (auth_end == std::string::npos) {
+        auth_end = tpl.size();
+    }
+    const std::string authority = tpl.substr(auth_start, auth_end - auth_start);
+    if (authority.empty() || authority.find('@') != std::string::npos ||
+        authority.find('{') != std::string::npos || authority.find('}') != std::string::npos ||
+        authority.front() == '.' || authority.back() == '.' || authority.front() == '-') {
+        return {};
+    }
+    bool has_dot = false;
+    for (unsigned char ch : authority) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == ':' ||
+                        ch == '[' || ch == ']';
+        if (!ok) {
+            return {};
+        }
+        if (ch == '.') {
+            has_dot = true;
+        }
+    }
+    if (!has_dot && authority != "localhost") {
+        return {};
     }
     if (!isOfficialReleaseUrl(official_url)) {
         return {};
@@ -662,13 +771,16 @@ std::string buildMirrorUrl(const std::string& template_str, const std::string& o
 
     std::string out;
     if (tpl.find("{url}") != std::string::npos || tpl.find("{urlenc}") != std::string::npos) {
+        int placeholders = 0;
         out.reserve(tpl.size() + official_url.size() + 32);
         size_t i = 0;
         while (i < tpl.size()) {
             if (tpl.compare(i, 5, "{url}") == 0) {
+                if (++placeholders > 2) return {};
                 out += official_url;
                 i += 5;
             } else if (tpl.compare(i, 8, "{urlenc}") == 0) {
+                if (++placeholders > 2) return {};
                 out += percentEncodeUrl(official_url);
                 i += 8;
             } else {

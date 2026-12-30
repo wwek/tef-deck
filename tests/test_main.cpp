@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -60,6 +61,22 @@ namespace {
 
 int g_failures = 0;
 int g_checks = 0;
+
+std::string tempTestPath(const char* filename)
+{
+#if defined(_WIN32)
+    const char* tmp = std::getenv("TEMP");
+    if (!tmp || !*tmp) tmp = std::getenv("TMP");
+    if (!tmp || !*tmp) tmp = ".";
+    std::string dir(tmp);
+    if (!dir.empty() && dir.back() != '\\' && dir.back() != '/') {
+        dir.push_back('\\');
+    }
+    return dir + filename;
+#else
+    return std::string("/tmp/") + filename;
+#endif
+}
 
 void check(bool condition, const std::string& name, const std::string& detail = "")
 {
@@ -456,8 +473,13 @@ void testSpectrum()
     }
     check(peak == 4 && peak_mag > 30.0f, "FFT tone bin peak");
 
-    SpectrumAnalyzer analyzer({.fft_size = 1024, .sample_rate = 48000.0f, .waterfall_rows = 8,
-                               .min_db = -120.0f, .max_db = 0.0f});
+    SpectrumConfig spec_cfg;
+    spec_cfg.fft_size = 1024;
+    spec_cfg.sample_rate = 48000.0f;
+    spec_cfg.waterfall_rows = 8;
+    spec_cfg.min_db = -120.0f;
+    spec_cfg.max_db = 0.0f;
+    SpectrumAnalyzer analyzer(spec_cfg);
     std::vector<float> tone(4096);
     for (size_t i = 0; i < tone.size(); ++i) {
         tone[i] = 0.5f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / 48000.0f);
@@ -2618,7 +2640,7 @@ void testCallsignLookup()
 
 void testFavoritesStore()
 {
-    const std::string path = "/tmp/tef_console_favorites_test.json";
+    const std::string path = tempTestPath("tef_console_favorites_test.json");
     std::remove(path.c_str());
     engine::FavoritesStore store;
     std::string cat_id;
@@ -2741,7 +2763,7 @@ void testOperatingModePresets()
 
 void testWavRecorder()
 {
-    const std::string path = "/tmp/tef_console_test.wav";
+    const std::string path = tempTestPath("tef_console_test.wav");
     audio::WavRecorder rec;
     check(rec.start(path, 48000, 2), "WAV recorder start");
     std::vector<float> frames(480 * 2, 0.25f);
@@ -2761,7 +2783,7 @@ void testWavRecorder()
               std::fabs(wav.samples[0] - 0.25f) < 0.001f,
           "WAV reader roundtrip", wav_error);
     std::remove(path.c_str());
-    const std::string bad_path = "/tmp/tef_console_bad.wav";
+    const std::string bad_path = tempTestPath("tef_console_bad.wav");
     {
         std::ofstream bad(bad_path, std::ios::binary | std::ios::trunc);
         bad << "not a wav file";
@@ -2773,7 +2795,7 @@ void testWavRecorder()
 
 void testRecorderGate()
 {
-    const std::string path = "/tmp/tef_console_gate_test.wav";
+    const std::string path = tempTestPath("tef_console_gate_test.wav");
     audio::WavRecorder rec;
     rec.configureGate(true, -20.0, 100.0);
     check(rec.gateEnabled() && std::fabs(rec.gateThresholdDb() + 20.0) < 1e-6 &&
@@ -2953,7 +2975,7 @@ void testAudioPipelineIsolation()
 
 void testAudioPrefs()
 {
-    const std::string path = "/tmp/tef_console_audio_test.cfg";
+    const std::string path = tempTestPath("tef_console_audio_test.cfg");
     std::remove(path.c_str());
     audio::AudioPreferences prefs;
     check(!audio::loadAudioPreferences(path, &prefs) && prefs.input_id.empty() &&
@@ -3035,10 +3057,10 @@ void testScanInteractions()
           "scan frequency snapping to tune step/range");
     std::vector<protocol::ScanPoint> pts = {
         {87000, 10.0}, {87100, 20.0}, {87200, 15.0}};
-    protocol::ScanPoint near;
-    check(nearestScanPoint(pts, 87140.0, &near) && near.freq_khz == 87100U &&
-              nearestScanPoint(pts, 87300.0, &near) && near.freq_khz == 87200U &&
-              !nearestScanPoint({}, 87000.0, &near),
+    protocol::ScanPoint nearest;
+    check(nearestScanPoint(pts, 87140.0, &nearest) && nearest.freq_khz == 87100U &&
+              nearestScanPoint(pts, 87300.0, &nearest) && nearest.freq_khz == 87200U &&
+              !nearestScanPoint({}, 87000.0, &nearest),
           "nearest scan point lookup");
 
     auto transport = std::make_unique<LoopbackTransport>();
@@ -3454,8 +3476,8 @@ void testSha1AndXdrTcpProtocol()
 
 void testServerProfileStore()
 {
-    const std::string path = "/tmp/tef_console_test_servers.json";
-    const std::string export_path = "/tmp/tef_console_test_servers_nopw.json";
+    const std::string path = tempTestPath("tef_console_test_servers.json");
+    const std::string export_path = tempTestPath("tef_console_test_servers_nopw.json");
     std::remove(path.c_str());
     std::remove(export_path.c_str());
 
@@ -4412,7 +4434,7 @@ void testDecodeLogExporterAndAlerts()
               bad_js.find("\"RTTY\"") != std::string::npos,
           "JSON export safely replaces invalid UTF-8 bytes without throwing");
 
-    const std::string tmp_csv = "/tmp/tef_console_test_decode_log.csv";
+    const std::string tmp_csv = tempTestPath("tef_console_test_decode_log.csv");
     std::string err;
     check(logs.exportNow(tmp_csv, engine::DecodeExportFormat::Csv, &err),
           "Atomic CSV export succeeds");
@@ -4421,7 +4443,7 @@ void testDecodeLogExporterAndAlerts()
     engine::AutoSaveConfig as_cfg;
     as_cfg.enabled = true;
     as_cfg.interval_sec = 60;
-    as_cfg.path = "/tmp/tef_console_test_autosave.json";
+    as_cfg.path = tempTestPath("tef_console_test_autosave.json");
     as_cfg.format = engine::DecodeExportFormat::Json;
     logs.setAutoSaveConfig(as_cfg);
     check(logs.pollAutoSave(1000), "Auto-save triggers when dirty");
@@ -4467,10 +4489,10 @@ void testMp3RecordingAndTranscode()
         check(found_sync, std::string(label) + ": contains valid MPEG-1 Layer III frame header");
     };
 
-    const std::string mp3_128 = "/tmp/tef_console_test_128.mp3";
-    const std::string mp3_192 = "/tmp/tef_console_test_192.mp3";
-    const std::string wav_path = "/tmp/tef_console_test_src.wav";
-    const std::string mp3_trans = "/tmp/tef_console_test_trans.mp3";
+    const std::string mp3_128 = tempTestPath("tef_console_test_128.mp3");
+    const std::string mp3_192 = tempTestPath("tef_console_test_192.mp3");
+    const std::string wav_path = tempTestPath("tef_console_test_src.wav");
+    const std::string mp3_trans = tempTestPath("tef_console_test_trans.mp3");
 
     audio::WavRecorder rec;
     check(!rec.start(wav_path, 500000, 2, audio::RecordingFormat::Wav),
@@ -4553,7 +4575,7 @@ void testWefaxSlantAndScheduler()
           "WefaxDecoder::setManualSlantPpm clamps non-finite input to 0");
 
     // Verify zero-dependency PNG export header & chunks.
-    const std::string png_path = "/tmp/tef_console_test_wefax.png";
+    const std::string png_path = tempTestPath("tef_console_test_wefax.png");
     std::string png_err;
     check(engine::saveWefaxImagePng(fixed, png_path, &png_err), "Saves WEFAX grayscale PNG");
     {
@@ -4811,7 +4833,7 @@ void testNetAudioReceiverAndProfiles()
     // 2. ServerProfileStore backward compatibility (legacy JSON without audio_mode/rtp_port)
     //    and round-trip persistence of new fields.
     {
-        const std::string legacy_path = "/tmp/tef_console_legacy_servers.json";
+        const std::string legacy_path = tempTestPath("tef_console_legacy_servers.json");
         {
             std::ofstream out(legacy_path, std::ios::trunc);
             out << "{\"version\":1,\"profiles\":[{\"id\":\"legacy_1\",\"name\":\"Old\","
@@ -4824,7 +4846,7 @@ void testNetAudioReceiverAndProfiles()
               "Legacy server profile JSON loads safely with default audio_mode=none and rtp_port=5004");
         std::remove(legacy_path.c_str());
 
-        const std::string new_path = "/tmp/tef_console_net_audio_servers.json";
+        const std::string new_path = tempTestPath("tef_console_net_audio_servers.json");
         engine::ServerProfile p;
         p.name = "Roof TEF";
         p.host = "192.168.50.10";

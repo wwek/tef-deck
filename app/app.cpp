@@ -751,6 +751,9 @@ void DesktopApp::loadFonts(float dpi_scale)
 
 bool DesktopApp::init(const char* title, int width, int height)
 {
+#if defined(SDL_MAIN_HANDLED)
+    SDL_SetMainReady();
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return false;

@@ -1100,8 +1100,10 @@ static int unpackgrid(uint16_t igrid4, uint8_t ir, char* extra, ftx_field_t* ext
         // Extract 4 symbol grid locator
         if (ir > 0)
         {
-            // In case of ir=1 add an "R " before grid
-            dst = stpcpy(dst, "R ");
+            // In case of ir=1 add an "R " before grid (avoid non-standard POSIX stpcpy on MSVC).
+            dst[0] = 'R';
+            dst[1] = ' ';
+            dst += 2;
         }
 
         uint16_t n = igrid4;

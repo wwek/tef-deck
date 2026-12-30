@@ -7,11 +7,11 @@
 | Feature | Local USB CDC / Serial | XDR TCP (Owner) | XDR TCP (Guest `a1`) |
 | :--- | :---: | :---: | :---: |
 | Tuning, Band, Demod, Bandwidth, AGC, Squelch | ✅ | ✅ | 🔒 Read-only (telemetry live) |
-| Signal S-Meter (dBf), WAM, USN, Stereo | ✅ | ✅ | ✅ |
-| RDS (`PI / PS / RT / PTY / TP / TA / AF`) | ✅ | ✅ | ✅ |
+| Signal S-Meter (`dBf` / `dBµV` 75 Ω / `dBm`), WAM, USN, Stereo | ✅ | ✅ | ✅ |
+| RDS (`PI / PS / RT / PTY / TP / TA / AF / RT+ / ECC / CT`) | ✅ | ✅ | ✅ |
 | Band Scan (`UB / U / UE`) | ✅ | ✅ | 🔒 Blocked |
 | V3 `@` Extensions (`@CAP`, `@MODE`, `@IQ`, `@FMSI`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
-| Local USB UAC 48 kHz Audio Capture | ✅ | Optional local input | Optional local input |
+| 48 kHz Audio Capture & Companion Network Audio | ✅ Local USB UAC | ✅ Local or HTTP Pull / RTP Push (`:5004`) | ✅ Local or HTTP Pull / RTP Push (`:5004`) |
 | Firmware Admin Commands (`WI/WF/NP/RI/...`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
 
 ## Built-In Digital Decoders (10 Modes)
@@ -47,6 +47,9 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 | **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
 
 ### Audio-Only Mode & Extras
+- **40 kHz Complex IQ SDR**: Stereo 48 kHz I/Q input drives a ±20 kHz complex FFT waterfall and click-to-tune software quadrature demodulator (**USB / LSB / CW / AM / SAM**), routing clean audio to monitor playback, recording, and all 10 digital decoders.
+- **Companion Network Audio**: Supports both **HTTP Pull** (WAV/PCM16, chunked transfer) and **RTP/UDP Push** (48 kHz big-endian L16, default port `5004`), sharing the full downstream DSP/decoder/recorder pipeline.
+- **Signal Units & Advanced RDS**: Switchable **`dBf` / `dBµV` (75 Ω: `dBf - 11.2`) / `dBm` (`dBf - 120.0`)** across S-Meter and Band Scan, plus RDS **RT+** (Title/Artist/Station/Programme), **ECC** (DXCC Entity/Region), and **CT** (UTC/local broadcast clock).
 - **Audio-Only Mode**: Works with any standalone TEF6686 / shortwave / VHF receiver via 3.5 mm Line-In or USB sound card (no serial/XDR connection required).
 - **Recording Formats**: Lossless **WAV (PCM16 48 kHz)** or **MP3 (128 / 192 kbps CBR)** via vendored LGPL-2.0 `shine` (zero external DLLs/dylibs).
 - **Offline Radio Map**: Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + FT8/WSPR great-circle arcs + APRS trails/weather/messages (`DXCC Entity / Region` terminology).

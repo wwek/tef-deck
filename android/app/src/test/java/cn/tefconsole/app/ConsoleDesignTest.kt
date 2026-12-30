@@ -36,4 +36,15 @@ class ConsoleDesignTest {
         assertNull(parseFrequencyInputToHz("", "FM"))
         assertNull(parseFrequencyInputToHz("abc", "FM"))
     }
+
+    @Test
+    fun convertSignalFromDbfUsesStandardFmDx75OhmReference() {
+        assertEquals(60.0, convertSignalFromDbf(60.0, 0), 1e-6)
+        assertEquals(48.8, convertSignalFromDbf(60.0, 1), 1e-6)
+        assertEquals(-60.0, convertSignalFromDbf(60.0, 2), 1e-6)
+        assertEquals(0.0, convertSignalFromDbf(Double.NaN, 1), 1e-6)
+        assertEquals("dBf", signalUnitLabel(0))
+        assertEquals("dB\u00B5V", signalUnitLabel(1))
+        assertEquals("dBm", signalUnitLabel(2))
+    }
 }

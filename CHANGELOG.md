@@ -9,43 +9,40 @@ Releases are grouped by capability so radio operators can see what changed at a 
 
 ## [Unreleased]
 
-### Overview
-- Preparing the first multi-platform early preview release (`macOS`, `Windows`, `Linux`, and `Android 7.0+`) with automated GitHub Releases packaging and in-app update checks.
-
-### XDR-GTK TCP & Remote Control
-- Cross-platform `poll()` TCP transport with SHA-1 challenge-response authentication (`salt + password`), owner/guest read-only handling (`a0`/`a1`), online user counts (`o<auth>,<guest>`), RTT & stall monitoring, and exponential backoff auto-reconnect.
-- **Companion Network Audio (HTTP Pull + RTP/UDP Push)**: Native receiver supporting streaming HTTP WAV/PCM16 pull (including `Transfer-Encoding: chunked`) and firmware-aligned 48 kHz L16 big-endian RTP/UDP push (`:5004`), feeding directly into monitor playback, WAV/MP3 recording, 40 kHz IQ SDR, spectrum/waterfall, and all 10 digital decoders.
-- Multi-server profile management with per-server companion audio settings (`None / HTTP Pull / RTP Push`, URL, RTP port), strict credential redaction in logs, and safe password-stripped export.
-
-### Desktop Workbench (`macOS / Windows / Linux`)
-- Precision hardware instrument UI redesign with HiDPI Retina rendering, Dark & Light themes, English / Chinese toggle, 24-segment dBf S-Meter + WAM/USN telemetry, interactive spectrum/waterfall, band scan, RDS history, and favorites.
-- Non-blocking background connection worker (`conn_worker_`) so connect/disconnect never freezes OpenGL rendering.
-- In-app GitHub Releases update checker (24h auto-check throttle, **Skip this version**, manual check in **About**).
-
-### Android (`7.0+ / API 24–35`)
-- Adaptive single-hand phone layout (persistent thumb tuning dock) and tablet dual-column console with 5-language UI (EN / 简 / 繁 / 日 / 韩).
-- Unified USB OTG + XDR TCP Connection Hub, **Android Keystore (`AES-256-GCM`)** encrypted password vault (`allowBackup=false`), Android 14/15 FGS `onTimeout` compliance, and JNI UTF-16 conversion for safe emoji handling.
-- In-app GitHub Releases update check in **Settings → Updates & About**.
-
-### Digital Decoders, Audio & Offline Radio Map
-- **40 kHz Complex IQ SDR Engine** (Desktop & Android): 2048-point complex FFT + Hann window + FFTShift spanning **±20 kHz** with click/tap-to-tune software quadrature demodulation (**USB / LSB / CW / AM / SAM**), > 45 dB image rejection, Swap I/Q, DC removal, and seamless routing into monitor playback, recording, and all 10 digital decoders.
-- **Signal Level Units & Advanced RDS (RT+ / ECC / CT)**: One-click persistent switching across **`dBf` / `dBµV` (75 Ω: `dBf - 11.2`) / `dBm` (`dBf - 120.0`)** on S-Meter and Band Scan axes, plus full RDS Group 1A **ECC** (DXCC Entity / Region lookup), Group 3A + ODA **RT+** (Title / Artist / Album / Station / Programme), and Group 4A **CT** (MJD UTC & local clock time).
-- **Offline Radio Contact & APRS Map** (Desktop & Android): Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + great-circle FT8/WSPR arcs + APRS station trails, weather, and messages using standard `DXCC Entity / Region` terminology.
-- **Unified Decode Log Exporter & Alerts**: One-click structured **TXT / CSV (RFC 4180 + spreadsheet formula-injection safe) / JSON** export, non-blocking background auto-save (`Off / 1m / 5m / 15m`), custom case-insensitive keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
-- **Zero-Dependency MP3 Recording**: Direct streaming **MP3 (128 / 192 kbps CBR)** recording alongside lossless **WAV PCM16** (and WAV-to-MP3 transcoding) via vendored LGPL-2.0 `shine`.
-- **WEFAX Auto-Slant Correction & UTC Scheduler**: Automatic horizontal correlation slant estimation + manual PPM fine-tuning, zero-dependency grayscale PNG export, and midnight-safe UTC reception scheduling.
-- **Audio-Only Mode & Decoder Parameter Guide**: Documented standalone 3.5 mm Line-In / USB sound card workflow (no serial mod required) and per-decoder recommended demod/bandwidth/level settings across all 5 READMEs and `docs/CAPABILITIES*.md`.
-
-### Upgrade & Installation Notes
-- Verify downloaded packages against `SHA256SUMS.txt` on the GitHub Release page.
-- Remote XDR TCP carries plaintext TCP without TLS; always tunnel remote access over Tailscale, WireGuard/VPN, or SSH (see [SECURITY.md](SECURITY.md)).
+- Ongoing early-preview hardware validation and community feedback improvements.
 
 ---
 
-## [0.1.0] - Early Preview Template
+## [0.1.0-alpha.1] - 2026-12-30
 
 ### Overview
-- Initial standalone repository split from the firmware monorepo with full Git history preserved.
+- First multi-platform early preview release of **TEF Deck** for **macOS (arm64)**, **Windows (x64)**, **Linux (x86_64)**, and **Android 7.0+ (API 24–35, arm64-v8a)**.
+- Strictly **RX-Only** (receive-only broadcast & amateur radio companion console; no RF transmit, no decryption, no hardcoded public servers).
 
-### Install & Updates
-- Multi-platform release pipeline publishing `macOS arm64 (.zip)`, `Windows x64 (.zip)`, `Linux x86_64 (.tar.gz)`, `Android 7.0+ arm64-v8a (.apk)`, and `SHA256SUMS.txt`.
+### Dual-Platform Precision UI (`Desktop & Android 7.0+`)
+- **Desktop Workbench (`macOS / Windows / Linux`)**: Hardware-instrument UI with HiDPI Retina rendering, Dark & Light themes, English / Chinese toggle, 24-segment S-Meter + WAM/USN meters, interactive spectrum/waterfall, band scan, RDS panel, and favorites.
+- **Android 7.0+ App (`API 24–35`)**: Adaptive single-hand phone layout with persistent thumb tuning dock, dual-column tablet layout, 5-language UI (English / 简体中文 / 繁體中文 / 日本語 / 한국어), Android Keystore (`AES-256-GCM`) encrypted server password vault, and Android 14/15 foreground service compliance.
+
+### XDR-GTK TCP Remote Control & Companion Network Audio
+- **XDR-GTK / `xdrd` TCP Transport**: Non-blocking `poll()` TCP client with SHA-1 authentication (`salt + password`), owner/guest read-only mode (`a0`/`a1`), online user counts, RTT & stall detection, multi-server profile manager, strict log redaction, and exponential-backoff auto-reconnect.
+- **Companion Network Audio (HTTP Pull + RTP/UDP Push)**: Built-in receiver for streaming HTTP WAV/PCM16 pull (including `Transfer-Encoding: chunked`) and 48 kHz L16 big-endian RTP/UDP push (default port `5004`), feeding directly into monitor playback, WAV/MP3 recording, 40 kHz IQ SDR, waterfall, and all 10 digital decoders.
+
+### 40 kHz Complex IQ SDR Engine
+- **±20 kHz Complex FFT Waterfall & Click-to-Tune**: Real-time 2048-point complex FFT + Hann window + FFTShift spanning **40 kHz** bandwidth on both Desktop and Android.
+- **Software Quadrature Demodulator**: Zero-latency click/tap soft tuning across **USB / LSB / CW / AM / SAM** (> 45 dB USB/LSB image rejection), Swap I/Q, center DC removal, and direct routing into speaker monitor, recording, and all 10 built-in decoders.
+
+### Signal Units & Advanced RDS (`RT+ / ECC / CT`)
+- **Switchable Signal Units**: One-click persistent switching across **`dBf`**, **`dBµV` (75 Ω: `dBf - 11.2`)**, and **`dBm` (`dBf - 120.0`)** on the S-Meter and Band Scan axes.
+- **Advanced RDS Decoding**: Group 1A **ECC** (DXCC Entity / Region resolution), Group 3A + ODA **RT+** (Title / Artist / Album / Station / Programme extraction), and Group 4A **CT** (MJD UTC and local broadcast clock time).
+
+### Offline Radio Map, MP3 Recording, WEFAX & Decode Logs
+- **Offline Radio Contact & APRS Map**: Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders), Maidenhead grid, real-time solar Grayline, FT8/WSPR great-circle arcs, and APRS station trails, weather, and messages (`DXCC Entity / Region` terminology).
+- **Zero-Dependency MP3 & WAV Recording**: Direct streaming **MP3 (128 / 192 kbps CBR)** via vendored LGPL-2.0 `shine` alongside lossless **WAV PCM16** (48 kHz stereo) with optional squelch-gate recording.
+- **WEFAX Auto-Slant & UTC Scheduler**: Automatic horizontal slant estimation + manual PPM fine-tuning, zero-dependency PNG export, and cross-midnight UTC reception scheduler.
+- **Unified Decode Logs & Alerts**: Structured **TXT / CSV (RFC 4180 + formula-injection safe) / JSON** export, non-blocking background auto-save (`Off / 1m / 5m / 15m`), keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
+- **Audio-Only Mode**: Works standalone with any TEF6686 / shortwave / VHF receiver via 3.5 mm Line-In or USB sound card without serial hardware modification.
+
+### In-App Update Checks & Installation Notes
+- Built-in GitHub Releases update checker on Desktop (**About**) and Android (**Settings → Updates & About**) with official URL allowlist, optional HTTPS mirror fallback, and mandatory `SHA256SUMS.txt` verification.
+- This early preview Android APK is signed with a preview debug key (`-debug-signed.apk`); future stable releases will use a dedicated release signing key.
+- Remote XDR TCP carries plaintext TCP without TLS; always tunnel remote access over Tailscale, WireGuard/VPN, or SSH (see [SECURITY.md](SECURITY.md)).

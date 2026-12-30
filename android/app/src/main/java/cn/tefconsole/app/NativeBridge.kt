@@ -35,7 +35,16 @@ object NativeBridge {
     external fun nativeSetMonitorVolume(handle: Long, volume: Float): Boolean
     external fun nativeClearDecoder(handle: Long)
     external fun nativeStartRecording(handle: Long, path: String): Boolean
+    external fun nativeStartRecordingFormat(handle: Long, path: String, format: Int): Boolean
     external fun nativeStopRecording(handle: Long): Boolean
+    external fun nativeConfigureWefaxSlant(handle: Long, autoSlant: Boolean, manualSlantPpm: Double): Boolean
+    external fun nativeSetHomeGrid(handle: Long, grid: String): Boolean
+    external fun nativeClearRadioMap(handle: Long)
+    external fun nativeMapCoastlinesJson(): String
+    external fun nativeMapSnapshotJson(handle: Long): String
+    external fun nativeSetAlertConfig(handle: Long, keywordsCsv: String, navtexUrgent: Boolean)
+    external fun nativeSetAutoSaveConfig(handle: Long, enabled: Boolean, intervalSec: Int, path: String, format: Int)
+    external fun nativeExportDecodeLogs(handle: Long, path: String, format: Int)
     external fun nativeSnapshotJson(handle: Long): String
     external fun nativeSetScanMaxHold(handle: Long, enabled: Boolean)
     external fun nativeStartScan(handle: Long, fromKhz: Int, toKhz: Int, stepKhz: Int, bwHz: Int, repeat: Boolean): Boolean

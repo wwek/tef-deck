@@ -210,6 +210,13 @@
     <string name="tab_scan">頻譜掃描</string>
     <string name="tab_audio">音訊與解碼</string>
     <string name="tab_rds">RDS</string>
+    <string name="tab_map">地圖</string>
+    <string name="map_title">離線通聯地圖</string>
+    <string name="map_compliance_caption">純自然海岸線 · Maidenhead 網格 · 晨昏線 · DXCC 實體/地區（無政治國界）</string>
+    <string name="map_qth_hint">本台網格（如 OM91）</string>
+    <string name="map_set_qth">設 QTH</string>
+    <string name="map_stats_summary">通聯: %1$d · APRS: %2$d · 訊息: %3$d</string>
+    <string name="alert_keywords_hint">告警關鍵字（逗號分隔）</string>
     <string name="favorites_title">收藏與快捷台</string>
     <string name="action_save_favorite">+ 收藏</string>
     <string name="step_label">步進 %1$s</string>

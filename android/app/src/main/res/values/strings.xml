@@ -209,8 +209,15 @@
 
     <!-- Commercial UI & DX -->
     <string name="tab_scan">Scan</string>
-    <string name="tab_audio">Audio &amp; Decode</string>
+    <string name="tab_audio">Decode</string>
     <string name="tab_rds">RDS</string>
+    <string name="tab_map">Map</string>
+    <string name="map_title">Offline Radio Map</string>
+    <string name="map_compliance_caption">Natural coastlines · Maidenhead grid · Grayline · DXCC Entity/Region (no political borders)</string>
+    <string name="map_qth_hint">QTH Grid (e.g. OM91)</string>
+    <string name="map_set_qth">Set QTH</string>
+    <string name="map_stats_summary">Contacts: %1$d · APRS: %2$d · Msgs: %3$d</string>
+    <string name="alert_keywords_hint">Alert keywords (CSV)</string>
     <string name="favorites_title">Favorites &amp; presets</string>
     <string name="action_save_favorite">+ Save</string>
     <string name="step_label">Step %1$s</string>

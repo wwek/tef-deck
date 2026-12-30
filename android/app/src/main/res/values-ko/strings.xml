@@ -210,6 +210,13 @@
     <string name="tab_scan">스캔</string>
     <string name="tab_audio">오디오 및 디코드</string>
     <string name="tab_rds">RDS</string>
+    <string name="tab_map">지도</string>
+    <string name="map_title">오프라인 무선 지도</string>
+    <string name="map_compliance_caption">자연 해안선 · Maidenhead 그리드 · 그레이라인 · DXCC 엔티티/지역 (국경선 없음)</string>
+    <string name="map_qth_hint">자국 그리드 (예: PM37)</string>
+    <string name="map_set_qth">QTH 설정</string>
+    <string name="map_stats_summary">교신: %1$d · APRS: %2$d · 메시지: %3$d</string>
+    <string name="alert_keywords_hint">알림 키워드 (쉼표 구분)</string>
     <string name="favorites_title">즐겨찾기 및 프리셋</string>
     <string name="action_save_favorite">+ 저장</string>
     <string name="step_label">스텝 %1$s</string>

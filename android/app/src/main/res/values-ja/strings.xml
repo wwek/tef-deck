@@ -210,6 +210,13 @@
     <string name="tab_scan">スキャン</string>
     <string name="tab_audio">音声とデコード</string>
     <string name="tab_rds">RDS</string>
+    <string name="tab_map">地図</string>
+    <string name="map_title">オフライン無線マップ</string>
+    <string name="map_compliance_caption">自然海岸線 · Maidenhead グリッド · グレイライン · DXCC エンティティ/地域（国境線なし）</string>
+    <string name="map_qth_hint">自局グリッド (例: PM95)</string>
+    <string name="map_set_qth">QTH設定</string>
+    <string name="map_stats_summary">交信: %1$d · APRS: %2$d · メッセージ: %3$d</string>
+    <string name="alert_keywords_hint">アラートキーワード (カンマ区切り)</string>
     <string name="favorites_title">お気に入り・プリセット</string>
     <string name="action_save_favorite">+ 保存</string>
     <string name="step_label">ステップ %1$s</string>

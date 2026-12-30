@@ -98,7 +98,13 @@ private class ConsoleUiState {
     var freqText by mutableStateOf("87.50")
     var selectedMode by mutableStateOf(0)
     var decoderIndex by mutableStateOf(0)
-    var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=RDS
+    var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=Map, 3=RDS
+    var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
+    var alertKeywords by mutableStateOf("")
+    var navtexUrgentAlert by mutableStateOf(true)
+    var decodeAutoSaveIdx by mutableStateOf(0) // 0=Off, 1=1m, 2=5m, 3=15m
+    var wefaxAutoSlant by mutableStateOf(true)
+    var wefaxManualSlantPpm by mutableStateOf(0f)
     var scanFrom by mutableStateOf("87500")
     var scanTo by mutableStateOf("108000")
     var scanStep by mutableStateOf("100")
@@ -493,13 +499,13 @@ class MainActivity : ComponentActivity() {
         sessionService?.stopAudio()
     }
 
-    private fun startRecording() {
+    private fun startRecording(format: Int = 0) {
         val service = sessionService
         if (service == null) {
             showFeedback(getString(R.string.msg_service_not_ready), isError = true)
             return
         }
-        if (!service.startRecording()) {
+        if (!service.startRecording(format)) {
             showFeedback(service.statusMessage, isError = true)
         }
     }
@@ -516,7 +522,8 @@ class MainActivity : ComponentActivity() {
             showFeedback(getString(R.string.msg_no_recording_share), isError = true)
             return
         }
-        shareFile(file, "audio/wav", "Share recording")
+        val mime = if (file.name.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "audio/wav"
+        shareFile(file, mime, "Share recording")
     }
 
     private fun shareFile(file: File, mime: String, chooserTitle: String) {
@@ -574,9 +581,10 @@ class MainActivity : ComponentActivity() {
         }
         try {
             if (Build.VERSION.SDK_INT >= 29) {
+                val recMime = if (file.name.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "audio/wav"
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
-                    put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+                    put(MediaStore.Audio.Media.MIME_TYPE, recMime)
                     put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/TefConsole")
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
@@ -808,6 +816,10 @@ class MainActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             AudioCard(ui)
+                            RadioMapCard(
+                                service = sessionService,
+                                onFeedback = { msg, err -> showFeedback(msg, err) },
+                            )
                             RdsDetailCard(ui = ui, readOnly = readOnly)
                             DiagnosticsLink(onClick = { showLogs = true })
                             Spacer(Modifier.height(4.dp))
@@ -835,6 +847,7 @@ class MainActivity : ComponentActivity() {
                             options = listOf(
                                 stringResource(R.string.tab_scan),
                                 stringResource(R.string.tab_audio),
+                                stringResource(R.string.tab_map),
                                 stringResource(R.string.tab_rds),
                             ),
                             selectedIndex = ui.activeTab,
@@ -843,6 +856,10 @@ class MainActivity : ComponentActivity() {
                         when (ui.activeTab) {
                             0 -> ScanCard(ui = ui, readOnly = readOnly)
                             1 -> AudioCard(ui)
+                            2 -> RadioMapCard(
+                                service = sessionService,
+                                onFeedback = { msg, err -> showFeedback(msg, err) },
+                            )
                             else -> RdsDetailCard(ui = ui, readOnly = readOnly)
                         }
                         DiagnosticsLink(onClick = { showLogs = true })
@@ -1804,8 +1821,16 @@ class MainActivity : ComponentActivity() {
                     }
                     SecondaryButton(
                         text = stringResource(if (recording) R.string.action_stop_recording else R.string.action_start_recording),
-                        onClick = { if (recording) stopRecording() else startRecording() },
+                        onClick = { if (recording) stopRecording() else startRecording(ui.recordingFormat) },
                         height = 36.dp,
+                    )
+                }
+                if (!recording) {
+                    Spacer(Modifier.height(6.dp))
+                    SegmentedToggle(
+                        options = listOf("WAV", "MP3 128k", "MP3 192k"),
+                        selectedIndex = ui.recordingFormat,
+                        onSelect = { ui.recordingFormat = it },
                     )
                 }
                 if (hasRecording && !recording) {
@@ -1858,6 +1883,106 @@ class MainActivity : ComponentActivity() {
                 }
                 val decoderText = decoder?.optString("text", "") ?: ""
                 val fwText = decoder?.optString("firmware_text", "") ?: ""
+                val alertCount = decoder?.optLong("alert_count", 0L) ?: 0L
+                val lastAlert = decoder?.optString("last_alert", "") ?: ""
+                if (ui.decoderIndex == 9) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SecondaryButton(
+                            text = if (ui.wefaxAutoSlant) "Slant: Auto" else "Slant: Manual",
+                            onClick = {
+                                ui.wefaxAutoSlant = !ui.wefaxAutoSlant
+                                sessionService?.configureWefaxSlant(ui.wefaxAutoSlant, ui.wefaxManualSlantPpm.toDouble())
+                            },
+                            selected = ui.wefaxAutoSlant,
+                            height = 32.dp,
+                        )
+                        Text(
+                            "${ui.wefaxManualSlantPpm.toInt()} ppm",
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Slider(
+                            value = ui.wefaxManualSlantPpm,
+                            onValueChange = {
+                                ui.wefaxManualSlantPpm = it
+                                sessionService?.configureWefaxSlant(ui.wefaxAutoSlant, it.toDouble())
+                            },
+                            valueRange = -2000f..2000f,
+                            colors = consoleSliderColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf("TXT" to 0, "CSV" to 1, "JSON" to 2).forEach { (label, fmt) ->
+                        SecondaryButton(
+                            text = label,
+                            onClick = {
+                                val f = sessionService?.exportDecodeLogs(fmt)
+                                if (f != null) showFeedback("Export queued: ${f.name}", isError = false)
+                            },
+                            height = 32.dp,
+                        )
+                    }
+                    val autoLabels = listOf("Auto:Off", "1m", "5m", "15m")
+                    val autoSecs = listOf(0, 60, 300, 900)
+                    SecondaryButton(
+                        text = autoLabels[ui.decodeAutoSaveIdx.coerceIn(0, 3)],
+                        onClick = {
+                            ui.decodeAutoSaveIdx = (ui.decodeAutoSaveIdx + 1) % 4
+                            val sec = autoSecs[ui.decodeAutoSaveIdx]
+                            sessionService?.setAutoSaveConfig(sec > 0, sec, 2)
+                        },
+                        selected = ui.decodeAutoSaveIdx > 0,
+                        height = 32.dp,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = ui.alertKeywords,
+                        onValueChange = {
+                            ui.alertKeywords = it
+                            sessionService?.setAlertConfig(it, ui.navtexUrgentAlert)
+                        },
+                        label = { Text(stringResource(R.string.alert_keywords_hint), fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryButton(
+                        text = "NAVTEX!",
+                        onClick = {
+                            ui.navtexUrgentAlert = !ui.navtexUrgentAlert
+                            sessionService?.setAlertConfig(ui.alertKeywords, ui.navtexUrgentAlert)
+                        },
+                        selected = ui.navtexUrgentAlert,
+                        height = 38.dp,
+                    )
+                }
+                if (alertCount > 0L && lastAlert.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "ALERT ($alertCount): $lastAlert",
+                        color = ConsoleColors.Danger,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
                 val combined = (decoderText + if (fwText.isNotEmpty()) "\n@DEC: $fwText" else "").trim()
                 if (combined.isNotEmpty() || ui.decoderIndex != 0) {
                     Spacer(Modifier.height(8.dp))

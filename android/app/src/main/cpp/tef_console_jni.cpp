@@ -3,9 +3,12 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/decode_log_exporter.h"
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
+#include "tefconsole/engine/radio_map.h"
 #include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/queue_transport.h"
 #include "tefconsole/protocol/protocol.h"
 
@@ -15,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -31,6 +35,9 @@ struct AndroidSession {
     tefconsole::dsp::SpectrumAnalyzer spectrum;
     tefconsole::decode::DecoderEngine decoders;
     tefconsole::audio::WavRecorder recorder;
+    tefconsole::engine::RadioMapStore radio_map;
+    tefconsole::engine::DecodeLogStore decode_logs;
+    tefconsole::engine::WefaxScheduler wefax_scheduler;
     tefconsole::audio::AudioPipeline pipeline {48000, 2, 4};
     std::shared_ptr<tefconsole::io::QueueTransport> transport;
     std::mutex transport_mutex;
@@ -38,6 +45,10 @@ struct AndroidSession {
     tefconsole::engine::ServerProfileStore servers;
     std::string storage_dir;
     std::mutex store_mutex;
+    size_t seen_ft8_count = 0;
+    size_t seen_wspr_count = 0;
+    uint64_t seen_aprs_frames = 0;
+    size_t seen_navtex_count = 0;
     struct DecoderConfig {
         double cw_tone_hz = 700.0;
         double cw_wpm = 20.0;
@@ -54,6 +65,8 @@ struct AndroidSession {
         bool navtex_auto_tone = true;
         bool navtex_invert = false;
         int wefax_lpm = 120;
+        bool wefax_auto_slant = true;
+        double wefax_manual_slant_ppm = 0.0;
     } decoder_cfg;
     std::atomic<float> audio_level_dbfs {-120.0f};
     std::atomic<uint64_t> audio_frames {0};
@@ -507,6 +520,63 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     if (session->recorder.isRecording()) {
         (void)session->recorder.writeFrames(captured.data(), captured_frames);
     }
+
+    // Ingest new structured decode events into offline radio map & decode log exporter.
+    const uint64_t now_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    const auto rs = session->controller.snapshot();
+    const uint64_t freq_hz =
+        rs.freq_hz > 0 ? rs.freq_hz : static_cast<uint64_t>(rs.freq_khz) * 1000ULL;
+
+    const auto& ft8_msgs = session->decoders.ft8().messages();
+    if (ft8_msgs.size() < session->seen_ft8_count) session->seen_ft8_count = 0;
+    while (session->seen_ft8_count < ft8_msgs.size()) {
+        const auto& m = ft8_msgs[session->seen_ft8_count++];
+        session->radio_map.ingestFt8(m, freq_hz, now_ms);
+        session->decode_logs.addEntry("FT8", freq_hz, m.text, m.from, m.grid, 0, now_ms);
+    }
+    const auto& wspr_res = session->decoders.wspr().results();
+    if (wspr_res.size() < session->seen_wspr_count) session->seen_wspr_count = 0;
+    while (session->seen_wspr_count < wspr_res.size()) {
+        const auto& r = wspr_res[session->seen_wspr_count++];
+        session->radio_map.ingestWspr(r, freq_hz, now_ms);
+        session->decode_logs.addEntry(
+            "WSPR", freq_hz, r.callsign + " " + r.locator + " " + std::to_string(r.power_dbm) + " dBm",
+            r.callsign, r.locator, 0, now_ms);
+    }
+    const uint64_t aprs_ok = session->decoders.aprs().framesOk();
+    if (aprs_ok < session->seen_aprs_frames) session->seen_aprs_frames = 0;
+    if (aprs_ok > session->seen_aprs_frames) {
+        session->seen_aprs_frames = aprs_ok;
+        const auto& pkt = session->decoders.aprs().lastPacket();
+        session->radio_map.ingestAprs(pkt, freq_hz, now_ms);
+        session->decode_logs.addEntry("APRS", freq_hz, pkt.src + ">" + pkt.dest + ":" + pkt.info,
+                                      pkt.src, "", 0, now_ms);
+    }
+    const auto& nav_msgs = session->decoders.navtex().messages();
+    if (nav_msgs.size() < session->seen_navtex_count) session->seen_navtex_count = 0;
+    while (session->seen_navtex_count < nav_msgs.size()) {
+        const auto& m = nav_msgs[session->seen_navtex_count++];
+        session->decode_logs.addEntry(
+            "NAVTEX", freq_hz, "ZCZC " + m.station + std::string(1, m.type) + m.serial + " " + m.body,
+            m.station, "", m.type, now_ms);
+    }
+    const auto active_mode = session->decoders.activeMode();
+    if (active_mode != tefconsole::decode::DecoderMode::Off &&
+        active_mode != tefconsole::decode::DecoderMode::FT8 &&
+        active_mode != tefconsole::decode::DecoderMode::WSPR &&
+        active_mode != tefconsole::decode::DecoderMode::APRS &&
+        active_mode != tefconsole::decode::DecoderMode::NAVTEX) {
+        for (const auto& line : session->decoders.takeLines()) {
+            if (!line.empty()) {
+                session->decode_logs.addEntry(tefconsole::decode::decoderModeName(active_mode),
+                                              freq_hz, line, "", "", 0, now_ms);
+            }
+        }
+    }
+    (void)session->decode_logs.pollAutoSave(now_ms / 1000ULL);
     session->audio_frames.fetch_add(static_cast<uint64_t>(captured_frames));
 }
 
@@ -582,7 +652,204 @@ Java_cn_tefconsole_app_NativeBridge_nativeStartRecording(JNIEnv* env, jobject, j
     }
     const std::string file_path = jstringToUtf8(env, path);
     std::lock_guard<std::mutex> lock(session->audio_mutex);
-    return session->recorder.start(file_path, 48000, 2) ? JNI_TRUE : JNI_FALSE;
+    return session->recorder.start(file_path, 48000, 2, tefconsole::audio::RecordingFormat::Wav)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStartRecordingFormat(JNIEnv* env, jobject, jlong handle,
+                                                                jstring path, jint format)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const std::string file_path = jstringToUtf8(env, path);
+    const auto fmt = static_cast<tefconsole::audio::RecordingFormat>(
+        std::clamp<int>(static_cast<int>(format), 0, 2));
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    return session->recorder.start(file_path, 48000, 2, fmt) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureWefaxSlant(JNIEnv*, jobject, jlong handle,
+                                                               jboolean auto_slant,
+                                                               jdouble manual_slant_ppm)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const bool en = (auto_slant == JNI_TRUE);
+    const double ppm = std::clamp(static_cast<double>(manual_slant_ppm), -3500.0, 3500.0);
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.wefax_auto_slant = en;
+    session->decoder_cfg.wefax_manual_slant_ppm = ppm;
+    session->decoders.configureWefaxSlant(en, ppm);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetHomeGrid(JNIEnv* env, jobject, jlong handle,
+                                                       jstring grid)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    return session->radio_map.setHomeGrid(jstringToUtf8(env, grid)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeClearRadioMap(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->radio_map.clear();
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeMapCoastlinesJson(JNIEnv* env, jobject)
+{
+    json arr = json::array();
+    for (const auto& feat : tefconsole::engine::naturalCoastlines()) {
+        json pts = json::array();
+        for (size_t i = 0; i < feat.count; ++i) {
+            pts.push_back({feat.points[i].lat, feat.points[i].lon});
+        }
+        arr.push_back({{"id", feat.id}, {"closed", feat.closed}, {"pts", std::move(pts)}});
+    }
+    return utf8ToJstring(env, arr.dump());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeMapSnapshotJson(JNIEnv* env, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return utf8ToJstring(env, "{}");
+    }
+    const auto snap = session->radio_map.snapshot();
+    json root;
+    root["home_grid"] = snap.home_grid;
+    root["home_lat"] = snap.home.lat;
+    root["home_lon"] = snap.home.lon;
+    root["has_home"] = snap.has_home;
+
+    const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count();
+    const auto term = tefconsole::engine::computeSolarTerminator(now_sec, 48);
+    root["subsolar_lat"] = term.subsolar_lat;
+    json term_pts = json::array();
+    for (const auto& p : term.curve) {
+        term_pts.push_back({p.lat, p.lon});
+    }
+    root["terminator"] = std::move(term_pts);
+
+    json contacts = json::array();
+    for (const auto& c : snap.contacts) {
+        contacts.push_back({
+            {"mode", c.mode},
+            {"callsign", c.callsign},
+            {"grid", c.grid},
+            {"dxcc_entity", c.dxcc_entity},
+            {"lat", c.lat},
+            {"lon", c.lon},
+            {"distance_km", c.distance_km},
+            {"bearing_deg", c.bearing_deg},
+            {"snr_db", c.snr_db},
+            {"summary", c.summary},
+        });
+    }
+    root["contacts"] = std::move(contacts);
+
+    json stations = json::array();
+    for (const auto& st : snap.aprs_stations) {
+        json trk = json::array();
+        for (const auto& p : st.track) {
+            trk.push_back({p.lat, p.lon});
+        }
+        json wx = {
+            {"valid", st.weather.valid},
+            {"has_temp_c", st.weather.has_temp_c},
+            {"temp_c", st.weather.temp_c},
+            {"has_humidity", st.weather.has_humidity},
+            {"humidity", st.weather.humidity},
+            {"has_pressure_hpa", st.weather.has_pressure_hpa},
+            {"pressure_hpa", st.weather.pressure_hpa},
+            {"has_wind_gust_kmh", st.weather.has_wind_gust_kmh},
+            {"wind_gust_kmh", st.weather.wind_gust_kmh},
+        };
+        stations.push_back({
+            {"callsign", st.callsign},
+            {"grid", st.grid},
+            {"dxcc_entity", st.dxcc_entity},
+            {"lat", st.lat},
+            {"lon", st.lon},
+            {"distance_km", st.distance_km},
+            {"bearing_deg", st.bearing_deg},
+            {"comment", st.comment},
+            {"weather", std::move(wx)},
+            {"track", std::move(trk)},
+        });
+    }
+    root["aprs_stations"] = std::move(stations);
+
+    json msgs = json::array();
+    for (const auto& m : snap.aprs_messages) {
+        msgs.push_back({{"from", m.from}, {"to", m.to}, {"text", m.text}});
+    }
+    root["aprs_messages"] = std::move(msgs);
+    return utf8ToJstring(env, root.dump());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetAlertConfig(JNIEnv* env, jobject, jlong handle,
+                                                          jstring keywords_csv,
+                                                          jboolean navtex_urgent)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    tefconsole::engine::DecodeAlertConfig cfg;
+    cfg.keywords_csv = jstringToUtf8(env, keywords_csv);
+    cfg.navtex_urgent_alert = (navtex_urgent == JNI_TRUE);
+    session->decode_logs.setAlertConfig(cfg);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetAutoSaveConfig(JNIEnv* env, jobject, jlong handle,
+                                                             jboolean enabled, jint interval_sec,
+                                                             jstring path, jint format)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    tefconsole::engine::AutoSaveConfig cfg;
+    cfg.enabled = (enabled == JNI_TRUE);
+    cfg.interval_sec = std::max(0, static_cast<int>(interval_sec));
+    cfg.path = jstringToUtf8(env, path);
+    cfg.format = static_cast<tefconsole::engine::DecodeExportFormat>(
+        std::clamp<int>(static_cast<int>(format), 0, 2));
+    session->decode_logs.setAutoSaveConfig(cfg);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeExportDecodeLogs(JNIEnv* env, jobject, jlong handle,
+                                                            jstring path, jint format)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    const auto fmt = static_cast<tefconsole::engine::DecodeExportFormat>(
+        std::clamp<int>(static_cast<int>(format), 0, 2));
+    session->decode_logs.enqueueExport(jstringToUtf8(env, path), fmt);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -747,6 +1014,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"navtex_auto_tone", cfg.navtex_auto_tone},
         {"navtex_invert", cfg.navtex_invert},
         {"wefax_lpm", cfg.wefax_lpm},
+        {"wefax_auto_slant", cfg.wefax_auto_slant},
+        {"wefax_manual_slant_ppm", cfg.wefax_manual_slant_ppm},
     };
     root["decoder"] = {
         {"config", decoder_config},
@@ -761,6 +1030,9 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"firmware_text", state.decoder_text},
         {"hint", decoder_preset != nullptr ? decoder_preset->hint : ""},
         {"requires_stereo", decoder_preset != nullptr && decoder_preset->requires_stereo},
+        {"alert_count", session->decode_logs.alertCount()},
+        {"last_alert", session->decode_logs.lastAlertSummary()},
+        {"last_save_status", session->decode_logs.lastSaveStatus()},
     };
 
     json bins = json::array();

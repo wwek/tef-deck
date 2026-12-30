@@ -495,7 +495,7 @@ class TefSessionService : Service() {
     fun setMonitorVolume(volume: Float): Boolean =
         withHandle(false) { h -> NativeBridge.nativeSetMonitorVolume(h, volume) }
 
-    fun startRecording(): Boolean {
+    fun startRecording(format: Int = 0): Boolean {
         if (audioCapture == null) {
             statusMessage = getString(R.string.status_need_audio_for_recording)
             return false
@@ -510,8 +510,9 @@ class TefSessionService : Service() {
             return false
         }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(dir, "tef-$stamp.wav")
-        val ok = withHandle(false) { h -> NativeBridge.nativeStartRecording(h, file.absolutePath) }
+        val ext = if (format == 0) "wav" else "mp3"
+        val file = File(dir, "tef-$stamp.$ext")
+        val ok = withHandle(false) { h -> NativeBridge.nativeStartRecordingFormat(h, file.absolutePath, format) }
         if (!ok) {
             statusMessage = getString(R.string.status_recording_start_failed)
             refreshForegroundState()
@@ -523,6 +524,60 @@ class TefSessionService : Service() {
         refreshForegroundState()
         updateNotification()
         return true
+    }
+
+    fun configureWefaxSlant(autoSlant: Boolean, manualSlantPpm: Double): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeConfigureWefaxSlant(h, autoSlant, manualSlantPpm) }
+
+    fun setHomeGrid(grid: String): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetHomeGrid(h, grid) }
+
+    fun clearRadioMap() {
+        withHandle(Unit) { h -> NativeBridge.nativeClearRadioMap(h) }
+    }
+
+    fun mapSnapshot(): JSONObject {
+        val raw = withHandle("") { h -> NativeBridge.nativeMapSnapshotJson(h) }
+        if (raw.isEmpty()) return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (t: Throwable) {
+            Log.w(TAG, "mapSnapshot failed", t)
+            JSONObject()
+        }
+    }
+
+    fun setAlertConfig(keywordsCsv: String, navtexUrgent: Boolean) {
+        withHandle(Unit) { h -> NativeBridge.nativeSetAlertConfig(h, keywordsCsv, navtexUrgent) }
+    }
+
+    fun setAutoSaveConfig(enabled: Boolean, intervalSec: Int, format: Int = 2): File? {
+        val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir, "decode-logs")
+        if (!dir.exists()) dir.mkdirs()
+        val ext = when (format) {
+            0 -> "txt"
+            1 -> "csv"
+            else -> "json"
+        }
+        val file = File(dir, "tef-decode-autosave.$ext")
+        withHandle(Unit) { h ->
+            NativeBridge.nativeSetAutoSaveConfig(h, enabled, intervalSec, file.absolutePath, format)
+        }
+        return file
+    }
+
+    fun exportDecodeLogs(format: Int): File? {
+        val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir, "decode-logs")
+        if (!dir.exists() && !dir.mkdirs()) return null
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val ext = when (format) {
+            0 -> "txt"
+            1 -> "csv"
+            else -> "json"
+        }
+        val file = File(dir, "tef-decode-$stamp.$ext")
+        withHandle(Unit) { h -> NativeBridge.nativeExportDecodeLogs(h, file.absolutePath, format) }
+        return file
     }
 
     fun stopRecording(): Boolean {

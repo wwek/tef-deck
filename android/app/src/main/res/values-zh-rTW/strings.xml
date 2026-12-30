@@ -169,4 +169,56 @@
     <string name="decoder_status_waiting">搜尋中</string>
     <string name="decoder_status_collecting">擷取中</string>
     <string name="decoder_status_decoded">已解碼</string>
+
+    <!-- 連線中心與 XDR TCP -->
+    <string name="conn_sheet_title">調諧器連線</string>
+    <string name="conn_mode_usb">USB OTG</string>
+    <string name="conn_mode_tcp">XDR TCP 網路</string>
+    <string name="conn_pill_standby">待機未連</string>
+    <string name="conn_pill_connecting">連線中…</string>
+    <string name="conn_pill_authenticating">SHA-1 驗證中…</string>
+    <string name="conn_pill_handshaking">交握中…</string>
+    <string name="conn_pill_reconnecting">重連中</string>
+    <string name="conn_pill_auth_failed">驗證失敗</string>
+    <string name="conn_pill_ready_usb">USB 已就緒</string>
+    <string name="conn_pill_ready_tcp">TCP %1$s</string>
+    <string name="conn_tcp_servers_title">常用 XDR TCP 伺服器</string>
+    <string name="conn_tcp_empty">尚無已儲存的 XDR TCP 伺服器。</string>
+    <string name="conn_tcp_add_server">新增伺服器</string>
+    <string name="conn_tcp_quick_title">快速直連 / 新增</string>
+    <string name="conn_tcp_name_label">顯示名稱（選填）</string>
+    <string name="conn_tcp_host_label">主機或 host:port</string>
+    <string name="conn_tcp_port_label">連接埠</string>
+    <string name="conn_tcp_password_label">連線密碼（SHA-1 驗證）</string>
+    <string name="conn_tcp_guest_option">訪客唯讀</string>
+    <string name="conn_tcp_autoreconnect">斷線自動重連</string>
+    <string name="conn_tcp_save_connect">儲存並連線</string>
+    <string name="conn_tcp_connect_now">立即連線</string>
+    <string name="conn_tcp_usb_hint">透過 USB-C OTG 連接 TEF668X 調諧器即可本地直連控制。</string>
+    <string name="conn_banner_auth_failed">XDR TCP 密碼遭拒絕（a0），請修改伺服器密碼。</string>
+    <string name="conn_banner_guest">訪客唯讀模式（a1）— 調頻與設定已鎖定。</string>
+    <string name="conn_banner_reconnecting">%1$.1f 秒後自動重連（第 %2$d 次）</string>
+    <string name="conn_action_retry">立即重連</string>
+    <string name="conn_action_switch">切換</string>
+    <string name="conn_action_edit">編輯</string>
+    <string name="conn_action_delete">刪除</string>
+    <string name="status_connecting_tcp">正在連線 TCP %1$s…</string>
+    <string name="status_tcp_connect_failed">TCP 連線啟動失敗</string>
+    <string name="msg_invalid_host">請輸入有效的主機或 host:port</string>
+    <string name="msg_fav_saved">已儲存到收藏夾</string>
+
+    <string name="tab_scan">頻譜掃描</string>
+    <string name="tab_audio">音訊與解碼</string>
+    <string name="tab_rds">RDS</string>
+    <string name="favorites_title">收藏與快捷台</string>
+    <string name="action_save_favorite">+ 收藏</string>
+    <string name="step_label">步進 %1$s</string>
+    <string name="step_dialog_title">調諧步進</string>
+    <string name="frequency_smart_label">頻率（MHz 或 kHz）</string>
+    <string name="frequency_smart_hint">FM 直接輸入 87.5（也相容 87500），中長波輸入 kHz。</string>
+    <string name="rds_af_label">AF 備選頻率（點按調諧）</string>
+    <string name="settings_offline_banner">未連線調諧器 — 目前為離線預覽，參數不可修改。</string>
+    <string name="settings_guest_banner">訪客唯讀模式 — 無法修改遠端調諧器設定。</string>
+    <string name="badge_guest">訪客</string>
+
 </resources>

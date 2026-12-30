@@ -3,7 +3,9 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
+#include "tefconsole/engine/server_profiles.h"
 #include "tefconsole/io/queue_transport.h"
 #include "tefconsole/protocol/protocol.h"
 
@@ -31,6 +33,11 @@ struct AndroidSession {
     tefconsole::audio::WavRecorder recorder;
     tefconsole::audio::AudioPipeline pipeline {48000, 2, 4};
     tefconsole::io::QueueTransport* transport = nullptr;
+    tefconsole::engine::FavoritesStore favorites;
+    tefconsole::engine::ServerProfileStore servers;
+    std::string storage_dir;
+    std::mutex store_mutex;
+    bool was_tcp_ready = false;
     struct DecoderConfig {
         double cw_tone_hz = 700.0;
         double cw_wpm = 20.0;
@@ -108,6 +115,23 @@ Java_cn_tefconsole_app_NativeBridge_nativeDestroy(JNIEnv*, jobject, jlong handle
     delete session;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetStorageDir(JNIEnv* env, jobject, jlong handle,
+                                                        jstring dir_path)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    const std::string dir = jstringToUtf8(env, dir_path);
+    std::lock_guard<std::mutex> lock(session->store_mutex);
+    session->storage_dir = dir;
+    if (!dir.empty()) {
+        session->favorites.load(dir + "/tef-console-favorites.json");
+        session->servers.load(dir + "/tef-console-servers.json");
+    }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeConnectQueue(JNIEnv*, jobject, jlong handle)
 {
@@ -123,6 +147,47 @@ Java_cn_tefconsole_app_NativeBridge_nativeConnectQueue(JNIEnv*, jobject, jlong h
     // handshake into the outbound queue for the Java USB writer thread.
     const bool ok = session->controller.connect("android-usb", 115200);
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConnectTcp(JNIEnv* env, jobject, jlong handle,
+                                                     jstring host, jint port, jstring password,
+                                                     jboolean guest_only, jboolean auto_reconnect,
+                                                     jstring profile_id, jstring profile_name)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    session->transport = nullptr;
+    session->was_tcp_ready = false;
+    tefconsole::engine::TcpConnectOptions opts;
+    opts.host = jstringToUtf8(env, host);
+    opts.port = static_cast<uint16_t>(std::clamp<int>(port > 0 ? port : 7373, 1, 65535));
+    opts.password = jstringToUtf8(env, password);
+    opts.guest_only = (guest_only == JNI_TRUE);
+    opts.auto_reconnect = (auto_reconnect == JNI_TRUE);
+    opts.profile_id = jstringToUtf8(env, profile_id);
+    opts.profile_name = jstringToUtf8(env, profile_name);
+    return session->controller.connectTcp(opts) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeReconnectNow(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.reconnectNow();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeCancelReconnect(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.cancelReconnect();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -484,6 +549,34 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     json root;
     root["connected"] = state.connected;
     root["session_ready"] = state.session_ready;
+    root["transport_kind"] = tefconsole::engine::transportKindName(state.transport_kind);
+    root["conn_phase"] = tefconsole::engine::connectionPhaseName(state.conn_phase);
+    root["auth_role"] = tefconsole::engine::authRoleName(state.auth_role);
+    root["endpoint_label"] = state.endpoint_label;
+    root["active_profile_id"] = state.active_profile_id;
+    root["online_auth"] = state.online_auth;
+    root["online_guest"] = state.online_guest;
+    root["rtt_ms"] = state.rtt_ms;
+    root["last_rx_age_ms"] = state.last_rx_age_ms;
+    root["stream_stalled"] = state.stream_stalled;
+    root["auto_reconnect"] = state.auto_reconnect;
+    root["reconnect_attempt"] = state.reconnect_attempt;
+    root["reconnect_in_ms"] = state.reconnect_in_ms;
+    root["last_error"] = state.last_error;
+
+    if (state.transport_kind == tefconsole::engine::TransportKind::XdrTcp &&
+        state.session_ready && !session->was_tcp_ready) {
+        session->was_tcp_ready = true;
+        if (!state.active_profile_id.empty()) {
+            std::lock_guard<std::mutex> lock(session->store_mutex);
+            if (session->servers.touchConnected(state.active_profile_id, state.rtt_ms) &&
+                !session->storage_dir.empty()) {
+                session->servers.save(session->storage_dir + "/tef-console-servers.json", true);
+            }
+        }
+    } else if (!state.session_ready) {
+        session->was_tcp_ready = false;
+    }
     root["mode"] = static_cast<int>(state.mode);
     root["mode_name"] = tefconsole::protocol::modeName(state.mode);
     root["band"] = static_cast<int>(state.band);
@@ -638,6 +731,53 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["logs"] = logs;
     root["recording"] = session->recorder.isRecording();
     root["recorded_frames"] = session->recorder.framesWritten();
+
+    // Protocol-driven bandwidth options and quick-tune presets (single source of truth).
+    json bw_opts = json::array();
+    for (const auto& opt : tefconsole::protocol::bandwidthOptionsForDemod(state.demod)) {
+        bw_opts.push_back({{"value", opt.value}, {"label", opt.label}});
+    }
+    root["bandwidth_options"] = bw_opts;
+
+    json qpresets = json::array();
+    for (const auto& qp : tefconsole::engine::quickTunePresets(state.band)) {
+        qpresets.push_back({{"label", qp.label}, {"freq_khz", qp.freq_khz}});
+    }
+    root["quick_presets"] = qpresets;
+
+    {
+        std::lock_guard<std::mutex> lock(session->store_mutex);
+        json favs = json::array();
+        for (const auto& fav : session->favorites.items()) {
+            favs.push_back({
+                {"id", fav.id},
+                {"name", fav.name},
+                {"category", fav.category},
+                {"freq_khz", fav.freq_khz},
+                {"demod", tefconsole::protocol::demodAtom(fav.demod)},
+                {"bandwidth", fav.bandwidth},
+            });
+        }
+        root["favorites"] = favs;
+
+        json srvs = json::array();
+        for (const auto& srv : session->servers.profiles()) {
+            srvs.push_back({
+                {"id", srv.id},
+                {"name", srv.name},
+                {"host", srv.host},
+                {"port", srv.port},
+                {"has_password", !srv.password.empty()},
+                {"guest_only", srv.guest_only},
+                {"auto_reconnect", srv.auto_reconnect},
+                {"note", srv.note},
+                {"last_rtt_ms", srv.last_rtt_ms},
+                {"last_connected_ms", srv.last_connected_ms},
+            });
+        }
+        root["servers"] = srvs;
+    }
+
     return utf8ToJstring(env, root.dump());
 }
 
@@ -687,6 +827,148 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetBandwidth(JNIEnv*, jobject, jlong h
 {
     AndroidSession* session = sessionFrom(handle);
     return session != nullptr && session->controller.setBandwidth(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetStepHz(JNIEnv*, jobject, jlong handle, jint hz)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || hz <= 0) {
+        return JNI_FALSE;
+    }
+    return session->controller.setExtStep(static_cast<uint32_t>(hz)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeAddFavorite(JNIEnv* env, jobject, jlong handle,
+                                                      jstring name, jint freq_khz, jstring demod,
+                                                      jint bandwidth)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || freq_khz <= 0) {
+        return JNI_FALSE;
+    }
+    tefconsole::engine::FavoriteItem item;
+    item.name = jstringToUtf8(env, name);
+    item.freq_khz = static_cast<uint32_t>(freq_khz);
+    item.category = freq_khz >= 64000 ? "broadcast" : "ham";
+    tefconsole::protocol::Demod d = tefconsole::protocol::Demod::WFM;
+    if (tefconsole::protocol::parseDemod(jstringToUtf8(env, demod), &d)) {
+        item.demod = d;
+    }
+    item.bandwidth = std::max(0, bandwidth);
+    std::lock_guard<std::mutex> lock(session->store_mutex);
+    if (!session->favorites.addItem(item)) {
+        return JNI_FALSE;
+    }
+    if (!session->storage_dir.empty()) {
+        session->favorites.save(session->storage_dir + "/tef-console-favorites.json");
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeRemoveFavorite(JNIEnv* env, jobject, jlong handle,
+                                                         jstring id)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> lock(session->store_mutex);
+    if (!session->favorites.removeItem(jstringToUtf8(env, id))) {
+        return JNI_FALSE;
+    }
+    if (!session->storage_dir.empty()) {
+        session->favorites.save(session->storage_dir + "/tef-console-favorites.json");
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSaveServerProfile(
+    JNIEnv* env, jobject, jlong handle, jstring id, jstring name, jstring host, jint port,
+    jstring password, jboolean keep_existing_password, jboolean guest_only,
+    jboolean auto_reconnect, jstring note)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return utf8ToJstring(env, "");
+    }
+    tefconsole::engine::ServerProfile p;
+    p.id = jstringToUtf8(env, id);
+    p.name = jstringToUtf8(env, name);
+    p.host = jstringToUtf8(env, host);
+    p.port = static_cast<uint16_t>(std::clamp<int>(port > 0 ? port : 7373, 1, 65535));
+    p.password = jstringToUtf8(env, password);
+    p.guest_only = (guest_only == JNI_TRUE);
+    p.auto_reconnect = (auto_reconnect == JNI_TRUE);
+    p.note = jstringToUtf8(env, note);
+
+    std::lock_guard<std::mutex> lock(session->store_mutex);
+    if (!p.id.empty() && keep_existing_password == JNI_TRUE && p.password.empty()) {
+        if (const auto* existing = session->servers.findProfile(p.id)) {
+            p.password = existing->password;
+        }
+    }
+    std::string out_id = p.id;
+    bool ok = p.id.empty() ? session->servers.addProfile(p, &out_id)
+                           : session->servers.updateProfile(p);
+    if (!ok) {
+        return utf8ToJstring(env, "");
+    }
+    if (!session->storage_dir.empty()) {
+        session->servers.save(session->storage_dir + "/tef-console-servers.json", true);
+    }
+    return utf8ToJstring(env, out_id);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeRemoveServerProfile(JNIEnv* env, jobject, jlong handle,
+                                                              jstring id)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> lock(session->store_mutex);
+    if (!session->servers.removeProfile(jstringToUtf8(env, id))) {
+        return JNI_FALSE;
+    }
+    if (!session->storage_dir.empty()) {
+        session->servers.save(session->storage_dir + "/tef-console-servers.json", true);
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConnectServerProfile(JNIEnv* env, jobject, jlong handle,
+                                                               jstring id)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    tefconsole::engine::ServerProfile profile;
+    {
+        std::lock_guard<std::mutex> lock(session->store_mutex);
+        const auto* found = session->servers.findProfile(jstringToUtf8(env, id));
+        if (found == nullptr) {
+            return JNI_FALSE;
+        }
+        profile = *found;
+    }
+    session->transport = nullptr;
+    session->was_tcp_ready = false;
+    tefconsole::engine::TcpConnectOptions opts;
+    opts.host = profile.host;
+    opts.port = profile.port;
+    opts.password = profile.password;
+    opts.guest_only = profile.guest_only;
+    opts.auto_reconnect = profile.auto_reconnect;
+    opts.profile_id = profile.id;
+    opts.profile_name = profile.name;
+    return session->controller.connectTcp(opts) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -38,6 +40,9 @@ class TefSessionService : Service() {
     private val binder = LocalBinder()
     private var handle: Long = 0L
     private var usbSession: UsbSerialSession? = null
+    private var tcpActive: Boolean = false
+    private var tcpLabel: String = ""
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var audioCapture: AudioCapture? = null
     private var audioMonitor: AudioMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -67,6 +72,9 @@ class TefSessionService : Service() {
     val isUsbRunning: Boolean
         get() = usbSession != null
 
+    val isTcpRunning: Boolean
+        get() = tcpActive
+
     val isForegroundSession: Boolean
         get() = inForeground
 
@@ -74,11 +82,15 @@ class TefSessionService : Service() {
         super.onCreate()
         statusMessage = getString(R.string.status_disconnected)
         handle = NativeBridge.nativeCreate()
+        if (handle != 0L) {
+            NativeBridge.nativeSetStorageDir(handle, filesDir.absolutePath)
+        }
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TefConsole:session").apply {
             setReferenceCounted(false)
         }
         createNotificationChannel()
+        registerNetworkCallback()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -103,6 +115,7 @@ class TefSessionService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         stopAllInternal()
         wakeLock?.let {
             if (it.isHeld) {
@@ -132,7 +145,7 @@ class TefSessionService : Service() {
             statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
-        stopUsbInternal()
+        stopTunerInternal()
         if (!NativeBridge.nativeConnectQueue(handle)) {
             statusMessage = getString(R.string.status_native_connect_failed)
             refreshForegroundState()
@@ -147,13 +160,75 @@ class TefSessionService : Service() {
             return false
         }
         usbSession = session
+        tcpActive = false
+        tcpLabel = ""
         statusMessage = getString(R.string.status_connected_usb, device.deviceName)
         refreshForegroundState()
         return true
     }
 
+    fun connectTcp(
+        host: String,
+        port: Int,
+        password: String,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        profileId: String = "",
+        profileName: String = "",
+    ): Boolean {
+        if (handle == 0L) {
+            statusMessage = getString(R.string.status_native_unavailable)
+            return false
+        }
+        stopTunerInternal()
+        val ok = NativeBridge.nativeConnectTcp(
+            handle, host, port, password, guestOnly, autoReconnect, profileId, profileName,
+        )
+        if (!ok) {
+            statusMessage = getString(R.string.status_tcp_connect_failed)
+            refreshForegroundState()
+            return false
+        }
+        tcpActive = true
+        tcpLabel = profileName.ifBlank { "$host:$port" }
+        statusMessage = getString(R.string.status_connecting_tcp, tcpLabel)
+        refreshForegroundState()
+        return true
+    }
+
+    fun connectServerProfile(id: String, displayName: String): Boolean {
+        if (handle == 0L) {
+            statusMessage = getString(R.string.status_native_unavailable)
+            return false
+        }
+        stopTunerInternal()
+        val ok = NativeBridge.nativeConnectServerProfile(handle, id)
+        if (!ok) {
+            statusMessage = getString(R.string.status_tcp_connect_failed)
+            refreshForegroundState()
+            return false
+        }
+        tcpActive = true
+        tcpLabel = displayName
+        statusMessage = getString(R.string.status_connecting_tcp, displayName)
+        refreshForegroundState()
+        return true
+    }
+
+    fun reconnectNow() {
+        if (handle != 0L) NativeBridge.nativeReconnectNow(handle)
+    }
+
+    fun cancelReconnect() {
+        if (handle != 0L) NativeBridge.nativeCancelReconnect(handle)
+        tcpActive = false
+        tcpLabel = ""
+        statusMessage = getString(R.string.status_disconnected)
+        refreshForegroundState()
+    }
+
     fun disconnectUsb() {
-        stopUsbInternal()
+        stopTunerInternal()
         if (audioCapture != null) {
             statusMessage = getString(
                 if (audioMonitor != null) R.string.status_audio_monitor_running
@@ -302,6 +377,40 @@ class TefSessionService : Service() {
         return handle != 0L && NativeBridge.nativeSetBandwidth(handle, value)
     }
 
+    fun setStepHz(hz: Int): Boolean {
+        return handle != 0L && NativeBridge.nativeSetStepHz(handle, hz)
+    }
+
+    fun addFavorite(name: String, freqKhz: Int, demod: String, bandwidth: Int): Boolean {
+        return handle != 0L && NativeBridge.nativeAddFavorite(handle, name, freqKhz, demod, bandwidth)
+    }
+
+    fun removeFavorite(id: String): Boolean {
+        return handle != 0L && NativeBridge.nativeRemoveFavorite(handle, id)
+    }
+
+    fun saveServerProfile(
+        id: String,
+        name: String,
+        host: String,
+        port: Int,
+        password: String,
+        keepExistingPassword: Boolean,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        note: String,
+    ): String {
+        if (handle == 0L) return ""
+        return NativeBridge.nativeSaveServerProfile(
+            handle, id, name, host, port, password, keepExistingPassword,
+            guestOnly, autoReconnect, note,
+        )
+    }
+
+    fun removeServerProfile(id: String): Boolean {
+        return handle != 0L && NativeBridge.nativeRemoveServerProfile(handle, id)
+    }
+
     fun setDecoder(mode: Int): Boolean {
         return handle != 0L && NativeBridge.nativeSetDecoder(handle, mode)
     }
@@ -391,13 +500,48 @@ class TefSessionService : Service() {
         }
     }
 
-    private fun hasActiveSession(): Boolean = usbSession != null || audioCapture != null
+    private fun hasActiveSession(): Boolean =
+        usbSession != null || tcpActive || audioCapture != null
 
-    private fun stopUsbInternal() {
+    private fun stopTunerInternal() {
         usbSession?.stop()
         usbSession = null
+        tcpActive = false
+        tcpLabel = ""
         if (handle != 0L) {
             NativeBridge.nativeDisconnect(handle)
+        }
+    }
+
+    private fun stopUsbInternal() {
+        stopTunerInternal()
+    }
+
+    private fun registerNetworkCallback() {
+        if (Build.VERSION.SDK_INT < 24) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (tcpActive && handle != 0L) {
+                        NativeBridge.nativeReconnectNow(handle)
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (t: Throwable) {
+            Log.w(TAG, "registerNetworkCallback failed", t)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
         }
     }
 
@@ -484,11 +628,14 @@ class TefSessionService : Service() {
         if (usbSession != null) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
+        if (tcpActive) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
         if (audioCapture != null) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         if (types == 0) {
-            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
         return types
     }
@@ -544,6 +691,10 @@ class TefSessionService : Service() {
         )
         val detail = buildString {
             if (usbSession != null) append("USB CDC connected")
+            if (tcpActive) {
+                if (isNotEmpty()) append(" · ")
+                append("XDR TCP: $tcpLabel")
+            }
             if (audioCapture != null) {
                 if (isNotEmpty()) append(" · ")
                 append(if (audioMonitor != null) "Audio capture + monitor" else "Audio capture active")

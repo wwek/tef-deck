@@ -169,4 +169,57 @@
     <string name="decoder_status_waiting">Searching</string>
     <string name="decoder_status_collecting">Collecting</string>
     <string name="decoder_status_decoded">Decoded</string>
+
+    <!-- Connection Hub & XDR TCP -->
+    <string name="conn_sheet_title">Tuner connection</string>
+    <string name="conn_mode_usb">USB OTG</string>
+    <string name="conn_mode_tcp">XDR TCP</string>
+    <string name="conn_pill_standby">Standby</string>
+    <string name="conn_pill_connecting">Connecting…</string>
+    <string name="conn_pill_authenticating">Authenticating…</string>
+    <string name="conn_pill_handshaking">Handshaking…</string>
+    <string name="conn_pill_reconnecting">Reconnecting</string>
+    <string name="conn_pill_auth_failed">Auth failed</string>
+    <string name="conn_pill_ready_usb">USB Ready</string>
+    <string name="conn_pill_ready_tcp">TCP %1$s</string>
+    <string name="conn_tcp_servers_title">Saved XDR TCP servers</string>
+    <string name="conn_tcp_empty">No saved XDR TCP servers yet.</string>
+    <string name="conn_tcp_add_server">Add server</string>
+    <string name="conn_tcp_quick_title">Quick connect</string>
+    <string name="conn_tcp_name_label">Display name (optional)</string>
+    <string name="conn_tcp_host_label">Host or host:port</string>
+    <string name="conn_tcp_port_label">Port</string>
+    <string name="conn_tcp_password_label">Password (SHA-1 auth)</string>
+    <string name="conn_tcp_guest_option">Guest read-only</string>
+    <string name="conn_tcp_autoreconnect">Auto-reconnect</string>
+    <string name="conn_tcp_save_connect">Save &amp; connect</string>
+    <string name="conn_tcp_connect_now">Connect now</string>
+    <string name="conn_tcp_usb_hint">Attach your TEF668X USB-C OTG tuner to connect directly over serial.</string>
+    <string name="conn_banner_auth_failed">XDR TCP password rejected (a0). Tap to edit server.</string>
+    <string name="conn_banner_guest">Guest read-only mode (a1) — tuning controls locked.</string>
+    <string name="conn_banner_reconnecting">Reconnecting in %1$.1fs (attempt %2$d)</string>
+    <string name="conn_action_retry">Retry</string>
+    <string name="conn_action_switch">Switch</string>
+    <string name="conn_action_edit">Edit</string>
+    <string name="conn_action_delete">Delete</string>
+    <string name="status_connecting_tcp">Connecting TCP %1$s…</string>
+    <string name="status_tcp_connect_failed">TCP connect failed</string>
+    <string name="msg_invalid_host">Enter a valid host or host:port</string>
+    <string name="msg_fav_saved">Saved to favorites</string>
+
+    <!-- Commercial UI & DX -->
+    <string name="tab_scan">Scan</string>
+    <string name="tab_audio">Audio &amp; Decode</string>
+    <string name="tab_rds">RDS</string>
+    <string name="favorites_title">Favorites &amp; presets</string>
+    <string name="action_save_favorite">+ Save</string>
+    <string name="step_label">Step %1$s</string>
+    <string name="step_dialog_title">Tuning step</string>
+    <string name="frequency_smart_label">Frequency (MHz or kHz)</string>
+    <string name="frequency_smart_hint">FM: enter 87.5 (or 87500). LW/MW: enter kHz.</string>
+    <string name="rds_af_label">AF (tap to tune)</string>
+    <string name="settings_offline_banner">No tuner connected — controls are locked in offline preview.</string>
+    <string name="settings_guest_banner">Guest read-only mode — tuner settings cannot be modified.</string>
+    <string name="badge_guest">Guest</string>
+
 </resources>

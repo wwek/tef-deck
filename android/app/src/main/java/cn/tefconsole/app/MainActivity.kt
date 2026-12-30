@@ -16,13 +16,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,7 +40,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -49,17 +50,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,14 +66,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,9 +90,10 @@ import java.util.Locale
 
 private class ConsoleUiState {
     var snapshot by mutableStateOf(JSONObject())
-    var freqText by mutableStateOf("87500")
+    var freqText by mutableStateOf("87.50")
     var selectedMode by mutableStateOf(0)
     var decoderIndex by mutableStateOf(0)
+    var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=RDS
     var scanFrom by mutableStateOf("87500")
     var scanTo by mutableStateOf("108000")
     var scanStep by mutableStateOf("100")
@@ -107,7 +104,6 @@ private class ConsoleUiState {
     var volume by mutableStateOf(75f)
     var monitorEnabled by mutableStateOf(true)
     var monitorVolume by mutableStateOf(0.8f)
-    var modRefresh by mutableStateOf(0)
     var deemphasis by mutableStateOf(0)
     var agc by mutableStateOf(0)
     var outputMode by mutableStateOf(0)
@@ -140,28 +136,32 @@ class MainActivity : ComponentActivity() {
     private var sessionService: TefSessionService? = null
     private var serviceBound = false
     private var pendingUsbDevice: UsbDevice? = null
-    private var pendingConnectAfterPermission = false
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val local = service as? TefSessionService.LocalBinder
             sessionService = local?.getService()
             serviceBound = sessionService != null
-            statusText = sessionService?.statusMessage ?: getString(R.string.msg_service_not_ready)
             uiRefresh.value++
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             sessionService = null
             serviceBound = false
-            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
         }
     }
 
-    private var statusText by mutableStateOf("")
+    // Dedicated transient user feedback state, never overwritten by the 120ms service poll loop.
+    private var feedbackMessage by mutableStateOf<String?>(null)
+    private var feedbackIsError by mutableStateOf(false)
     private var uiRefresh = mutableStateOf(0)
+
+    private fun showFeedback(message: String, isError: Boolean = false) {
+        feedbackMessage = message
+        feedbackIsError = isError
+        uiRefresh.value++
+    }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -176,56 +176,41 @@ class MainActivity : ComponentActivity() {
             if (granted && device != null) {
                 openUsbDevice(device)
             } else {
-                statusText = getString(R.string.msg_usb_permission_denied)
-                uiRefresh.value++
+                showFeedback(getString(R.string.msg_usb_permission_denied), isError = true)
             }
         }
     }
 
-    private val usbPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            pendingConnectAfterPermission = true
-            startConnectIfReady()
-        } else {
-            statusText = "USB permission denied"
-            uiRefresh.value++
-        }
-    }
-
     private val audioPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             startAudioCapture()
         } else {
-            statusText = getString(R.string.msg_mic_permission_denied)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_mic_permission_denied), isError = true)
         }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { _ -> }
 
     private var pendingSaveAfterStoragePermission = false
     private val storagePermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted && pendingSaveAfterStoragePermission) {
             pendingSaveAfterStoragePermission = false
             saveRecordingToSharedStorage()
         } else {
             pendingSaveAfterStoragePermission = false
-            statusText = getString(R.string.msg_storage_permission_denied)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_storage_permission_denied), isError = true)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (statusText.isEmpty()) statusText = getString(R.string.status_disconnected)
         if (!bindService(
                 Intent(this, TefSessionService::class.java),
                 serviceConnection,
@@ -238,15 +223,13 @@ class MainActivity : ComponentActivity() {
         handleUsbIntent(intent)
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            ConsoleTheme {
                 AppScreen()
             }
         }
     }
 
     override fun onDestroy() {
-        // Active sessions continue in the foreground service after the
-        // activity goes away; only unbind here.
         if (serviceBound) {
             try {
                 unbindService(serviceConnection)
@@ -312,40 +295,62 @@ class MainActivity : ComponentActivity() {
     private fun openUsbDevice(device: UsbDevice) {
         val service = sessionService
         if (service == null) {
-            statusText = getString(R.string.msg_service_not_ready)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
             return
         }
         maybeRequestNotificationPermission()
-        service.connectUsb(device)
-        statusText = service.statusMessage
-        uiRefresh.value++
+        val ok = service.connectUsb(device)
+        if (!ok) {
+            showFeedback(service.statusMessage, isError = true)
+        } else {
+            feedbackMessage = null
+        }
     }
 
-    private fun startConnect() {
+    private fun startConnectUsb() {
         val manager = getSystemService(Context.USB_SERVICE) as UsbManager
         val devices = UsbSerialSession.findSupportedDevices(manager)
         val device = pendingUsbDevice ?: devices.firstOrNull()
         if (device == null) {
-            statusText = getString(R.string.msg_no_usb_device)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_no_usb_device), isError = true)
             return
         }
         pendingUsbDevice = device
         requestUsbPermission(device)
     }
 
-    private fun startConnectIfReady() {
-        if (pendingConnectAfterPermission && pendingUsbDevice != null) {
-            pendingConnectAfterPermission = false
-            requestUsbPermission(pendingUsbDevice!!)
+    private fun startConnectTcpDirect(
+        host: String,
+        port: Int,
+        password: String,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        profileId: String = "",
+        profileName: String = "",
+    ): Boolean {
+        val service = sessionService
+        if (service == null) {
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
+            return false
         }
+        if (host.isBlank()) {
+            showFeedback(getString(R.string.msg_invalid_host), isError = true)
+            return false
+        }
+        maybeRequestNotificationPermission()
+        val ok = service.connectTcp(
+            host.trim(), port, password, guestOnly, autoReconnect, profileId, profileName,
+        )
+        if (!ok) {
+            showFeedback(service.statusMessage, isError = true)
+        } else {
+            feedbackMessage = null
+        }
+        return ok
     }
 
-    private fun stopUsb() {
-        val service = sessionService
-        service?.disconnectUsb()
-        statusText = service?.statusMessage ?: getString(R.string.status_disconnected)
+    private fun stopTuner() {
+        sessionService?.disconnectUsb()
         uiRefresh.value++
     }
 
@@ -358,47 +363,41 @@ class MainActivity : ComponentActivity() {
         }
         val service = sessionService
         if (service == null) {
-            statusText = getString(R.string.msg_service_not_ready)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
             return
         }
         maybeRequestNotificationPermission()
-        service.startAudio()
-        statusText = service.statusMessage
-        uiRefresh.value++
+        if (!service.startAudio()) {
+            showFeedback(service.statusMessage, isError = true)
+        }
     }
 
     private fun stopAudioCapture() {
-        val service = sessionService
-        service?.stopAudio()
-        statusText = service?.statusMessage ?: getString(R.string.status_disconnected)
+        sessionService?.stopAudio()
         uiRefresh.value++
     }
 
     private fun startRecording() {
         val service = sessionService
         if (service == null) {
-            statusText = getString(R.string.msg_service_not_ready)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
             return
         }
-        service.startRecording()
-        statusText = service.statusMessage
-        uiRefresh.value++
+        if (!service.startRecording()) {
+            showFeedback(service.statusMessage, isError = true)
+        }
     }
 
     private fun stopRecording() {
-        val service = sessionService
-        service?.stopRecording()
-        statusText = service?.statusMessage ?: getString(R.string.status_recording_stop_failed)
-        uiRefresh.value++
+        val service = sessionService ?: return
+        service.stopRecording()
+        showFeedback(service.statusMessage, isError = false)
     }
 
     private fun shareRecording() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = getString(R.string.msg_no_recording_share)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_no_recording_share), isError = true)
             return
         }
         shareFile(file, "audio/wav", "Share recording")
@@ -416,34 +415,28 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(intent, chooserTitle))
         } catch (t: Throwable) {
             Log.w(TAG, "share file failed", t)
-            statusText = getString(R.string.msg_share_failed, t.message ?: "")
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_share_failed, t.message ?: ""), isError = true)
         }
     }
 
     private fun exportAndShareLog() {
         val service = sessionService
         if (service == null) {
-            statusText = getString(R.string.msg_service_not_ready)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
             return
         }
         val file = service.exportLogFile()
         if (file == null) {
-            statusText = service.statusMessage
-            uiRefresh.value++
+            showFeedback(service.statusMessage, isError = true)
             return
         }
-        statusText = service.statusMessage
-        uiRefresh.value++
         shareFile(file, "text/plain", "Share protocol log")
     }
 
     private fun saveRecording() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = getString(R.string.msg_no_recording_save)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_no_recording_save), isError = true)
             return
         }
         if (Build.VERSION.SDK_INT < 29 &&
@@ -460,8 +453,7 @@ class MainActivity : ComponentActivity() {
     private fun saveRecordingToSharedStorage() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = getString(R.string.msg_no_recording_save)
-            uiRefresh.value++
+            showFeedback(getString(R.string.msg_no_recording_save), isError = true)
             return
         }
         try {
@@ -473,20 +465,14 @@ class MainActivity : ComponentActivity() {
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
                 val resolver = contentResolver
-                val item = resolver.insert(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    values,
-                ) ?: throw IllegalStateException("MediaStore insert failed")
+                val item = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
                 try {
                     FileInputStream(file).use { input ->
-                        resolver.openOutputStream(item)?.use { output ->
-                            input.copyTo(output)
-                        } ?: throw IllegalStateException("openOutputStream failed")
+                        resolver.openOutputStream(item)?.use { output -> input.copyTo(output) }
+                            ?: throw IllegalStateException("openOutputStream failed")
                     }
-                    val done = ContentValues().apply {
-                        put(MediaStore.Audio.Media.IS_PENDING, 0)
-                    }
-                    resolver.update(item, done, null, null)
+                    resolver.update(item, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
                 } catch (t: Throwable) {
                     resolver.delete(item, null, null)
                     throw t
@@ -495,35 +481,29 @@ class MainActivity : ComponentActivity() {
                 @Suppress("DEPRECATION")
                 val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
                 val dir = File(musicDir, "TefConsole")
-                if (!dir.exists() && !dir.mkdirs()) {
-                    throw IllegalStateException("Cannot create Music/TefConsole")
-                }
+                if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Cannot create dir")
                 val dest = File(dir, file.name)
-                FileInputStream(file).use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
+                FileInputStream(file).use { input -> dest.outputStream().use { input.copyTo(it) } }
                 @Suppress("DEPRECATION")
-                val scanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(dest))
-                sendBroadcast(scanIntent)
+                sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(dest)))
             }
-            statusText = getString(R.string.msg_saved_recording, file.name)
+            showFeedback(getString(R.string.msg_saved_recording, file.name), isError = false)
         } catch (t: Throwable) {
             Log.w(TAG, "save recording failed", t)
-            statusText = getString(R.string.msg_save_failed, t.message ?: "")
+            showFeedback(getString(R.string.msg_save_failed, t.message ?: ""), isError = true)
         }
-        uiRefresh.value++
     }
 
-    private fun snapshot(): JSONObject {
-        return sessionService?.snapshot() ?: JSONObject()
-    }
+    private fun snapshot(): JSONObject = sessionService?.snapshot() ?: JSONObject()
 
     @Composable
     private fun AppScreen() {
         val ui = remember { ConsoleUiState() }
         var showSettings by remember { mutableStateOf(false) }
+        var showConnectionHub by remember { mutableStateOf(false) }
         var showModePicker by remember { mutableStateOf(false) }
         var showTuneEditor by remember { mutableStateOf(false) }
+        var showStepPicker by remember { mutableStateOf(false) }
         var showLogs by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
@@ -535,7 +515,7 @@ class MainActivity : ComponentActivity() {
                     val f = json.optInt("freq_khz", 0)
                     if (f > 0 && f != lastFreq) {
                         lastFreq = f
-                        ui.freqText = f.toString()
+                        ui.freqText = formatEditableFrequency(json)
                     }
                     ui.selectedMode = json.optInt("mode", ui.selectedMode)
                     ui.volume = json.optInt("volume", ui.volume.toInt()).toFloat()
@@ -572,186 +552,291 @@ class MainActivity : ComponentActivity() {
                         ui.wefaxLpm = cfg.optInt("wefax_lpm", ui.wefaxLpm)
                     }
                 }
-                sessionService?.let { statusText = it.statusMessage }
                 delay(120)
             }
         }
 
-        val connected = ui.snapshot.optBoolean("connected", false)
-        val ready = ui.snapshot.optBoolean("session_ready", false)
+        val snap = ui.snapshot
+        val ready = snap.optBoolean("session_ready", false)
+        val connPhase = snap.optString("conn_phase", "disconnected")
+        val authRole = snap.optString("auth_role", "owner")
+        val readOnly = ready && authRole == "guest"
 
-        ConsoleTheme {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ConsoleColors.Bg),
-            ) {
-                ConsoleTopBar(
-                    ready = ready,
-                    connected = connected,
-                    statusText = statusText,
-                    onConnect = { startConnect() },
-                    onDisconnect = { stopUsb() },
-                    onSettings = { showSettings = true },
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ConsoleColors.Bg)
+                .statusBarsPadding(),
+        ) {
+            ConsoleTopBar(
+                snapshot = snap,
+                onOpenConnection = { showConnectionHub = true },
+                onSettings = { showSettings = true },
+            )
+
+            // Transient error / status feedback banner (immune to 120ms service polling).
+            feedbackMessage?.let { msg ->
+                FeedbackBanner(
+                    text = msg,
+                    isError = feedbackIsError,
+                    onDismiss = { feedbackMessage = null },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    if (maxWidth >= 840.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                HeroTunerCard(
-                                    ui = ui,
-                                    onConnect = { startConnect() },
-                                    onEditFrequency = { showTuneEditor = true },
-                                    onPickMode = { showModePicker = true },
-                                )
-                                if (ready) SignalRdsCard(ui)
-                                ScanCard(ui)
-                                Spacer(Modifier.height(4.dp))
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                AudioCard(ui)
-                                DiagnosticsLink(onClick = { showLogs = true })
-                                Spacer(Modifier.height(4.dp))
-                            }
-                        }
-                    } else {
+            }
+
+            // Protocol connection health banners (AuthFailed / Reconnecting / Guest read-only).
+            when {
+                connPhase == "auth_failed" -> {
+                    FeedbackBanner(
+                        text = stringResource(R.string.conn_banner_auth_failed),
+                        isError = true,
+                        actionLabel = stringResource(R.string.conn_action_edit),
+                        onAction = { showConnectionHub = true },
+                        onDismiss = { sessionService?.cancelReconnect() },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                connPhase == "reconnecting" -> {
+                    val waitSec = snap.optInt("reconnect_in_ms", 0) / 1000.0
+                    val attempt = snap.optInt("reconnect_attempt", 1)
+                    FeedbackBanner(
+                        text = stringResource(R.string.conn_banner_reconnecting, waitSec, attempt),
+                        isError = false,
+                        actionLabel = stringResource(R.string.conn_action_retry),
+                        onAction = { sessionService?.reconnectNow() },
+                        onDismiss = { sessionService?.cancelReconnect() },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                readOnly -> {
+                    FeedbackBanner(
+                        text = stringResource(R.string.conn_banner_guest),
+                        isError = false,
+                        actionLabel = stringResource(R.string.conn_action_switch),
+                        onAction = { showConnectionHub = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                if (maxWidth >= 840.dp) {
+                    // Balanced two-column tablet / landscape console layout.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                .weight(1.05f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             HeroTunerCard(
                                 ui = ui,
-                                onConnect = { startConnect() },
+                                onOpenConnection = { showConnectionHub = true },
+                                onConnectUsb = { startConnectUsb() },
                                 onEditFrequency = { showTuneEditor = true },
                                 onPickMode = { showModePicker = true },
+                                onSaveFavorite = { saveCurrentFavorite(ui) },
                             )
-                            if (ready) SignalRdsCard(ui)
-                            ScanCard(ui)
-                            AudioCard(ui)
-                            DiagnosticsLink(onClick = { showLogs = true })
-                            Spacer(Modifier.height(8.dp))
+                            FavoritesStripCard(ui = ui, readOnly = readOnly)
+                            ScanCard(ui = ui, readOnly = readOnly)
+                            Spacer(Modifier.height(4.dp))
                         }
+                        Column(
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AudioCard(ui)
+                            RdsDetailCard(ui = ui, readOnly = readOnly)
+                            DiagnosticsLink(onClick = { showLogs = true })
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                } else {
+                    // Single-hand phone layout with compact segmented workspace.
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HeroTunerCard(
+                            ui = ui,
+                            onOpenConnection = { showConnectionHub = true },
+                            onConnectUsb = { startConnectUsb() },
+                            onEditFrequency = { showTuneEditor = true },
+                            onPickMode = { showModePicker = true },
+                            onSaveFavorite = { saveCurrentFavorite(ui) },
+                        )
+                        FavoritesStripCard(ui = ui, readOnly = readOnly)
+                        SegmentedToggle(
+                            options = listOf(
+                                stringResource(R.string.tab_scan),
+                                stringResource(R.string.tab_audio),
+                                stringResource(R.string.tab_rds),
+                            ),
+                            selectedIndex = ui.activeTab,
+                            onSelect = { ui.activeTab = it },
+                        )
+                        when (ui.activeTab) {
+                            0 -> ScanCard(ui = ui, readOnly = readOnly)
+                            1 -> AudioCard(ui)
+                            else -> RdsDetailCard(ui = ui, readOnly = readOnly)
+                        }
+                        DiagnosticsLink(onClick = { showLogs = true })
+                        Spacer(Modifier.height(6.dp))
                     }
                 }
             }
 
-            if (showSettings) {
-                SettingsDialog(
-                    ui = ui,
-                    onDismiss = { showSettings = false },
-                    onShowLogs = {
-                        showSettings = false
-                        showLogs = true
-                    },
-                )
-            }
-            if (showModePicker) {
-                ModePickerDialog(ui = ui, onDismiss = { showModePicker = false })
-            }
-            if (showTuneEditor) {
-                FrequencyDialog(ui = ui, onDismiss = { showTuneEditor = false })
-            }
-            if (showLogs) {
-                LogDialog(ui = ui, onDismiss = { showLogs = false })
-            }
+            // Persistent thumb-zone tuning dock at bottom of screen.
+            BottomTuningDock(
+                ui = ui,
+                enabled = ready && !readOnly,
+                onSeekDown = { sessionService?.seek(1) },
+                onStepDown = { stepTune(ui, -1) },
+                onPickStep = { showStepPicker = true },
+                onStepUp = { stepTune(ui, 1) },
+                onSeekUp = { sessionService?.seek(2) },
+            )
+        }
+
+        if (showConnectionHub) {
+            ConnectionHubDialog(
+                ui = ui,
+                onDismiss = { showConnectionHub = false },
+                onConnectUsb = {
+                    showConnectionHub = false
+                    startConnectUsb()
+                },
+                onDisconnect = {
+                    stopTuner()
+                    showConnectionHub = false
+                },
+            )
+        }
+        if (showSettings) {
+            SettingsDialog(
+                ui = ui,
+                onDismiss = { showSettings = false },
+                onShowLogs = {
+                    showSettings = false
+                    showLogs = true
+                },
+            )
+        }
+        if (showModePicker) {
+            ModePickerDialog(ui = ui, onDismiss = { showModePicker = false })
+        }
+        if (showTuneEditor) {
+            FrequencyDialog(ui = ui, onDismiss = { showTuneEditor = false })
+        }
+        if (showStepPicker) {
+            StepPickerDialog(ui = ui, onDismiss = { showStepPicker = false })
+        }
+        if (showLogs) {
+            LogDialog(ui = ui, onDismiss = { showLogs = false })
         }
     }
 
     @Composable
     private fun ConsoleTopBar(
-        ready: Boolean,
-        connected: Boolean,
-        statusText: String,
-        onConnect: () -> Unit,
-        onDisconnect: () -> Unit,
+        snapshot: JSONObject,
+        onOpenConnection: () -> Unit,
         onSettings: () -> Unit,
     ) {
+        val phase = snapshot.optString("conn_phase", "disconnected")
+        val transportKind = snapshot.optString("transport_kind", "none")
+        val rtt = snapshot.optInt("rtt_ms", -1)
+        val authRole = snapshot.optString("auth_role", "owner")
+
+        val dotColor = when (phase) {
+            "ready" -> if (authRole == "guest") ConsoleColors.Warning else ConsoleColors.Success
+            "connecting", "authenticating" -> ConsoleColors.Accent
+            "handshaking", "reconnecting" -> ConsoleColors.Warning
+            "auth_failed" -> ConsoleColors.Danger
+            else -> ConsoleColors.TextSecondary
+        }
+        val pillLabel = when (phase) {
+            "ready" -> if (transportKind == "tcp") {
+                val extra = buildString {
+                    if (rtt >= 0) append("${rtt}ms")
+                    if (authRole == "guest") {
+                        if (isNotEmpty()) append(" · ")
+                        append(getString(R.string.badge_guest))
+                    }
+                }
+                stringResource(R.string.conn_pill_ready_tcp, extra.ifEmpty { "OK" })
+            } else {
+                stringResource(R.string.conn_pill_ready_usb)
+            }
+            "connecting" -> stringResource(R.string.conn_pill_connecting)
+            "authenticating" -> stringResource(R.string.conn_pill_authenticating)
+            "handshaking" -> stringResource(R.string.conn_pill_handshaking)
+            "reconnecting" -> stringResource(R.string.conn_pill_reconnecting)
+            "auth_failed" -> stringResource(R.string.conn_pill_auth_failed)
+            else -> stringResource(R.string.conn_pill_standby)
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.app_name),
+                color = ConsoleColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            // Single compact Connection Hub pill (eliminates duplicate blue Connect buttons).
+            Row(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(ConsoleColors.SurfaceHigh)
+                    .border(
+                        1.dp,
+                        if (phase == "ready") dotColor.copy(alpha = 0.55f) else ConsoleColors.Outline,
+                        CircleShape,
+                    )
+                    .clickable(onClick = onOpenConnection)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(dotColor, 7.dp)
+                Spacer(Modifier.width(7.dp))
                 Text(
-                    stringResource(R.string.app_name),
+                    pillLabel,
                     color = ConsoleColors.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(
-                        when {
-                            ready -> ConsoleColors.Success
-                            connected -> ConsoleColors.Warning
-                            else -> ConsoleColors.TextSecondary
-                        }
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    val subtitle = statusText.ifEmpty {
-                        stringResource(
-                            if (connected) R.string.status_connected
-                            else R.string.status_disconnected
-                        )
-                    }
-                    Text(
-                        subtitle,
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Spacer(Modifier.width(4.dp))
+                Text("⌄", color = ConsoleColors.TextSecondary, fontSize = 12.sp)
             }
-            Spacer(Modifier.width(10.dp))
-            if (!ready) {
-                AccentButton(
-                    text = stringResource(
-                        if (connected) R.string.action_connect_device
-                        else R.string.action_connect
-                    ),
-                    onClick = onConnect,
-                    enabled = !connected,
-                    height = 40.dp,
-                )
-                Spacer(Modifier.width(8.dp))
-            } else {
-                SecondaryButton(
-                    text = stringResource(R.string.action_disconnect),
-                    onClick = onDisconnect,
-                    height = 40.dp,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
+            Spacer(Modifier.width(8.dp))
             SecondaryButton(
                 text = stringResource(R.string.action_settings),
                 onClick = onSettings,
-                height = 40.dp,
+                height = 38.dp,
             )
         }
     }
@@ -759,158 +844,289 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun HeroTunerCard(
         ui: ConsoleUiState,
-        onConnect: () -> Unit,
+        onOpenConnection: () -> Unit,
+        onConnectUsb: () -> Unit,
         onEditFrequency: () -> Unit,
         onPickMode: () -> Unit,
+        onSaveFavorite: () -> Unit,
     ) {
-        val snapshot = ui.snapshot
-        val connected = snapshot.optBoolean("connected", false)
-        val ready = snapshot.optBoolean("session_ready", false)
+        val snap = ui.snapshot
+        val ready = snap.optBoolean("session_ready", false)
+        val authRole = snap.optString("auth_role", "owner")
+        val readOnly = ready && authRole == "guest"
+        val band = snap.optString("band_name", "FM").uppercase(Locale.US)
+        val rawMode = snap.optString("raw_mode", "off")
+        val demod = if (rawMode != "off") rawMode.uppercase(Locale.US)
+        else demodDisplayName(snap.optString("demod_name", "WFM"))
+        val stereo = snap.optString("stereo", "mono")
+        val isStereo = stereo.startsWith("stereo")
+        val hasLevel = ready && snap.optBoolean("has_level", false)
+        val levelDbf = snap.optDouble("level_dbf", 0.0)
+        val wam = snap.optInt("wam", 0)
+        val usn = snap.optInt("usn", 0)
+        val bwKhz = snap.optInt("bw_khz", 0)
+        val rds = snap.optJSONObject("rds")
+        val ps = rds?.optString("ps", "")?.trim().orEmpty()
+        val rt = rds?.optString("rt", "")?.trim().orEmpty()
+        val isKhzBand = band == "LW" || band == "MW"
+
         ConsoleCard {
-            when {
-                !connected -> {
-                    CardTitle(stringResource(R.string.tuner_title))
-                    Spacer(Modifier.height(14.dp))
+            // Top badges row: Band/Demod pill + BW + Stereo + Save Favorite.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(ConsoleColors.SurfaceHigh)
+                        .border(1.dp, ConsoleColors.Outline, CircleShape)
+                        .clickable(enabled = ready && !readOnly, onClick = onPickMode)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        stringResource(R.string.tuner_disconnected_title),
-                        color = ConsoleColors.TextPrimary,
-                        fontSize = 22.sp,
+                        "$band · $demod",
+                        color = if (ready) ConsoleColors.Accent else ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("⌄", color = ConsoleColors.TextSecondary, fontSize = 12.sp)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (bwKhz > 0 && ready) {
+                        Text(
+                            "${bwKhz}k",
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConsoleColors.Inset)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    Text(
+                        stringResource(if (isStereo && ready) R.string.badge_stereo else R.string.badge_mono),
+                        color = if (isStereo && ready) ConsoleColors.Success else ConsoleColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(ConsoleColors.Inset)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    if (ready && !readOnly) {
+                        SubtleButton(
+                            text = stringResource(R.string.action_save_favorite),
+                            onClick = onSaveFavorite,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Hero frequency display — tabular-nums Medium prevents horizontal jitter.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = ready && !readOnly, onClick = onEditFrequency)
+                    .padding(vertical = 2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        if (ready) formatFrequency(snap) else stringResource(R.string.freq_placeholder),
+                        color = if (ready) ConsoleColors.TextPrimary else ConsoleColors.TextMuted,
+                        style = TextStyle(
+                            fontSize = 54.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                            letterSpacing = (-1.2).sp,
+                        ),
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (isKhzBand) "kHz" else stringResource(R.string.unit_mhz),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (hasLevel) String.format(Locale.US, "%.1f dBf", levelDbf) else "--.- dBf",
+                        color = if (hasLevel) ConsoleColors.Accent else ConsoleColors.TextMuted,
+                        style = TextStyle(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
+
+                if (ready) {
+                    Text(
+                        if (ps.isNotEmpty()) {
+                            if (rt.isNotEmpty()) "$ps · $rt" else ps
+                        } else {
+                            stringResource(R.string.hint_tap_frequency)
+                        },
+                        color = if (ps.isNotEmpty()) ConsoleColors.TextPrimary else ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Precision 24-segment dBf S-Meter + WAM / USN DX meters.
+            PrecisionSMeter(levelDbf = levelDbf, hasLevel = hasLevel)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DxMiniMeter("WAM", if (hasLevel) wam else 0, Modifier.weight(1f))
+                DxMiniMeter("USN", if (hasLevel) usn else 0, Modifier.weight(1f))
+            }
+
+            // Standby quick connection strip: saved XDR TCP servers + USB OTG button.
+            if (!ready) {
+                DividerLine()
+                val servers = snap.optJSONArray("servers")
+                if (servers != null && servers.length() > 0) {
+                    Text(
+                        stringResource(R.string.conn_tcp_servers_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.tuner_disconnected_body),
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    AccentButton(
-                        text = stringResource(R.string.action_connect_usb_tuner),
-                        onClick = onConnect,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        stringResource(R.string.tuner_audio_hint),
-                        color = ConsoleColors.TextSecondary.copy(alpha = 0.75f),
-                        fontSize = 12.sp,
-                    )
-                }
-                !ready -> {
-                    CardTitle(stringResource(R.string.tuner_title))
-                    Spacer(Modifier.height(14.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDot(ConsoleColors.Warning, 8.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.tuner_handshake_title),
-                            color = ConsoleColors.TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.tuner_handshake_body),
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 13.sp,
-                    )
-                }
-                else -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    val count = minOf(servers.length(), 2)
+                    for (i in 0 until count) {
+                        val srv = servers.optJSONObject(i) ?: continue
+                        val sid = srv.optString("id", "")
+                        val sname = srv.optString("name", "")
+                        val shost = srv.optString("host", "")
+                        val sport = srv.optInt("port", 7373)
+                        val srtt = srv.optInt("last_rtt_ms", -1)
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ConsoleColors.SurfaceHigh)
-                                .border(1.dp, ConsoleColors.Outline, CircleShape)
-                                .clickable(onClick = onPickMode)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ConsoleColors.Inset)
+                                .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                                .clickable { sessionService?.connectServerProfile(sid, sname) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val band = snapshot.optString("band_name", "FM").uppercase()
-                            val rawMode = snapshot.optString("raw_mode", "off")
-                            val demod = if (rawMode != "off") {
-                                rawMode.uppercase()
-                            } else {
-                                demodDisplayName(snapshot.optString("demod_name", "WFM"))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    sname,
+                                    color = ConsoleColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "$shost:$sport" + if (srtt >= 0) " · ${srtt}ms" else "",
+                                    color = ConsoleColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
                             }
-                            Text(
-                                "$band · $demod",
-                                color = ConsoleColors.Accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("⌄", color = ConsoleColors.Accent, fontSize = 13.sp)
-                        }
-                        val stereo = snapshot.optString("stereo", "mono")
-                        val isStereo = stereo.startsWith("stereo")
-                        Text(
-                            stringResource(
-                                if (isStereo) R.string.badge_stereo else R.string.badge_mono
-                            ),
-                            color = if (isStereo) ConsoleColors.Success else ConsoleColors.TextSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ConsoleColors.SurfaceHigh)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onEditFrequency)
-                            .padding(vertical = 2.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                formatFrequency(snapshot),
-                                color = ConsoleColors.TextPrimary,
-                                fontSize = 62.sp,
-                                fontWeight = FontWeight.Light,
-                                letterSpacing = (-1.5).sp,
-                                maxLines = 1,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                stringResource(R.string.unit_mhz),
-                                color = ConsoleColors.TextSecondary,
-                                fontSize = 15.sp,
-                                modifier = Modifier.padding(bottom = 12.dp),
+                            SecondaryButton(
+                                text = stringResource(R.string.action_connect),
+                                onClick = { sessionService?.connectServerProfile(sid, sname) },
+                                height = 34.dp,
+                                selected = true,
                             )
                         }
-                        val ps = snapshot.optJSONObject("rds")
-                            ?.optString("ps", "")
-                            ?.trim()
-                            .orEmpty()
-                        Text(
-                            if (ps.isNotEmpty()) ps
-                            else stringResource(R.string.hint_tap_frequency),
-                            color = if (ps.isNotEmpty()) ConsoleColors.TextPrimary
-                            else ConsoleColors.TextSecondary.copy(alpha = 0.75f),
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                    Spacer(Modifier.height(18.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        RoundIconButton("‹‹", onClick = { sessionService?.seek(1) }, fontSize = 18.sp)
-                        RoundIconButton("−", onClick = { stepTune(ui, -1) })
-                        RoundIconButton("+", onClick = { stepTune(ui, 1) })
-                        RoundIconButton("››", onClick = { sessionService?.seek(2) }, fontSize = 18.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AccentButton(
+                        text = stringResource(R.string.conn_mode_tcp),
+                        onClick = onOpenConnection,
+                        modifier = Modifier.weight(1f),
+                        height = 42.dp,
+                    )
+                    SecondaryButton(
+                        text = stringResource(R.string.conn_mode_usb),
+                        onClick = onConnectUsb,
+                        modifier = Modifier.weight(1f),
+                        height = 42.dp,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FavoritesStripCard(ui: ConsoleUiState, readOnly: Boolean) {
+        val snap = ui.snapshot
+        val ready = snap.optBoolean("session_ready", false)
+        val favs = snap.optJSONArray("favorites")
+        val quickPresets = snap.optJSONArray("quick_presets")
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (favs != null) {
+                for (i in 0 until favs.length()) {
+                    val f = favs.optJSONObject(i) ?: continue
+                    val freqKhz = f.optInt("freq_khz", 0)
+                    val name = f.optString("name", "")
+                    val demod = f.optString("demod", "wfm")
+                    val label = if (freqKhz >= 1000) {
+                        String.format(Locale.US, "★ %.2f %s", freqKhz / 1000.0, name)
+                    } else {
+                        "★ $freqKhz $name"
+                    }
+                    Chip(
+                        label = label.trim(),
+                        selected = snap.optInt("freq_khz", -1) == freqKhz && ready,
+                        enabled = ready && !readOnly,
+                        onClick = {
+                            sessionService?.setDemodName(demod)
+                            sessionService?.tuneHz(freqKhz * 1000)
+                        },
+                    )
+                }
+            }
+            if (quickPresets != null) {
+                for (i in 0 until quickPresets.length()) {
+                    val qp = quickPresets.optJSONObject(i) ?: continue
+                    val label = qp.optString("label", "")
+                    val freqKhz = qp.optInt("freq_khz", 0)
+                    if (label.isNotEmpty() && freqKhz > 0) {
+                        Chip(
+                            label = label,
+                            selected = snap.optInt("freq_khz", -1) == freqKhz && ready,
+                            enabled = ready && !readOnly,
+                            onClick = { sessionService?.tuneHz(freqKhz * 1000) },
+                        )
                     }
                 }
             }
@@ -918,74 +1134,112 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SignalRdsCard(ui: ConsoleUiState) {
-        val snapshot = ui.snapshot
-        val rds = snapshot.optJSONObject("rds")
+    private fun BottomTuningDock(
+        ui: ConsoleUiState,
+        enabled: Boolean,
+        onSeekDown: () -> Unit,
+        onStepDown: () -> Unit,
+        onPickStep: () -> Unit,
+        onStepUp: () -> Unit,
+        onSeekUp: () -> Unit,
+    ) {
+        val stepHz = ui.snapshot.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        val stepText = when {
+            stepHz == 8330 -> "8.33k"
+            stepHz >= 1000 -> "${stepHz / 1000}k"
+            else -> "${stepHz}Hz"
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ConsoleColors.Surface)
+                .border(1.dp, ConsoleColors.Outline)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            RoundIconButton("‹‹", onClick = onSeekDown, enabled = enabled, fontSize = 17.sp)
+            RoundIconButton("−", onClick = onStepDown, enabled = enabled, fontSize = 22.sp)
+            SecondaryButton(
+                text = stringResource(R.string.step_label, stepText),
+                onClick = onPickStep,
+                enabled = enabled,
+                height = 44.dp,
+            )
+            RoundIconButton("+", onClick = onStepUp, enabled = enabled, fontSize = 22.sp)
+            RoundIconButton("››", onClick = onSeekUp, enabled = enabled, fontSize = 17.sp)
+        }
+    }
+
+    @Composable
+    private fun RdsDetailCard(ui: ConsoleUiState, readOnly: Boolean) {
+        val snap = ui.snapshot
+        val ready = snap.optBoolean("session_ready", false)
+        val rds = snap.optJSONObject("rds")
         ConsoleCard {
             CardTitle(stringResource(R.string.signal_title))
-            Spacer(Modifier.height(12.dp))
-            val hasLevel = snapshot.optBoolean("has_level", false)
-            val level = snapshot.optDouble("level_dbf", 0.0)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SignalBar(level, Modifier.weight(1f))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    if (hasLevel) {
-                        stringResource(
-                            R.string.signal_level,
-                            String.format(Locale.US, "%.1f", level),
-                        )
-                    } else {
-                        stringResource(R.string.signal_no_level)
-                    },
-                    color = ConsoleColors.TextPrimary,
-                    fontSize = 13.sp,
-                )
-            }
-            val bw = snapshot.optInt("bw_khz", 0)
-            if (bw > 0) {
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    stringResource(R.string.signal_bw, bw),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
-            }
-            DividerLine()
+            Spacer(Modifier.height(10.dp))
             val ps = rds?.optString("ps", "")?.trim().orEmpty()
+            val rt = rds?.optString("rt", "")?.trim().orEmpty()
+            val pi = rds?.optInt("pi", -1) ?: -1
+            val piText = if (pi >= 0) String.format(Locale.US, "%04X", pi) else "----"
+            val pty = rds?.optString("pty_label", "")?.takeIf { it.isNotBlank() } ?: "--"
+            val tp = rds?.optBoolean("tp", false) == true
+            val ta = rds?.optBoolean("ta", false) == true
+            val ms = rds?.optBoolean("ms", false) == true
+
             Text(
                 ps.ifEmpty { stringResource(R.string.rds_ps_empty) },
                 color = ConsoleColors.TextPrimary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.height(4.dp))
-            val rt = rds?.optString("rt", "")?.trim().orEmpty()
             Text(
                 rt.ifEmpty { stringResource(R.string.rds_rt_empty) },
                 color = ConsoleColors.TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(8.dp))
-            val pi = rds?.optInt("pi", -1) ?: -1
-            val piText = if (pi >= 0) String.format(Locale.US, "%04X", pi) else "----"
-            val pty = rds?.optString("pty_label", "")?.takeIf { it.isNotBlank() } ?: "--"
             Text(
-                stringResource(R.string.rds_pi_pty, piText, pty),
+                stringResource(R.string.rds_pi_pty, piText, pty) +
+                    " · TP:${if (tp) "1" else "0"} TA:${if (ta) "1" else "0"} MS:${if (ms) "M" else "S"}",
                 color = ConsoleColors.TextSecondary,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
             )
+
+            val af = rds?.optJSONArray("af")
+            if (af != null && af.length() > 0) {
+                DividerLine()
+                Text(
+                    stringResource(R.string.rds_af_label),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                ChipFlow {
+                    for (i in 0 until af.length()) {
+                        val khz = af.optInt(i, 0)
+                        if (khz >= 87500) {
+                            Chip(
+                                label = String.format(Locale.US, "%.1f MHz", khz / 1000.0),
+                                selected = snap.optInt("freq_khz", -1) == khz,
+                                enabled = ready && !readOnly,
+                                onClick = { sessionService?.tuneHz(khz * 1000) },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     @Composable
-    private fun ScanCard(ui: ConsoleUiState) {
+    private fun ScanCard(ui: ConsoleUiState, readOnly: Boolean) {
         var showRange by remember { mutableStateOf(false) }
         val scan = ui.snapshot.optJSONObject("scan")
         val ready = ui.snapshot.optBoolean("session_ready", false)
@@ -1001,14 +1255,12 @@ class MainActivity : ComponentActivity() {
         ConsoleCard {
             CardTitle(stringResource(R.string.scan_title)) {
                 Text(
-                    stringResource(
-                        if (scanActive) R.string.scan_status_running else R.string.scan_status_idle
-                    ),
+                    stringResource(if (scanActive) R.string.scan_status_running else R.string.scan_status_idle),
                     color = if (scanActive) ConsoleColors.Success else ConsoleColors.TextSecondary,
                     fontSize = 12.sp,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             if (!ready) {
                 Text(
                     stringResource(R.string.scan_connect_hint),
@@ -1019,12 +1271,13 @@ class MainActivity : ComponentActivity() {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (scanActive) {
                         SecondaryButton(
                             text = stringResource(R.string.action_stop_scan),
                             onClick = { sessionService?.stopScan() },
+                            enabled = !readOnly,
                             height = 38.dp,
                         )
                     } else {
@@ -1039,6 +1292,7 @@ class MainActivity : ComponentActivity() {
                                     ui.scanRepeat,
                                 )
                             },
+                            enabled = !readOnly,
                             height = 38.dp,
                         )
                     }
@@ -1054,12 +1308,13 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 if (showRange) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = ui.scanFrom,
                             onValueChange = { ui.scanFrom = it.filter { ch -> ch.isDigit() } },
                             label = { Text(stringResource(R.string.scan_from)) },
+                            colors = consoleTextFieldColors(),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -1067,6 +1322,7 @@ class MainActivity : ComponentActivity() {
                             value = ui.scanTo,
                             onValueChange = { ui.scanTo = it.filter { ch -> ch.isDigit() } },
                             label = { Text(stringResource(R.string.scan_to)) },
+                            colors = consoleTextFieldColors(),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -1080,6 +1336,7 @@ class MainActivity : ComponentActivity() {
                             value = ui.scanStep,
                             onValueChange = { ui.scanStep = it.filter { ch -> ch.isDigit() } },
                             label = { Text(stringResource(R.string.scan_step)) },
+                            colors = consoleTextFieldColors(),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -1100,7 +1357,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (scanPts.size >= 2) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 val minF = scanPts.minOf { it.first }
                 val maxF = scanPts.maxOf { it.first }
                 val span = (maxF - minF).let { if (it <= 0.0) 1.0 else it }
@@ -1110,21 +1367,19 @@ class MainActivity : ComponentActivity() {
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(128.dp)
+                        .height(132.dp)
                         .clipToBounds()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(ConsoleColors.Inset)
+                        .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
                         .padding(8.dp)
-                        .pointerInput(scanPts, ui.scanZoom, ui.scanOffset) {
+                        .pointerInput(scanPts, ui.scanZoom, ui.scanOffset, readOnly) {
                             detectTapGestures { pos ->
-                                if (size.width > 0 && scanPts.isNotEmpty()) {
+                                if (!readOnly && size.width > 0 && scanPts.isNotEmpty()) {
                                     val xNorm = (pos.x / size.width).coerceIn(0f, 1f)
                                     val target = startF + xNorm * visibleSpan
-                                    val nearest = scanPts.minByOrNull {
-                                        kotlin.math.abs(it.first - target)
-                                    }
+                                    val nearest = scanPts.minByOrNull { kotlin.math.abs(it.first - target) }
                                     if (nearest != null && nearest.first > 0.0) {
-                                        ui.freqText = nearest.first.toInt().toString()
                                         sessionService?.tuneHz((nearest.first * 1000).toInt())
                                     }
                                 }
@@ -1141,13 +1396,18 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                 ) {
+                    // Subtle grid lines.
+                    for (i in 1..3) {
+                        val gy = size.height * i / 4f
+                        drawLine(ConsoleColors.Outline.copy(alpha = 0.5f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                    }
                     val path = Path()
                     var started = false
                     for ((freq, lvl) in scanPts) {
                         val x = ((freq - startF) / visibleSpan).toFloat() * size.width
                         if (x < -size.width * 0.25f || x > size.width * 1.25f) continue
-                        val norm = (lvl / 90.0).coerceIn(0.0, 1.0)
-                        val y = size.height * (1f - norm.toFloat())
+                        val norm = normalizeDbfLevel(lvl)
+                        val y = size.height * (1f - norm)
                         if (!started) {
                             path.moveTo(x, y)
                             started = true
@@ -1155,15 +1415,10 @@ class MainActivity : ComponentActivity() {
                             path.lineTo(x, y)
                         }
                     }
-                    if (started) {
-                        drawPath(path, ConsoleColors.Accent, style = Stroke(width = 2f))
-                    }
+                    if (started) drawPath(path, ConsoleColors.Accent, style = Stroke(width = 2f))
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         stringResource(R.string.scan_hint),
                         color = ConsoleColors.TextSecondary,
@@ -1183,42 +1438,16 @@ class MainActivity : ComponentActivity() {
                         enabled = ui.scanZoom < 8f,
                         onClick = { ui.scanZoom = (ui.scanZoom * 2f).coerceAtMost(8f) },
                     )
-                    if (ui.scanZoom > 1f) {
-                        SubtleButton(
-                            text = stringResource(R.string.action_reset),
-                            onClick = {
-                                ui.scanZoom = 1f
-                                ui.scanOffset = 0f
-                            },
-                        )
-                    }
                 }
             }
         }
     }
 
     @Composable
-    private fun DecoderStatusText(status: String): String {
-        val normalized = status.lowercase(Locale.US)
-        return when {
-            normalized == "off" || normalized.isEmpty() -> ""
-            normalized == "idle" -> stringResource(R.string.decoder_status_idle)
-            normalized.startsWith("decoding") || normalized.startsWith("locked") ->
-                stringResource(R.string.decoder_status_decoding)
-            normalized.startsWith("searching") || normalized.startsWith("waiting") ->
-                stringResource(R.string.decoder_status_waiting)
-            normalized.startsWith("collecting") -> stringResource(R.string.decoder_status_collecting)
-            normalized.startsWith("decoded") || normalized.startsWith("complete") ->
-                stringResource(R.string.decoder_status_decoded)
-            else -> status
-        }
-    }
-
-    @Composable
     private fun AudioCard(ui: ConsoleUiState) {
-        val snapshot = ui.snapshot
-        val decoder = snapshot.optJSONObject("decoder")
-        val spectrum = snapshot.optJSONObject("spectrum")
+        val snap = ui.snapshot
+        val decoder = snap.optJSONObject("decoder")
+        val spectrum = snap.optJSONObject("spectrum")
         val audioRunning = sessionService?.isAudioRunning == true
         val decoderNames = listOf(
             stringResource(R.string.decoder_off),
@@ -1228,15 +1457,12 @@ class MainActivity : ComponentActivity() {
         ConsoleCard {
             CardTitle(stringResource(R.string.audio_title)) {
                 Text(
-                    stringResource(
-                        if (audioRunning) R.string.audio_status_running
-                        else R.string.audio_status_idle
-                    ),
+                    stringResource(if (audioRunning) R.string.audio_status_running else R.string.audio_status_idle),
                     color = if (audioRunning) ConsoleColors.Success else ConsoleColors.TextSecondary,
                     fontSize = 12.sp,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             if (!audioRunning) {
                 Text(
                     stringResource(R.string.audio_idle_body),
@@ -1244,11 +1470,13 @@ class MainActivity : ComponentActivity() {
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
-                Spacer(Modifier.height(14.dp))
-                AccentButton(
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton(
                     text = stringResource(R.string.action_start_audio),
                     onClick = { startAudioCapture() },
                     modifier = Modifier.fillMaxWidth(),
+                    selected = true,
+                    height = 44.dp,
                 )
             } else {
                 Row(
@@ -1258,43 +1486,62 @@ class MainActivity : ComponentActivity() {
                     Text(
                         stringResource(
                             R.string.audio_level,
-                            String.format(
-                                Locale.US,
-                                "%.1f",
-                                snapshot.optDouble("audio_level_dbfs", -120.0),
-                            ),
+                            String.format(Locale.US, "%.1f", snap.optDouble("audio_level_dbfs", -120.0)),
                         ),
                         color = ConsoleColors.TextPrimary,
                         fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
                         modifier = Modifier.weight(1f),
                     )
                     SecondaryButton(
                         text = stringResource(R.string.action_stop_audio),
                         onClick = { stopAudioCapture() },
-                        height = 34.dp,
+                        height = 36.dp,
                     )
                 }
                 val bins = spectrum?.optJSONArray("bins")
                 if (bins != null && bins.length() >= 2) {
                     Spacer(Modifier.height(10.dp))
-                    Canvas(
+                    // Spectrum canvas with dB horizontal grid and 0 / 2 / 4 / 6 kHz scale.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(86.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(ConsoleColors.Inset)
-                            .padding(6.dp),
+                            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                            .padding(8.dp),
                     ) {
-                        val path = Path()
-                        val n = bins.length()
-                        for (i in 0 until n) {
-                            val db = bins.optDouble(i, -110.0).toFloat()
-                            val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
-                            val x = size.width * i / (n - 1f)
-                            val y = size.height * (1f - norm)
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(88.dp),
+                        ) {
+                            for (i in 1..3) {
+                                val gy = size.height * i / 4f
+                                val gx = size.width * i / 4f
+                                drawLine(ConsoleColors.Outline.copy(alpha = 0.55f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                                drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                            }
+                            val path = Path()
+                            val n = bins.length()
+                            for (i in 0 until n) {
+                                val db = bins.optDouble(i, -110.0).toFloat()
+                                val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
+                                val x = size.width * i / (n - 1f)
+                                val y = size.height * (1f - norm)
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, ConsoleColors.Success, style = Stroke(width = 1.8f))
                         }
-                        drawPath(path, ConsoleColors.Accent, style = Stroke(width = 1.6f))
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz").forEach { lbl ->
+                                Text(lbl, color = ConsoleColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
                     }
                 }
                 DividerLine()
@@ -1308,20 +1555,8 @@ class MainActivity : ComponentActivity() {
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    val monitorUnavailable = sessionService?.isMonitorRunning == false
-                    if (monitorUnavailable) {
-                        Text(
-                            stringResource(R.string.monitor_unavailable),
-                            color = ConsoleColors.Warning,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                    }
                     Chip(
-                        label = stringResource(
-                            if (ui.monitorEnabled) R.string.monitor_on
-                            else R.string.monitor_muted
-                        ),
+                        label = stringResource(if (ui.monitorEnabled) R.string.monitor_on else R.string.monitor_muted),
                         selected = ui.monitorEnabled,
                         onClick = {
                             ui.monitorEnabled = !ui.monitorEnabled
@@ -1329,16 +1564,14 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        stringResource(
-                            R.string.monitor_gain,
-                            String.format(Locale.US, "%.2f", ui.monitorVolume),
-                        ),
+                        stringResource(R.string.monitor_gain, String.format(Locale.US, "%.2f", ui.monitorVolume)),
                         color = ConsoleColors.TextSecondary,
                         fontSize = 12.sp,
-                        modifier = Modifier.width(90.dp),
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.width(86.dp),
                     )
                     Slider(
                         value = ui.monitorVolume,
@@ -1349,12 +1582,13 @@ class MainActivity : ComponentActivity() {
                         },
                         enabled = ui.monitorEnabled,
                         valueRange = 0f..1.5f,
+                        colors = consoleSliderColors(),
                         modifier = Modifier.weight(1f),
                     )
                 }
                 DividerLine()
-                val recording = snapshot.optBoolean("recording", false)
-                val recordedFrames = snapshot.optLong("recorded_frames", 0L)
+                val recording = snap.optBoolean("recording", false)
+                val recordedFrames = snap.optLong("recorded_frames", 0L)
                 val lastRecording = sessionService?.lastRecordingFile
                 val hasRecording = lastRecording?.exists() == true
                 Row(
@@ -1362,21 +1596,10 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            stringResource(R.string.record_label),
-                            color = ConsoleColors.TextSecondary,
-                            fontSize = 13.sp,
-                        )
+                        Text(stringResource(R.string.record_label), color = ConsoleColors.TextSecondary, fontSize = 13.sp)
                         if (recording) {
                             Text(
-                                stringResource(
-                                    R.string.record_elapsed,
-                                    String.format(
-                                        Locale.US,
-                                        "%.1f",
-                                        recordedFrames / 48000.0,
-                                    ),
-                                ),
+                                stringResource(R.string.record_elapsed, String.format(Locale.US, "%.1f", recordedFrames / 48000.0)),
                                 color = ConsoleColors.Danger,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -1392,34 +1615,16 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    if (recording) {
-                        SecondaryButton(
-                            text = stringResource(R.string.action_stop_recording),
-                            onClick = { stopRecording() },
-                            height = 36.dp,
-                        )
-                    } else {
-                        SecondaryButton(
-                            text = stringResource(R.string.action_start_recording),
-                            onClick = { startRecording() },
-                            height = 36.dp,
-                        )
-                    }
+                    SecondaryButton(
+                        text = stringResource(if (recording) R.string.action_stop_recording else R.string.action_start_recording),
+                        onClick = { if (recording) stopRecording() else startRecording() },
+                        height = 36.dp,
+                    )
                 }
                 if (hasRecording && !recording) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SubtleButton(
-                            text = stringResource(R.string.action_share),
-                            onClick = { shareRecording() },
-                        )
-                        SubtleButton(
-                            text = stringResource(R.string.action_save),
-                            onClick = { saveRecording() },
-                        )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        SubtleButton(text = stringResource(R.string.action_share), onClick = { shareRecording() })
+                        SubtleButton(text = stringResource(R.string.action_save), onClick = { saveRecording() })
                     }
                 }
                 DividerLine()
@@ -1433,93 +1638,54 @@ class MainActivity : ComponentActivity() {
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    val status = DecoderStatusText(decoder?.optString("status", "") ?: "")
-                    if (status.isNotEmpty()) {
-                        Text(
-                            status,
-                            color = ConsoleColors.TextSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                    }
                     Box {
                         var menuOpen by remember { mutableStateOf(false) }
                         SecondaryButton(
                             text = decoderNames[ui.decoderIndex.coerceIn(0, decoderNames.lastIndex)],
                             onClick = { menuOpen = true },
-                            selected = true,
+                            selected = ui.decoderIndex != 0,
                             height = 36.dp,
                         )
                         DropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
+                            modifier = Modifier.background(ConsoleColors.SurfaceHigh),
                         ) {
                             decoderNames.forEachIndexed { idx, name ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             name,
-                                            color = if (idx == ui.decoderIndex) ConsoleColors.Accent
-                                            else ConsoleColors.TextPrimary,
+                                            color = if (idx == ui.decoderIndex) ConsoleColors.Accent else ConsoleColors.TextPrimary,
                                         )
                                     },
                                     onClick = {
                                         menuOpen = false
                                         ui.decoderIndex = idx
                                         sessionService?.setDecoder(idx)
-                                        ui.modRefresh++
                                     },
                                 )
                             }
                         }
                     }
                 }
-                DecoderParams(ui)
                 val decoderText = decoder?.optString("text", "") ?: ""
-                val firmwareDecoderText = decoder?.optString("firmware_text", "") ?: ""
-                val combined = (decoderText + if (firmwareDecoderText.isNotEmpty()) {
-                    "\n@DEC: $firmwareDecoderText"
-                } else {
-                    ""
-                }).trim()
-                val hasText = combined.isNotEmpty()
-                if (hasText || ui.decoderIndex != 0) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val decoderHint = decoder?.optString("hint", "") ?: ""
-                        if (decoderHint.isNotEmpty()) {
-                            Text(
-                                decoderHint,
-                                color = ConsoleColors.TextSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (combined.isNotEmpty()) {
-                            SubtleButton(
-                                text = stringResource(R.string.action_clear),
-                                onClick = { sessionService?.clearDecoder() },
-                            )
-                        }
-                    }
+                val fwText = decoder?.optString("firmware_text", "") ?: ""
+                val combined = (decoderText + if (fwText.isNotEmpty()) "\n@DEC: $fwText" else "").trim()
+                if (combined.isNotEmpty() || ui.decoderIndex != 0) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        if (hasText) combined else stringResource(R.string.decoder_placeholder),
-                        color = if (hasText) ConsoleColors.TextPrimary
-                        else ConsoleColors.TextSecondary.copy(alpha = 0.75f),
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = if (hasText) FontFamily.Monospace else FontFamily.Default,
+                        combined.ifEmpty { stringResource(R.string.decoder_placeholder) },
+                        color = if (combined.isNotEmpty()) ConsoleColors.TextPrimary else ConsoleColors.TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        fontFamily = FontFamily.Monospace,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(130.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .height(120.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(ConsoleColors.Inset)
-                            .padding(12.dp)
+                            .padding(10.dp)
                             .verticalScroll(rememberScrollState()),
                     )
                 }
@@ -1528,243 +1694,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ParamStepper(
-        label: String,
-        onMinus: () -> Unit,
-        onPlus: () -> Unit,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                label,
-                color = ConsoleColors.TextSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f),
-            )
-            SecondaryButton("−", onClick = onMinus, height = 32.dp)
-            SecondaryButton("+", onClick = onPlus, height = 32.dp)
-        }
-    }
-
-    @Composable
-    private fun DecoderParams(ui: ConsoleUiState) {
-        val hasParams = ui.decoderIndex == 1 || ui.decoderIndex == 2 ||
-            ui.decoderIndex == 3 || ui.decoderIndex == 4 || ui.decoderIndex == 9
-        if (!hasParams) return
-        Spacer(Modifier.height(12.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(ConsoleColors.Inset)
-                .padding(12.dp),
-        ) {
-            when (ui.decoderIndex) {
-            1 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_tone)} ${ui.cwTone.toInt()} Hz",
-                        onMinus = {
-                            ui.cwTone = (ui.cwTone - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                        },
-                        onPlus = {
-                            ui.cwTone = (ui.cwTone + 50.0).coerceAtMost(3000.0)
-                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                        },
-                    )
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_wpm)} ${ui.cwWpm.toInt()}",
-                        onMinus = {
-                            ui.cwWpm = (ui.cwWpm - 1.0).coerceAtLeast(5.0)
-                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                        },
-                        onPlus = {
-                            ui.cwWpm = (ui.cwWpm + 1.0).coerceAtMost(60.0)
-                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                        },
-                    )
-                }
-            }
-            2 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_mark)} ${ui.rttyMark.toInt()} Hz",
-                        onMinus = {
-                            ui.rttyMark = (ui.rttyMark - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                        },
-                        onPlus = {
-                            ui.rttyMark = (ui.rttyMark + 50.0).coerceAtMost(4000.0)
-                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                        },
-                    )
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_space)} ${ui.rttySpace.toInt()} Hz",
-                        onMinus = {
-                            ui.rttySpace = (ui.rttySpace - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                        },
-                        onPlus = {
-                            ui.rttySpace = (ui.rttySpace + 50.0).coerceAtMost(4000.0)
-                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                        },
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.label_baud),
-                            color = ConsoleColors.TextSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        ChipFlow {
-                            listOf(45.45, 50.0, 75.0).forEach { baud ->
-                                Chip(
-                                    label = baud.toString(),
-                                    selected = ui.rttyBaud == baud,
-                                    onClick = {
-                                        ui.rttyBaud = baud
-                                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, baud, ui.rttyReverse)
-                                    },
-                                )
-                            }
-                            Chip(
-                                label = stringResource(R.string.label_reverse),
-                                selected = ui.rttyReverse,
-                                onClick = {
-                                    ui.rttyReverse = !ui.rttyReverse
-                                    sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            3 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_tone)} ${ui.pskTone.toInt()} Hz",
-                        onMinus = {
-                            ui.pskTone = (ui.pskTone - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                        },
-                        onPlus = {
-                            ui.pskTone = (ui.pskTone + 50.0).coerceAtMost(4000.0)
-                            sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                        },
-                    )
-                    ChipFlow {
-                        Chip(
-                            label = stringResource(R.string.option_auto_tone),
-                            selected = ui.pskAuto,
-                            onClick = {
-                                ui.pskAuto = !ui.pskAuto
-                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                            },
-                        )
-                        Chip(
-                            label = stringResource(R.string.option_afc),
-                            selected = ui.pskAfc,
-                            onClick = {
-                                ui.pskAfc = !ui.pskAfc
-                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                            },
-                        )
-                        Chip(
-                            label = stringResource(R.string.option_invert),
-                            selected = ui.pskInvert,
-                            onClick = {
-                                ui.pskInvert = !ui.pskInvert
-                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                            },
-                        )
-                    }
-                }
-            }
-            4 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_mark)} ${ui.navtexMark.toInt()} Hz",
-                        onMinus = {
-                            ui.navtexMark = (ui.navtexMark - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                        },
-                        onPlus = {
-                            ui.navtexMark = (ui.navtexMark + 50.0).coerceAtMost(4000.0)
-                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                        },
-                    )
-                    ParamStepper(
-                        label = "${stringResource(R.string.label_space)} ${ui.navtexSpace.toInt()} Hz",
-                        onMinus = {
-                            ui.navtexSpace = (ui.navtexSpace - 50.0).coerceAtLeast(200.0)
-                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                        },
-                        onPlus = {
-                            ui.navtexSpace = (ui.navtexSpace + 50.0).coerceAtMost(4000.0)
-                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                        },
-                    )
-                    ChipFlow {
-                        Chip(
-                            label = stringResource(R.string.option_auto_tone),
-                            selected = ui.navtexAuto,
-                            onClick = {
-                                ui.navtexAuto = !ui.navtexAuto
-                                sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                            },
-                        )
-                        Chip(
-                            label = stringResource(R.string.option_invert),
-                            selected = ui.navtexInvert,
-                            onClick = {
-                                ui.navtexInvert = !ui.navtexInvert
-                                sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                            },
-                        )
-                    }
-                }
-            }
-            9 -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.label_lpm),
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    ChipFlow {
-                        listOf(60, 120, 240).forEach { lpm ->
-                            Chip(
-                                label = lpm.toString(),
-                                selected = ui.wefaxLpm == lpm,
-                                onClick = {
-                                    ui.wefaxLpm = lpm
-                                    sessionService?.configureWefaxLpm(lpm)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-                else -> Unit
-            }
-        }
-    }
-
-    @Composable
     private fun DiagnosticsLink(onClick: () -> Unit) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            SubtleButton(
-                text = stringResource(R.string.settings_diagnostics),
-                onClick = onClick,
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            SubtleButton(text = stringResource(R.string.settings_diagnostics), onClick = onClick)
         }
     }
 
@@ -1784,16 +1716,17 @@ class MainActivity : ComponentActivity() {
                     .padding(20.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val maxDialogHeight = maxHeight * 0.92f
+                val maxDialogHeight = maxHeight * 0.90f
+                // Fixed modifier order: widthIn(max) BEFORE fillMaxWidth() so tablets cap at 520dp!
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .widthIn(max = 520.dp)
+                        .fillMaxWidth()
                         .heightIn(max = maxDialogHeight)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(ConsoleColors.Surface)
-                        .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(24.dp))
-                        .padding(20.dp),
+                        .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(20.dp))
+                        .padding(18.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1802,17 +1735,240 @@ class MainActivity : ComponentActivity() {
                         Text(
                             title,
                             color = ConsoleColors.TextPrimary,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
-                        SubtleButton(
-                            text = stringResource(R.string.action_done),
-                            onClick = onDismiss,
+                        SubtleButton(text = stringResource(R.string.action_done), onClick = onDismiss)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    content()
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ConnectionHubDialog(
+        ui: ConsoleUiState,
+        onDismiss: () -> Unit,
+        onConnectUsb: () -> Unit,
+        onDisconnect: () -> Unit,
+    ) {
+        val snap = ui.snapshot
+        val phase = snap.optString("conn_phase", "disconnected")
+        val isActive = phase != "disconnected" && phase != "auth_failed"
+        var tabMode by remember { mutableStateOf(1) } // Default to XDR TCP (0=USB OTG, 1=XDR TCP)
+        var editId by remember { mutableStateOf("") }
+        var srvName by remember { mutableStateOf("") }
+        var srvHost by remember { mutableStateOf("") }
+        var srvPort by remember { mutableStateOf("7373") }
+        var srvPassword by remember { mutableStateOf("") }
+        var srvGuest by remember { mutableStateOf(false) }
+        var srvAutoReconnect by remember { mutableStateOf(true) }
+
+        DialogFrame(title = stringResource(R.string.conn_sheet_title), onDismiss = onDismiss) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SegmentedToggle(
+                    options = listOf(
+                        stringResource(R.string.conn_mode_usb),
+                        stringResource(R.string.conn_mode_tcp),
+                    ),
+                    selectedIndex = tabMode,
+                    onSelect = { tabMode = it },
+                )
+                Spacer(Modifier.height(14.dp))
+
+                if (tabMode == 0) {
+                    Text(
+                        stringResource(R.string.conn_tcp_usb_hint),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    AccentButton(
+                        text = stringResource(R.string.action_connect_usb_tuner),
+                        onClick = onConnectUsb,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.conn_tcp_servers_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val servers = snap.optJSONArray("servers")
+                    if (servers == null || servers.length() == 0) {
+                        Text(
+                            stringResource(R.string.conn_tcp_empty),
+                            color = ConsoleColors.TextMuted,
+                            fontSize = 12.sp,
+                        )
+                    } else {
+                        for (i in 0 until servers.length()) {
+                            val srv = servers.optJSONObject(i) ?: continue
+                            val sid = srv.optString("id", "")
+                            val sname = srv.optString("name", "")
+                            val shost = srv.optString("host", "")
+                            val sport = srv.optInt("port", 7373)
+                            val sguest = srv.optBoolean("guest_only", false)
+                            val srtt = srv.optInt("last_rtt_ms", -1)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(ConsoleColors.Inset)
+                                    .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sname, color = ConsoleColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "$shost:$sport" +
+                                            (if (sguest) " · Guest" else "") +
+                                            (if (srtt >= 0) " · ${srtt}ms" else ""),
+                                        color = ConsoleColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                SubtleButton(
+                                    text = stringResource(R.string.conn_action_delete),
+                                    color = ConsoleColors.Danger,
+                                    onClick = { sessionService?.removeServerProfile(sid) },
+                                )
+                                SecondaryButton(
+                                    text = stringResource(R.string.action_connect),
+                                    selected = true,
+                                    height = 34.dp,
+                                    onClick = {
+                                        sessionService?.connectServerProfile(sid, sname)
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    DividerLine()
+                    Text(
+                        stringResource(R.string.conn_tcp_quick_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = srvName,
+                        onValueChange = { srvName = it },
+                        label = { Text(stringResource(R.string.conn_tcp_name_label)) },
+                        colors = consoleTextFieldColors(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = srvHost,
+                            onValueChange = { srvHost = it },
+                            label = { Text(stringResource(R.string.conn_tcp_host_label)) },
+                            colors = consoleTextFieldColors(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1.7f),
+                        )
+                        OutlinedTextField(
+                            value = srvPort,
+                            onValueChange = { srvPort = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(stringResource(R.string.conn_tcp_port_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = consoleTextFieldColors(),
+                            singleLine = true,
+                            modifier = Modifier.weight(0.9f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = srvPassword,
+                        onValueChange = { srvPassword = it },
+                        label = { Text(stringResource(R.string.conn_tcp_password_label)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = consoleTextFieldColors(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ChipFlow {
+                        Chip(
+                            label = stringResource(R.string.conn_tcp_guest_option),
+                            selected = srvGuest,
+                            onClick = { srvGuest = !srvGuest },
+                        )
+                        Chip(
+                            label = stringResource(R.string.conn_tcp_autoreconnect),
+                            selected = srvAutoReconnect,
+                            onClick = { srvAutoReconnect = !srvAutoReconnect },
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    content()
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryButton(
+                            text = stringResource(R.string.conn_tcp_connect_now),
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp,
+                            onClick = {
+                                val portInt = (srvPort.toIntOrNull() ?: 7373).coerceIn(1, 65535)
+                                if (startConnectTcpDirect(
+                                        srvHost, portInt, srvPassword, srvGuest, srvAutoReconnect,
+                                        profileName = srvName,
+                                    )
+                                ) {
+                                    onDismiss()
+                                }
+                            },
+                        )
+                        AccentButton(
+                            text = stringResource(R.string.conn_tcp_save_connect),
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp,
+                            onClick = {
+                                val portInt = (srvPort.toIntOrNull() ?: 7373).coerceIn(1, 65535)
+                                if (srvHost.isBlank()) {
+                                    showFeedback(getString(R.string.msg_invalid_host), isError = true)
+                                    return@AccentButton
+                                }
+                                val savedId = sessionService?.saveServerProfile(
+                                    editId, srvName, srvHost, portInt, srvPassword,
+                                    false, srvGuest, srvAutoReconnect, "",
+                                ).orEmpty()
+                                if (savedId.isNotEmpty()) {
+                                    sessionService?.connectServerProfile(savedId, srvName.ifBlank { "$srvHost:$portInt" })
+                                    onDismiss()
+                                } else {
+                                    showFeedback(getString(R.string.msg_invalid_host), isError = true)
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (isActive) {
+                    DividerLine()
+                    SecondaryButton(
+                        text = stringResource(R.string.action_disconnect),
+                        onClick = onDisconnect,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 42.dp,
+                    )
                 }
             }
         }
@@ -1828,7 +1984,7 @@ class MainActivity : ComponentActivity() {
         )
         Spacer(Modifier.height(8.dp))
         ChipFlow { content() }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
     }
 
     @Composable
@@ -1837,74 +1993,86 @@ class MainActivity : ComponentActivity() {
         onDismiss: () -> Unit,
         onShowLogs: () -> Unit,
     ) {
+        val snap = ui.snapshot
+        val ready = snap.optBoolean("session_ready", false)
+        val guest = ready && snap.optString("auth_role", "owner") == "guest"
+        val controlsEnabled = ready && !guest
+
         DialogFrame(title = stringResource(R.string.settings_title), onDismiss = onDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(520.dp)
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    stringResource(R.string.settings_hint),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!ready) {
+                    FeedbackBanner(
+                        text = stringResource(R.string.settings_offline_banner),
+                        isError = false,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else if (guest) {
+                    FeedbackBanner(
+                        text = stringResource(R.string.settings_guest_banner),
+                        isError = false,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    Text(
+                        stringResource(R.string.settings_hint),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                // Consistent top-label + bottom-control form layout throughout.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
                         stringResource(R.string.settings_volume),
                         color = ConsoleColors.TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.width(80.dp),
                     )
-                    Slider(
-                        value = ui.volume,
-                        onValueChange = { value ->
-                            ui.volume = value.coerceIn(0f, 100f)
-                            sessionService?.setVolume(ui.volume.toInt())
-                        },
-                        valueRange = 0f..100f,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
                     Text(
-                        ui.volume.toInt().toString(),
-                        color = ConsoleColors.TextPrimary,
-                        fontSize = 13.sp,
+                        "${ui.volume.toInt()}%",
+                        color = if (controlsEnabled) ConsoleColors.TextPrimary else ConsoleColors.TextMuted,
+                        fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    stringResource(R.string.settings_squelch),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                Slider(
+                    value = ui.volume,
+                    onValueChange = { value ->
+                        ui.volume = value.coerceIn(0f, 100f)
+                        sessionService?.setVolume(ui.volume.toInt())
+                    },
+                    enabled = controlsEnabled,
+                    valueRange = 0f..100f,
+                    colors = consoleSliderColors(),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    listOf(0 to stringResource(R.string.settings_off), 1 to "1", 2 to "2",
-                        3 to "3", 5 to "5", 10 to "10").forEach { (value, name) ->
-                        Chip(
-                            label = name,
-                            selected = ui.squelch == value,
-                            onClick = {
-                                ui.squelch = value
-                                sessionService?.setSquelch(value)
-                            },
-                        )
-                    }
+                Spacer(Modifier.height(10.dp))
+
+                SettingSection(stringResource(R.string.settings_squelch)) {
+                    listOf(0 to stringResource(R.string.settings_off), 1 to "1", 2 to "2", 3 to "3", 5 to "5", 10 to "10")
+                        .forEach { (value, name) ->
+                            Chip(
+                                label = name,
+                                selected = ui.squelch == value,
+                                enabled = controlsEnabled,
+                                onClick = {
+                                    ui.squelch = value
+                                    sessionService?.setSquelch(value)
+                                },
+                            )
+                        }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    stringResource(R.string.settings_deemphasis),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
+
+                SettingSection(stringResource(R.string.settings_deemphasis)) {
                     listOf(
                         0 to stringResource(R.string.settings_deemph_50),
                         1 to stringResource(R.string.settings_deemph_75),
@@ -1913,6 +2081,7 @@ class MainActivity : ComponentActivity() {
                         Chip(
                             label = name,
                             selected = ui.deemphasis == value,
+                            enabled = controlsEnabled,
                             onClick = {
                                 ui.deemphasis = value
                                 sessionService?.setDeemphasis(value)
@@ -1920,37 +2089,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.settings_agc),
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.width(96.dp),
-                    )
-                    ChipFlow {
-                        for (value in 0..3) {
-                            Chip(
-                                label = value.toString(),
-                                selected = ui.agc == value,
-                                onClick = {
-                                    ui.agc = value
-                                    sessionService?.setAgc(value)
-                                },
-                            )
-                        }
+
+                // Unified top-label RF AGC (no longer mismatched Row layout).
+                SettingSection(stringResource(R.string.settings_agc)) {
+                    for (value in 0..3) {
+                        Chip(
+                            label = value.toString(),
+                            selected = ui.agc == value,
+                            enabled = controlsEnabled,
+                            onClick = {
+                                ui.agc = value
+                                sessionService?.setAgc(value)
+                            },
+                        )
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    stringResource(R.string.settings_output),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
+
+                SettingSection(stringResource(R.string.settings_output)) {
                     listOf(
                         0 to stringResource(R.string.settings_output_auto),
                         1 to stringResource(R.string.settings_output_mono),
@@ -1959,6 +2114,7 @@ class MainActivity : ComponentActivity() {
                         Chip(
                             label = name,
                             selected = ui.outputMode == value,
+                            enabled = controlsEnabled,
                             onClick = {
                                 ui.outputMode = value
                                 sessionService?.setOutputMode(value)
@@ -1966,19 +2122,13 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    stringResource(R.string.settings_antenna),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
+
+                SettingSection(stringResource(R.string.settings_antenna)) {
                     for (value in 0..3) {
                         Chip(
-                            label = value.toString(),
+                            label = "ANT $value",
                             selected = ui.antenna == value,
+                            enabled = controlsEnabled,
                             onClick = {
                                 ui.antenna = value
                                 sessionService?.setAntenna(value)
@@ -1986,11 +2136,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+
                 SettingSection(stringResource(R.string.settings_processing)) {
                     Chip(
                         label = stringResource(R.string.settings_eq),
                         selected = ui.eq,
+                        enabled = controlsEnabled,
                         onClick = {
                             ui.eq = !ui.eq
                             sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
@@ -1999,6 +2150,7 @@ class MainActivity : ComponentActivity() {
                     Chip(
                         label = stringResource(R.string.settings_ims),
                         selected = ui.ims,
+                        enabled = controlsEnabled,
                         onClick = {
                             ui.ims = !ui.ims
                             sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
@@ -2007,6 +2159,7 @@ class MainActivity : ComponentActivity() {
                     Chip(
                         label = stringResource(R.string.settings_nr),
                         selected = ui.nr,
+                        enabled = controlsEnabled,
                         onClick = {
                             ui.nr = !ui.nr
                             sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
@@ -2015,6 +2168,7 @@ class MainActivity : ComponentActivity() {
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_slow)}",
                         selected = ui.ssbAgc == 0,
+                        enabled = controlsEnabled,
                         onClick = {
                             ui.ssbAgc = 0
                             sessionService?.setSsbAgc(false)
@@ -2023,92 +2177,32 @@ class MainActivity : ComponentActivity() {
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_fast)}",
                         selected = ui.ssbAgc != 0,
+                        enabled = controlsEnabled,
                         onClick = {
                             ui.ssbAgc = 1
                             sessionService?.setSsbAgc(true)
                         },
                     )
                 }
-                Text(
-                    stringResource(R.string.settings_narrow_pitch),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    listOf(500, 700, 1000).forEach { hz ->
-                        Chip(
-                            label = "$hz Hz",
-                            selected = ui.narrowPitch == hz,
-                            onClick = {
-                                ui.narrowPitch = hz
-                                sessionService?.setNarrowPitch(hz)
-                            },
-                        )
+
+                // Protocol-driven bandwidth choices from core/protocol.cpp.
+                val bwArray = snap.optJSONArray("bandwidth_options")
+                SettingSection(stringResource(R.string.settings_bandwidth)) {
+                    if (bwArray != null && bwArray.length() > 0) {
+                        for (i in 0 until bwArray.length()) {
+                            val opt = bwArray.optJSONObject(i) ?: continue
+                            val hz = opt.optInt("value", 0)
+                            val label = opt.optString("label", "")
+                            Chip(
+                                label = label,
+                                selected = snap.optInt("bandwidth", -1) == hz,
+                                enabled = controlsEnabled,
+                                onClick = { sessionService?.setBandwidth(hz) },
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    stringResource(R.string.settings_ppm),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SecondaryButton(
-                        text = "-10",
-                        onClick = {
-                            ui.ppm = (ui.ppm - 10).coerceAtLeast(-1000)
-                            sessionService?.setCalibrationPpm(ui.ppm)
-                        },
-                    )
-                    Text(
-                        ui.ppm.toString(),
-                        color = ConsoleColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    SecondaryButton(
-                        text = "+10",
-                        onClick = {
-                            ui.ppm = (ui.ppm + 10).coerceAtMost(1000)
-                            sessionService?.setCalibrationPpm(ui.ppm)
-                        },
-                    )
-                    SubtleButton(
-                        text = stringResource(R.string.action_reset),
-                        onClick = {
-                            ui.ppm = 0
-                            sessionService?.setCalibrationPpm(0)
-                        },
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                val demod = ui.snapshot.optString("demod_name", "WFM").uppercase()
-                val choices = bandwidthChoices(demod)
-                Text(
-                    stringResource(R.string.settings_bandwidth),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    choices.forEach { hz ->
-                        Chip(
-                            label = if (hz == 0) stringResource(R.string.settings_output_auto)
-                            else if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz",
-                            selected = ui.snapshot.optInt("bandwidth", -1) == hz,
-                            onClick = { sessionService?.setBandwidth(hz) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
+
                 SecondaryButton(
                     text = stringResource(R.string.settings_diagnostics),
                     onClick = onShowLogs,
@@ -2120,25 +2214,19 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ModePickerDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
-        val snapshot = ui.snapshot
-        val currentBand = snapshot.optString("band_name", "FM").uppercase()
-        val rawMode = snapshot.optString("raw_mode", "off")
-        val currentDemod = if (rawMode != "off") rawMode.lowercase()
-        else snapshot.optString("demod_name", "WFM").lowercase()
+        val snap = ui.snapshot
+        val currentBand = snap.optString("band_name", "FM").uppercase(Locale.US)
+        val rawMode = snap.optString("raw_mode", "off")
+        val currentDemod = if (rawMode != "off") rawMode.lowercase(Locale.US)
+        else snap.optString("demod_name", "WFM").lowercase(Locale.US)
         DialogFrame(title = stringResource(R.string.mode_dialog_title), onDismiss = onDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    stringResource(R.string.mode_band),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
+                SettingSection(stringResource(R.string.mode_band)) {
                     listOf("FM", "LW", "MW", "SW", "OIRT", "AIR").forEach { band ->
                         Chip(
                             label = band,
@@ -2150,51 +2238,53 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    stringResource(R.string.mode_common),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    listOf(
-                        "wfm" to "WFM", "nfm" to "NFM", "am" to "AM",
-                        "sam" to "SAM", "usb" to "USB", "lsb" to "LSB",
-                    ).forEach { (key, label) ->
-                        Chip(
-                            label = label,
-                            selected = currentDemod == key,
-                            onClick = {
-                                sessionService?.setDemodName(key)
-                                onDismiss()
-                            },
-                        )
-                    }
+                SettingSection(stringResource(R.string.mode_common)) {
+                    listOf("wfm" to "WFM", "nfm" to "NFM", "am" to "AM", "sam" to "SAM", "usb" to "USB", "lsb" to "LSB")
+                        .forEach { (key, label) ->
+                            Chip(
+                                label = label,
+                                selected = currentDemod == key,
+                                onClick = {
+                                    sessionService?.setDemodName(key)
+                                    onDismiss()
+                                },
+                            )
+                        }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    stringResource(R.string.mode_data_raw),
-                    color = ConsoleColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                ChipFlow {
-                    listOf(
-                        "cw" to "CW", "rtty" to "RTTY", "psk" to "PSK31",
-                        "disc" to "DISC", "iq" to "IQ",
-                    ).forEach { (key, label) ->
-                        Chip(
-                            label = label,
-                            selected = currentDemod == key,
-                            onClick = {
-                                sessionService?.setDemodName(key)
-                                onDismiss()
-                            },
-                        )
-                    }
+                SettingSection(stringResource(R.string.mode_data_raw)) {
+                    listOf("cw" to "CW", "rtty" to "RTTY", "psk" to "PSK31", "disc" to "DISC", "iq" to "IQ")
+                        .forEach { (key, label) ->
+                            Chip(
+                                label = label,
+                                selected = currentDemod == key,
+                                onClick = {
+                                    sessionService?.setDemodName(key)
+                                    onDismiss()
+                                },
+                            )
+                        }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StepPickerDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
+        val currentStep = ui.snapshot.optInt("step_hz", 100000)
+        DialogFrame(title = stringResource(R.string.step_dialog_title), onDismiss = onDismiss) {
+            ChipFlow {
+                listOf(
+                    1000 to "1 kHz", 5000 to "5 kHz", 8330 to "8.33 kHz", 9000 to "9 kHz",
+                    10000 to "10 kHz", 50000 to "50 kHz", 100000 to "100 kHz", 200000 to "200 kHz",
+                ).forEach { (hz, label) ->
+                    Chip(
+                        label = label,
+                        selected = currentStep == hz,
+                        onClick = {
+                            sessionService?.setStepHz(hz)
+                            onDismiss()
+                        },
+                    )
                 }
             }
         }
@@ -2202,21 +2292,41 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun FrequencyDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
+        val band = ui.snapshot.optString("band_name", "FM")
         DialogFrame(title = stringResource(R.string.frequency_dialog_title), onDismiss = onDismiss) {
             OutlinedTextField(
                 value = ui.freqText,
-                onValueChange = { ui.freqText = it.filter { ch -> ch.isDigit() } },
-                label = { Text(stringResource(R.string.frequency_field_label)) },
-                supportingText = { Text(stringResource(R.string.frequency_dialog_hint)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                onValueChange = { s -> ui.freqText = s.filter { ch -> ch.isDigit() || ch == '.' } },
+                label = { Text(stringResource(R.string.frequency_smart_label)) },
+                supportingText = { Text(stringResource(R.string.frequency_smart_hint)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = consoleTextFieldColors(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            val qpresets = ui.snapshot.optJSONArray("quick_presets")
+            if (qpresets != null && qpresets.length() > 0) {
+                Spacer(Modifier.height(10.dp))
+                ChipFlow {
+                    for (i in 0 until qpresets.length()) {
+                        val qp = qpresets.optJSONObject(i) ?: continue
+                        val lbl = qp.optString("label", "")
+                        val khz = qp.optInt("freq_khz", 0)
+                        if (lbl.isNotEmpty() && khz > 0) {
+                            Chip(
+                                label = lbl,
+                                selected = false,
+                                onClick = {
+                                    sessionService?.tuneHz(khz * 1000)
+                                    onDismiss()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecondaryButton(
                     text = stringResource(R.string.action_cancel),
                     onClick = onDismiss,
@@ -2225,9 +2335,9 @@ class MainActivity : ComponentActivity() {
                 AccentButton(
                     text = stringResource(R.string.action_tune_freq),
                     onClick = {
-                        val f = ui.freqText.toIntOrNull() ?: 0
-                        if (f > 0) {
-                            sessionService?.tuneHz(f * 1000)
+                        val hz = parseFrequencyInputToHz(ui.freqText, band)
+                        if (hz != null) {
+                            sessionService?.tuneHz(hz)
                             onDismiss()
                         }
                     },
@@ -2263,13 +2373,14 @@ class MainActivity : ComponentActivity() {
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .weight(1f, fill = false)
+                    .heightIn(min = 180.dp, max = 340.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(ConsoleColors.Inset)
                     .padding(12.dp)
                     .verticalScroll(rememberScrollState()),
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             SecondaryButton(
                 text = stringResource(R.string.log_export),
                 onClick = { exportAndShareLog() },
@@ -2278,13 +2389,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun saveCurrentFavorite(ui: ConsoleUiState) {
+        val snap = ui.snapshot
+        val freqKhz = snap.optInt("freq_khz", 0)
+        if (freqKhz <= 0) return
+        val ps = snap.optJSONObject("rds")?.optString("ps", "")?.trim().orEmpty()
+        val demod = snap.optString("demod_name", "wfm").lowercase(Locale.US)
+        val bw = snap.optInt("bandwidth", 0)
+        if (sessionService?.addFavorite(ps, freqKhz, demod, bw) == true) {
+            showFeedback(getString(R.string.msg_fav_saved), isError = false)
+        }
+    }
+
     private fun stepTune(ui: ConsoleUiState, direction: Int) {
-        val snapshot = ui.snapshot
-        val freqHz = snapshot.optInt("freq_hz", 0).let {
-            if (it > 0) it else snapshot.optInt("freq_khz", 0) * 1000
+        val snap = ui.snapshot
+        val freqHz = snap.optInt("freq_hz", 0).let {
+            if (it > 0) it else snap.optInt("freq_khz", 0) * 1000
         }
         if (freqHz <= 0) return
-        val stepHz = snapshot.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        val stepHz = snap.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
         sessionService?.tuneHz((freqHz + direction * stepHz).coerceAtLeast(1000))
     }
 
@@ -2292,26 +2415,19 @@ class MainActivity : ComponentActivity() {
         val freqHz = snapshot.optInt("freq_hz", 0).let {
             if (it > 0) it else snapshot.optInt("freq_khz", 87500) * 1000
         }
-        val air = snapshot.optString("band_name", "").uppercase() == "AIR"
-        val mhz = freqHz / 1000000.0
-        return if (air) String.format(Locale.US, "%.3f", mhz)
-        else String.format(Locale.US, "%.2f", mhz)
-    }
-
-    private fun demodDisplayName(name: String): String {
-        return when (name.lowercase(Locale.US)) {
-            "psk" -> "PSK31"
-            else -> name.uppercase(Locale.US)
+        val band = snapshot.optString("band_name", "FM").uppercase(Locale.US)
+        return when (band) {
+            "LW", "MW" -> (freqHz / 1000).toString()
+            "AIR", "SW" -> String.format(Locale.US, "%.3f", freqHz / 1_000_000.0)
+            else -> String.format(Locale.US, "%.2f", freqHz / 1_000_000.0)
         }
     }
 
-    private fun bandwidthChoices(demod: String): List<Int> {
-        return when (demod.uppercase(Locale.US)) {
-            "WFM" -> listOf(0, 56000, 64000, 84000, 114000, 168000, 254000, 311000, 28000)
-            "USB", "LSB", "CW", "RTTY", "PSK" -> listOf(0, 200, 1500, 2100, 2700)
-            "SAM" -> listOf(0, 3000, 4000, 6000, 8000)
-            else -> listOf(0, 3000, 4000, 6000, 8000, 12000, 17000)
-        }
+    private fun formatEditableFrequency(snapshot: JSONObject): String = formatFrequency(snapshot)
+
+    private fun demodDisplayName(name: String): String = when (name.lowercase(Locale.US)) {
+        "psk" -> "PSK31"
+        else -> name.uppercase(Locale.US)
     }
 
     companion object {

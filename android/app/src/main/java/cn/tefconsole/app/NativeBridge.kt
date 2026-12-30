@@ -7,7 +7,20 @@ object NativeBridge {
 
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
+    external fun nativeSetStorageDir(handle: Long, dirPath: String)
     external fun nativeConnectQueue(handle: Long): Boolean
+    external fun nativeConnectTcp(
+        handle: Long,
+        host: String,
+        port: Int,
+        password: String,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        profileId: String,
+        profileName: String,
+    ): Boolean
+    external fun nativeReconnectNow(handle: Long)
+    external fun nativeCancelReconnect(handle: Long)
     external fun nativeDisconnect(handle: Long)
     external fun nativeFeedRx(handle: Long, data: ByteArray, len: Int)
     external fun nativeTakeTx(handle: Long): ByteArray
@@ -28,6 +41,7 @@ object NativeBridge {
     external fun nativeStopScan(handle: Long): Boolean
     external fun nativeSetVolume(handle: Long, value: Int): Boolean
     external fun nativeSetBandwidth(handle: Long, value: Int): Boolean
+    external fun nativeSetStepHz(handle: Long, hz: Int): Boolean
     external fun nativeSetBandName(handle: Long, name: String): Boolean
     external fun nativeSetDemodName(handle: Long, name: String): Boolean
     external fun nativeTuneHz(handle: Long, hz: Int): Boolean
@@ -46,5 +60,21 @@ object NativeBridge {
     external fun nativeConfigurePsk31(handle: Long, toneHz: Double, autoTone: Boolean, afc: Boolean, invert: Boolean): Boolean
     external fun nativeConfigureNavtex(handle: Long, markHz: Double, spaceHz: Double, autoTone: Boolean, invert: Boolean): Boolean
     external fun nativeConfigureWefaxLpm(handle: Long, lpm: Int): Boolean
+    external fun nativeAddFavorite(handle: Long, name: String, freqKhz: Int, demod: String, bandwidth: Int): Boolean
+    external fun nativeRemoveFavorite(handle: Long, id: String): Boolean
+    external fun nativeSaveServerProfile(
+        handle: Long,
+        id: String,
+        name: String,
+        host: String,
+        port: Int,
+        password: String,
+        keepExistingPassword: Boolean,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        note: String,
+    ): String
+    external fun nativeRemoveServerProfile(handle: Long, id: String): Boolean
+    external fun nativeConnectServerProfile(handle: Long, id: String): Boolean
     external fun nativeLogsText(handle: Long): String
 }

@@ -169,4 +169,56 @@
     <string name="decoder_status_waiting">サーチ中</string>
     <string name="decoder_status_collecting">収集中</string>
     <string name="decoder_status_decoded">デコード完了</string>
+
+    <!-- Connection Hub & XDR TCP -->
+    <string name="conn_sheet_title">チューナー接続</string>
+    <string name="conn_mode_usb">USB OTG</string>
+    <string name="conn_mode_tcp">XDR TCP</string>
+    <string name="conn_pill_standby">待機中</string>
+    <string name="conn_pill_connecting">接続中…</string>
+    <string name="conn_pill_authenticating">認証中…</string>
+    <string name="conn_pill_handshaking">ハンドシェイク中…</string>
+    <string name="conn_pill_reconnecting">再接続中</string>
+    <string name="conn_pill_auth_failed">認証エラー</string>
+    <string name="conn_pill_ready_usb">USB 接続済</string>
+    <string name="conn_pill_ready_tcp">TCP %1$s</string>
+    <string name="conn_tcp_servers_title">保存済み XDR TCP サーバー</string>
+    <string name="conn_tcp_empty">保存された XDR TCP サーバーはありません。</string>
+    <string name="conn_tcp_add_server">サーバー追加</string>
+    <string name="conn_tcp_quick_title">クイック接続</string>
+    <string name="conn_tcp_name_label">表示名（任意）</string>
+    <string name="conn_tcp_host_label">ホストまたは host:port</string>
+    <string name="conn_tcp_port_label">ポート</string>
+    <string name="conn_tcp_password_label">パスワード（SHA-1 認証）</string>
+    <string name="conn_tcp_guest_option">ゲスト読み取り専用</string>
+    <string name="conn_tcp_autoreconnect">自動再接続</string>
+    <string name="conn_tcp_save_connect">保存して接続</string>
+    <string name="conn_tcp_connect_now">今すぐ接続</string>
+    <string name="conn_tcp_usb_hint">TEF668X USB-C OTG チューナーを接続してシリアル制御します。</string>
+    <string name="conn_banner_auth_failed">XDR TCP パスワードが拒否されました（a0）。</string>
+    <string name="conn_banner_guest">ゲスト読み取り専用（a1）— チューニング操作はロック中。</string>
+    <string name="conn_banner_reconnecting">%1$.1f 秒後に再接続（%2$d 回目）</string>
+    <string name="conn_action_retry">再試行</string>
+    <string name="conn_action_switch">切替</string>
+    <string name="conn_action_edit">編集</string>
+    <string name="conn_action_delete">削除</string>
+    <string name="status_connecting_tcp">TCP %1$s に接続中…</string>
+    <string name="status_tcp_connect_failed">TCP 接続に失敗しました</string>
+    <string name="msg_invalid_host">有効なホストまたは host:port を入力してください</string>
+    <string name="msg_fav_saved">お気に入りに保存しました</string>
+
+    <string name="tab_scan">スキャン</string>
+    <string name="tab_audio">音声とデコード</string>
+    <string name="tab_rds">RDS</string>
+    <string name="favorites_title">お気に入り・プリセット</string>
+    <string name="action_save_favorite">+ 保存</string>
+    <string name="step_label">ステップ %1$s</string>
+    <string name="step_dialog_title">同調ステップ</string>
+    <string name="frequency_smart_label">周波数（MHz または kHz）</string>
+    <string name="frequency_smart_hint">FM は 87.5（または 87500）、LW/MW は kHz で入力。</string>
+    <string name="rds_af_label">AF 代替周波数（タップで同調）</string>
+    <string name="settings_offline_banner">未接続 — オフラインプレビューのため設定はロック中です。</string>
+    <string name="settings_guest_banner">ゲスト読み取り専用 — 設定は変更できません。</string>
+    <string name="badge_guest">ゲスト</string>
+
 </resources>

@@ -1,5 +1,6 @@
 package cn.tefconsole.app
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,34 +22,49 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.roundToInt
 
+// Shared Precision Instrument palette aligned with TEF Console Design System v1.0.
 object ConsoleColors {
-    val Bg = Color(0xFF090D12)
-    val Surface = Color(0xFF11171F)
-    val SurfaceHigh = Color(0xFF18212C)
-    val Inset = Color(0xFF0C1117)
-    val Outline = Color(0xFF222D3A)
+    val Bg = Color(0xFF0A0E14)
+    val Surface = Color(0xFF121820)
+    val SurfaceHigh = Color(0xFF1A222D)
+    val Inset = Color(0xFF0B1016)
+    val Outline = Color(0xFF25303E)
     val TextPrimary = Color(0xFFF2F5F9)
-    val TextSecondary = Color(0xFF8B98A8)
-    val Accent = Color(0xFF5AC8FA)
+    val TextSecondary = Color(0xFF8A99AC)
+    val TextMuted = Color(0xFF546273)
+    val Accent = Color(0xFF38BDF8)
     val AccentInk = Color(0xFF05141D)
-    val AccentSoft = Color(0x1F5AC8FA)
-    val Success = Color(0xFF3DD68C)
-    val Warning = Color(0xFFF0B35A)
-    val Danger = Color(0xFFFF6B6B)
+    val AccentSoft = Color(0x2838BDF8)
+    val Success = Color(0xFF34D399)
+    val Warning = Color(0xFFF59E0B)
+    val WarningSoft = Color(0x24F59E0B)
+    val Danger = Color(0xFFF87171)
+    val DangerSoft = Color(0x24F87171)
+    val SegMuted = Color(0xFF1C2632)
 }
 
 @Composable
@@ -57,14 +73,54 @@ fun ConsoleTheme(content: @Composable () -> Unit) {
         colorScheme = darkColorScheme(
             primary = ConsoleColors.Accent,
             onPrimary = ConsoleColors.AccentInk,
+            primaryContainer = ConsoleColors.AccentSoft,
+            onPrimaryContainer = ConsoleColors.Accent,
+            secondary = ConsoleColors.Accent,
+            onSecondary = ConsoleColors.AccentInk,
+            secondaryContainer = ConsoleColors.SurfaceHigh,
+            onSecondaryContainer = ConsoleColors.TextPrimary,
             background = ConsoleColors.Bg,
+            onBackground = ConsoleColors.TextPrimary,
             surface = ConsoleColors.Surface,
             onSurface = ConsoleColors.TextPrimary,
-            onBackground = ConsoleColors.TextPrimary,
+            surfaceVariant = ConsoleColors.SurfaceHigh,
+            onSurfaceVariant = ConsoleColors.TextSecondary,
+            outline = ConsoleColors.Outline,
+            outlineVariant = ConsoleColors.Outline,
+            error = ConsoleColors.Danger,
+            onError = ConsoleColors.AccentInk,
         ),
         content = content,
     )
 }
+
+@Composable
+fun consoleSliderColors(): SliderColors = SliderDefaults.colors(
+    thumbColor = ConsoleColors.Accent,
+    activeTrackColor = ConsoleColors.Accent,
+    inactiveTrackColor = ConsoleColors.SurfaceHigh,
+    activeTickColor = ConsoleColors.Accent,
+    inactiveTickColor = ConsoleColors.Outline,
+    disabledThumbColor = ConsoleColors.TextMuted,
+    disabledActiveTrackColor = ConsoleColors.Outline,
+    disabledInactiveTrackColor = ConsoleColors.Inset,
+)
+
+@Composable
+fun consoleTextFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = ConsoleColors.TextPrimary,
+    unfocusedTextColor = ConsoleColors.TextPrimary,
+    disabledTextColor = ConsoleColors.TextMuted,
+    focusedContainerColor = ConsoleColors.Inset,
+    unfocusedContainerColor = ConsoleColors.Inset,
+    disabledContainerColor = ConsoleColors.Inset,
+    focusedBorderColor = ConsoleColors.Accent,
+    unfocusedBorderColor = ConsoleColors.Outline,
+    disabledBorderColor = ConsoleColors.Outline.copy(alpha = 0.5f),
+    focusedLabelColor = ConsoleColors.Accent,
+    unfocusedLabelColor = ConsoleColors.TextSecondary,
+    cursorColor = ConsoleColors.Accent,
+)
 
 @Composable
 fun ConsoleCard(
@@ -74,10 +130,10 @@ fun ConsoleCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(ConsoleColors.Surface)
-            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(22.dp))
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         content = content,
     )
 }
@@ -95,9 +151,9 @@ fun CardTitle(
         Text(
             text,
             color = ConsoleColors.TextSecondary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.4.sp,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
         )
         if (trailing != null) {
             Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
@@ -111,20 +167,20 @@ fun AccentButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    height: Dp = 48.dp,
+    height: Dp = 46.dp,
 ) {
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (enabled) ConsoleColors.Accent else ConsoleColors.SurfaceHigh)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = if (enabled) ConsoleColors.AccentInk else ConsoleColors.TextSecondary,
+            color = if (enabled) ConsoleColors.AccentInk else ConsoleColors.TextMuted,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -149,17 +205,17 @@ fun SecondaryButton(
             .background(if (selected) ConsoleColors.AccentSoft else ConsoleColors.SurfaceHigh)
             .border(
                 1.dp,
-                if (selected) ConsoleColors.Accent.copy(alpha = 0.55f) else ConsoleColors.Outline,
+                if (selected) ConsoleColors.Accent.copy(alpha = 0.65f) else ConsoleColors.Outline,
                 RoundedCornerShape(12.dp),
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = when {
-                !enabled -> ConsoleColors.TextSecondary.copy(alpha = 0.55f)
+                !enabled -> ConsoleColors.TextMuted
                 selected -> ConsoleColors.Accent
                 else -> ConsoleColors.TextPrimary
             },
@@ -180,27 +236,75 @@ fun Chip(
 ) {
     Box(
         modifier = Modifier
-            .clip(CircleShape)
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) ConsoleColors.AccentSoft else ConsoleColors.SurfaceHigh)
             .border(
                 1.dp,
-                if (selected) ConsoleColors.Accent.copy(alpha = 0.6f) else ConsoleColors.Outline,
-                CircleShape,
+                if (selected) ConsoleColors.Accent.copy(alpha = 0.65f) else ConsoleColors.Outline,
+                RoundedCornerShape(10.dp),
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = when {
-                !enabled -> ConsoleColors.TextSecondary.copy(alpha = 0.5f)
+                !enabled -> ConsoleColors.TextMuted
                 selected -> ConsoleColors.Accent
                 else -> ConsoleColors.TextPrimary
             },
             fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+fun SegmentedToggle(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ConsoleColors.Inset)
+            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (selected) ConsoleColors.AccentSoft else Color.Transparent)
+                    .border(
+                        width = if (selected) 1.dp else 0.dp,
+                        color = if (selected) ConsoleColors.Accent.copy(alpha = 0.6f) else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                    )
+                    .clickable { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (selected) ConsoleColors.Accent else ConsoleColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -210,20 +314,21 @@ fun RoundIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    fontSize: TextUnit = 20.sp,
+    fontSize: TextUnit = 19.sp,
+    size: Dp = 48.dp,
 ) {
     Box(
         modifier = modifier
-            .size(52.dp)
-            .clip(CircleShape)
+            .size(size)
+            .clip(RoundedCornerShape(14.dp))
             .background(ConsoleColors.SurfaceHigh)
-            .border(1.dp, ConsoleColors.Outline, CircleShape)
+            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (enabled) ConsoleColors.TextPrimary else ConsoleColors.TextSecondary.copy(alpha = 0.4f),
+            color = if (enabled) ConsoleColors.TextPrimary else ConsoleColors.TextMuted,
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,
         )
@@ -236,19 +341,63 @@ fun SubtleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    color: Color = ConsoleColors.Accent,
 ) {
     Box(
         modifier = modifier
+            .defaultMinSize(minHeight = 36.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = if (enabled) ConsoleColors.Accent else ConsoleColors.TextSecondary.copy(alpha = 0.5f),
+            color = if (enabled) color else ConsoleColors.TextMuted,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+@Composable
+fun FeedbackBanner(
+    text: String,
+    isError: Boolean,
+    onDismiss: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (isError) ConsoleColors.DangerSoft else ConsoleColors.WarningSoft
+    val border = if (isError) ConsoleColors.Danger else ConsoleColors.Warning
+    val ink = if (isError) ConsoleColors.Danger else ConsoleColors.Warning
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusDot(ink, 7.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            color = ConsoleColors.TextPrimary,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.width(6.dp))
+            SubtleButton(text = actionLabel, onClick = onAction, color = ink)
+        }
+        if (onDismiss != null) {
+            Spacer(Modifier.width(4.dp))
+            SubtleButton(text = "✕", onClick = onDismiss, color = ConsoleColors.TextSecondary)
+        }
     }
 }
 
@@ -269,14 +418,14 @@ fun DividerLine() {
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = 10.dp)
             .height(1.dp)
             .background(ConsoleColors.Outline.copy(alpha = 0.7f)),
     )
 }
 
 @Composable
-fun StatusDot(color: Color, size: Dp = 6.dp) {
+fun StatusDot(color: Color, size: Dp = 7.dp) {
     Box(
         Modifier
             .size(size)
@@ -285,22 +434,129 @@ fun StatusDot(color: Color, size: Dp = 6.dp) {
     )
 }
 
+/**
+ * Pure dBf normalization helper for TEF6686 S-Meter (-10..80 dBf dynamic range).
+ * Fixes the legacy dBm offset bug where 0 dBf noise pegged the bar at 100%.
+ */
+fun normalizeDbfLevel(levelDbf: Double): Float {
+    return ((levelDbf + 10.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
+}
+
+/**
+ * Smart MHz/kHz frequency parser.
+ * For FM/OIRT/AIR or decimal inputs < 500, interprets as MHz; otherwise kHz.
+ */
+fun parseFrequencyInputToHz(raw: String, bandName: String): Int? {
+    val clean = raw.trim()
+    val value = clean.toDoubleOrNull() ?: return null
+    if (!value.isFinite() || value <= 0.0) return null
+    val upperBand = bandName.uppercase(Locale.US)
+    val isMhzBand = upperBand == "FM" || upperBand == "OIRT" || upperBand == "AIR"
+    val hz = if (clean.contains('.') || (isMhzBand && value < 500.0)) {
+        (value * 1_000_000.0).roundToInt()
+    } else {
+        (value * 1_000.0).roundToInt()
+    }
+    return hz.coerceIn(1_000, 327_100_000)
+}
+
 @Composable
-fun SignalBar(levelDbf: Double, modifier: Modifier = Modifier) {
-    val normalized = ((levelDbf + 100.0) / 80.0).coerceIn(0.0, 1.0).toFloat()
-    Box(
-        modifier = modifier
-            .height(6.dp)
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(ConsoleColors.SurfaceHigh),
+fun PrecisionSMeter(
+    levelDbf: Double,
+    hasLevel: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val norm = if (hasLevel) normalizeDbfLevel(levelDbf) else 0f
+    val segments = 24
+    val lit = (norm * segments).roundToInt()
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(12.dp),
+        ) {
+            val gap = 2.dp.toPx()
+            val segW = ((size.width - gap * (segments - 1)) / segments).coerceAtLeast(2f)
+            for (i in 0 until segments) {
+                val x = i * (segW + gap)
+                val color = when {
+                    i >= lit -> ConsoleColors.SegMuted
+                    i >= 20 -> ConsoleColors.Warning
+                    i >= 12 -> ConsoleColors.Success
+                    else -> ConsoleColors.Accent
+                }
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(x, 0f),
+                    size = Size(segW, size.height),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            listOf("0", "20", "40", "60", "80 dBf").forEach { tick ->
+                Text(
+                    tick,
+                    color = ConsoleColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DxMiniMeter(
+    label: String,
+    percent: Int,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = percent.coerceIn(0, 100)
+    val fillColor = when {
+        clamped > 40 -> ConsoleColors.Danger
+        clamped > 15 -> ConsoleColors.Warning
+        else -> ConsoleColors.Success
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Text(
+            label,
+            color = ConsoleColors.TextSecondary,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.width(30.dp),
+        )
         Box(
-            Modifier
-                .fillMaxWidth(normalized)
+            modifier = Modifier
+                .weight(1f)
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(if (normalized > 0.6f) ConsoleColors.Success else ConsoleColors.Accent),
+                .background(ConsoleColors.SegMuted),
+        ) {
+            if (clamped > 0) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(clamped / 100f)
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(fillColor),
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "$clamped%",
+            color = ConsoleColors.TextPrimary,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.width(32.dp),
         )
     }
 }

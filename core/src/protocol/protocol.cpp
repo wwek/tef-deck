@@ -193,6 +193,36 @@ const char* stereoName(StereoState state)
     }
 }
 
+const char* triStateName(TriState state)
+{
+    switch (state) {
+    case TriState::False: return "false";
+    case TriState::True: return "true";
+    case TriState::Unknown:
+    default: return "unknown";
+    }
+}
+
+TriState parseTriState(const std::string& value)
+{
+    const std::string t = trim(value);
+    if (t.empty()) {
+        return TriState::Unknown;
+    }
+    std::string lower;
+    lower.reserve(t.size());
+    for (char ch : t) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    if (lower == "1" || lower == "true" || lower == "yes") {
+        return TriState::True;
+    }
+    if (lower == "0" || lower == "false" || lower == "no") {
+        return TriState::False;
+    }
+    return TriState::Unknown;
+}
+
 const char* signalUnitKey(SignalUnit unit)
 {
     switch (unit) {

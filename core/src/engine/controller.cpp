@@ -245,6 +245,7 @@ bool RadioController::connect(const std::string& path, int baud)
             state_.reconnect_in_ms = 0;
             state_.scan_active = false;
             state_.has_capabilities = false;
+            state_.cap_has_i2s = protocol::TriState::Unknown;
             capabilities_requested_ = false;
             last_error_.clear();
             state_.last_error.clear();
@@ -327,6 +328,7 @@ bool RadioController::connectTcp(const TcpConnectOptions& raw_options)
             state_.reconnect_in_ms = 0;
             state_.scan_active = false;
             state_.has_capabilities = false;
+            state_.cap_has_i2s = protocol::TriState::Unknown;
             capabilities_requested_ = false;
             last_error_.clear();
             state_.last_error.clear();
@@ -667,6 +669,7 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     state_.cap_iq_zero_if = getBool("iq_zero_if");
     state_.cap_iq_draft_q = getBool("iq_draft_q");
     state_.cap_disc_supported = getBool("disc_supported");
+    state_.cap_has_i2s = protocol::parseTriState(get("i2s"));
     state_.cap_am_filters = getInt("am_filters");
     state_.cap_fm_own_filters = getInt("fm_own_filters");
     state_.cap_iq_modes = get("iq_modes");
@@ -1108,6 +1111,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
             state_.auth_role = options.guest_only ? AuthRole::Guest : AuthRole::Owner;
             state_.scan_active = false;
             state_.has_capabilities = false;
+            state_.cap_has_i2s = protocol::TriState::Unknown;
             capabilities_requested_ = false;
             rx_buffer_.clear();
         }

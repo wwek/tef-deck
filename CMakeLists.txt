@@ -59,6 +59,7 @@ add_library(tef_console_core STATIC
     core/src/engine/favorites.cpp
     core/src/engine/server_profiles.cpp
     core/src/engine/operating_mode.cpp
+    core/src/engine/signal_routing.cpp
     core/src/engine/update_checker.cpp
     core/src/engine/radio_map.cpp
     core/src/engine/decode_log_exporter.cpp

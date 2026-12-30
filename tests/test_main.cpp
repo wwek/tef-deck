@@ -13,6 +13,7 @@
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/engine/radio_map.h"
 #include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/engine/signal_routing.h"
 #include "tefconsole/engine/update_checker.h"
 #include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/queue_transport.h"
@@ -5289,6 +5290,298 @@ void testSignalUnitsAndAdvancedRds()
           "RDS Group 4A CT handles 1970-01-01 negative timezone wrap to 1969-12-31");
 }
 
+void testDualPlaneSignalRoutingAndPresets()
+{
+    using namespace engine;
+
+    // 1. @CAP i2s=0|1|unknown TriState parsing and backward compatibility with third-party firmware.
+    check(protocol::parseTriState("1") == protocol::TriState::True &&
+              protocol::parseTriState("0") == protocol::TriState::False &&
+              protocol::parseTriState("") == protocol::TriState::Unknown &&
+              protocol::parseTriState("invalid") == protocol::TriState::Unknown &&
+              std::string(protocol::triStateName(protocol::TriState::Unknown)) == "unknown" &&
+              std::string(protocol::triStateName(protocol::TriState::False)) == "false" &&
+              std::string(protocol::triStateName(protocol::TriState::True)) == "true",
+          "TriState parses 0/1/empty/invalid safely");
+
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "i2s @CAP test connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        // Omitted i2s field (e.g. PE5PVB / xdrd / legacy firmware) -> Unknown.
+        raw->queueRx("@CAP,version=3.1,chip_model=TEF6686,iq_supported=1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        auto st = controller.snapshot();
+        check(st.has_capabilities && st.cap_has_i2s == protocol::TriState::Unknown,
+              "@CAP omitting i2s parses as TriState::Unknown");
+
+        // Explicit i2s=0 (e.g. DP-666 without digital audio) -> False.
+        raw->queueRx("@CAP,version=3.2,chip_model=TEF6686,i2s=0,disc_supported=1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        st = controller.snapshot();
+        check(st.cap_has_i2s == protocol::TriState::False && st.cap_disc_supported,
+              "@CAP i2s=0 parses as TriState::False");
+
+        // Explicit i2s=1 -> True.
+        raw->queueRx("@CAP,version=3.2,chip_model=TEF6686,i2s=1,iq_supported=1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        st = controller.snapshot();
+        check(st.cap_has_i2s == protocol::TriState::True && st.cap_iq_supported,
+              "@CAP i2s=1 parses as TriState::True");
+        controller.disconnect();
+    }
+
+    // 2. SignalMode 3-tier parsing and ConsoleEngine Disc/IF unfiltered passthrough + raw WAV.
+    SignalMode parsed_sm = SignalMode::Audio;
+    check(parseSignalMode("audio", &parsed_sm) && parsed_sm == SignalMode::Audio &&
+              parseSignalMode("iq40k", &parsed_sm) && parsed_sm == SignalMode::Iq40k &&
+              parseSignalMode("disc_if", &parsed_sm) && parsed_sm == SignalMode::DiscIf &&
+              !parseSignalMode("bogus", &parsed_sm),
+          "SignalMode parses audio/iq40k/disc_if and rejects unknown");
+
+    {
+        ConsoleEngine eng;
+        eng.setSignalMode(SignalMode::DiscIf);
+        check(eng.signalMode() == SignalMode::DiscIf && eng.isDiscIfPassthrough() &&
+                  !eng.iqDemodulator().enabled(),
+              "ConsoleEngine DiscIf mode disables narrowband IQ demod for unfiltered passthrough");
+
+        const std::string wav_path = tempTestPath("tef_console_disc_if_raw.wav");
+        std::remove(wav_path.c_str());
+        check(eng.startRecording(wav_path, audio::RecordingFormat::Wav),
+              "ConsoleEngine starts raw WAV recording in DiscIf mode");
+        // Feed a 12 kHz carrier tone (DRM/IF center) and verify wideband spectrum preserves it.
+        std::vector<float> if12k(4096 * 2);
+        for (size_t i = 0; i < 4096; ++i) {
+            const float s =
+                0.5f * std::sin(2.0f * 3.14159265f * 12000.0f * static_cast<float>(i) / 48000.0f);
+            if12k[i * 2] = s;
+            if12k[i * 2 + 1] = s;
+        }
+        eng.audio().pushExternalCapturedFrames(if12k.data(), 4096);
+        eng.poll();
+        check(eng.stopRecording(), "ConsoleEngine finalizes raw DiscIf WAV");
+        auto spec = eng.spectrum().snapshot();
+        size_t peak_bin = 0;
+        for (size_t i = 1; i < spec.bins_db.size(); ++i) {
+            if (spec.bins_db[i] > spec.bins_db[peak_bin]) peak_bin = i;
+        }
+        const float peak_hz =
+            peak_bin < spec.frequencies_hz.size() ? spec.frequencies_hz[peak_bin] : 0.0f;
+        std::ifstream wav_in(wav_path, std::ios::binary | std::ios::ate);
+        const auto wav_bytes = wav_in.is_open() ? wav_in.tellg() : std::streampos(0);
+        wav_in.close();
+        std::remove(wav_path.c_str());
+        check(!spec.iq_mode && std::fabs(peak_hz - 12000.0f) <= 100.0f && wav_bytes > 10000,
+              "DiscIf passthrough preserves 12 kHz IF spectrum peak and writes raw WAV",
+              "peak_hz=" + std::to_string(peak_hz));
+    }
+
+    // 3. SignalRoutingAdvisor covering all 6 user cases + boundaries.
+    // Case 1: Single-cable USB + UAC + 40 kHz IQ + FT8 -> clean match, hint hidden.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::UsbSerial;
+        ctx.control_connected = true;
+        ctx.data_plane = DataPlane::UsbUac;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::Iq40k;
+        ctx.active_decoder = decode::DecoderMode::FT8;
+        ctx.cap_has_i2s = protocol::TriState::True;
+        ctx.iq_demod_mode = dsp::IqDemodMode::USB;
+        ctx.iq_bandwidth_hz = 2700.0;
+        const auto adv = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv.severity == HintSeverity::None &&
+                  adv.flow_chain_en.find("40 kHz IQ") != std::string::npos &&
+                  adv.flow_chain_en.find("USB 2.7k") != std::string::npos &&
+                  adv.flow_chain_en.find("FT8") != std::string::npos,
+              "Case 1 (USB UAC + 40 kHz IQ + FT8) emits flow chain and stays quiet");
+    }
+
+    // Case 2: Remote XDR TCP + RTP Push + Audio + APRS -> clean match, hint hidden.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::XdrTcp;
+        ctx.control_connected = true;
+        ctx.data_plane = DataPlane::RtpPush;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::Audio;
+        ctx.active_decoder = decode::DecoderMode::APRS;
+        ctx.tuner_demod = protocol::Demod::NFM;
+        const auto adv = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv.severity == HintSeverity::None &&
+                  adv.flow_chain_en.find("RTP Audio") != std::string::npos &&
+                  adv.flow_chain_en.find("APRS") != std::string::npos,
+              "Case 2 (XDR TCP + RTP + APRS) matches cleanly with zero warning");
+    }
+
+    // Case 3: DP-666 (i2s=0) connected with no audio input -> gentle Info when idle, Warning when decoding.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::UsbSerial;
+        ctx.control_connected = true;
+        ctx.data_plane = DataPlane::None;
+        ctx.data_running = false;
+        ctx.cap_has_i2s = protocol::TriState::False;
+        ctx.active_decoder = decode::DecoderMode::Off;
+        const auto idle_adv = SignalRoutingAdvisor::evaluate(ctx);
+        ctx.active_decoder = decode::DecoderMode::FT8;
+        const auto dec_adv = SignalRoutingAdvisor::evaluate(ctx);
+        check(idle_adv.severity == HintSeverity::Info && idle_adv.hint_key == "no_i2s_audio" &&
+                  idle_adv.action == HintAction::OpenDataPlane &&
+                  dec_adv.severity == HintSeverity::Warning && dec_adv.hint_key == "no_i2s_audio",
+              "Case 3 (i2s=0 without audio) surfaces gentle 3.5 mm cable guidance");
+    }
+
+    // Case 4: Standard Audio + connected TEF6686 in AM/FM + FT8/WEFAX/RTTY -> amber hint + SwitchToIq40k.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::UsbSerial;
+        ctx.control_connected = true;
+        ctx.data_plane = DataPlane::LocalSoundCard;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::Audio;
+        ctx.tuner_demod = protocol::Demod::AM;
+        ctx.active_decoder = decode::DecoderMode::FT8;
+        const auto adv = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv.severity == HintSeverity::Warning &&
+                  adv.hint_key == "ssb_decoder_on_am_fm" &&
+                  adv.action == HintAction::SwitchToIq40k &&
+                  adv.hint_zh.find("40 kHz IQ") != std::string::npos,
+              "Case 4 (Audio mode + TEF6686 AM + FT8) shows amber hint with SwitchToIq40k action");
+    }
+
+    // Case 5: Standard Audio + DRM30 -> amber hint asking for Disc/IF or 40 kHz IQ.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::UsbSerial;
+        ctx.control_connected = true;
+        ctx.data_plane = DataPlane::LocalSoundCard;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::Audio;
+        ctx.active_decoder = decode::DecoderMode::DRM;
+        ctx.cap_iq_supported = false;
+        const auto adv_disc = SignalRoutingAdvisor::evaluate(ctx);
+        ctx.cap_iq_supported = true;
+        const auto adv_iq = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv_disc.severity == HintSeverity::Warning &&
+                  adv_disc.hint_key == "drm_needs_if_or_iq" &&
+                  adv_disc.action == HintAction::SwitchToDiscIf &&
+                  adv_iq.action == HintAction::SwitchToIq40k,
+              "Case 5 (Audio mode + DRM30) prompts for 12 kHz IF or 40 kHz IQ");
+    }
+
+    // Case 6: Audio-Only mode with external SSB radio on sound card + FT8 -> zero false warning.
+    {
+        RoutingContext ctx;
+        ctx.control_plane = ControlPlane::AudioOnly;
+        ctx.control_connected = false;
+        ctx.data_plane = DataPlane::LocalSoundCard;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::Audio;
+        ctx.tuner_demod = protocol::Demod::WFM; // stale default must not trigger warning
+        ctx.active_decoder = decode::DecoderMode::FT8;
+        const auto adv = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv.severity == HintSeverity::None &&
+                  adv.flow_chain_zh.find("FT8") != std::string::npos,
+              "Case 6 (Audio-Only external SSB radio + FT8) stays completely silent");
+    }
+
+    // Additional boundaries: DiscIf wideband (no decoder / DRM) stays silent; DiscIf + FT8 gives gentle Info.
+    {
+        RoutingContext ctx;
+        ctx.data_plane = DataPlane::LocalSoundCard;
+        ctx.data_running = true;
+        ctx.signal_mode = SignalMode::DiscIf;
+        ctx.active_decoder = decode::DecoderMode::Off;
+        const auto adv_idle = SignalRoutingAdvisor::evaluate(ctx);
+        ctx.active_decoder = decode::DecoderMode::DRM;
+        const auto adv_drm = SignalRoutingAdvisor::evaluate(ctx);
+        ctx.active_decoder = decode::DecoderMode::FT8;
+        const auto adv_ft8 = SignalRoutingAdvisor::evaluate(ctx);
+        check(adv_idle.severity == HintSeverity::None &&
+                  adv_idle.flow_chain_en.find("Disc / IF") != std::string::npos &&
+                  adv_drm.severity == HintSeverity::None &&
+                  adv_ft8.severity == HintSeverity::Info &&
+                  adv_ft8.action == HintAction::SwitchToAudio,
+              "Disc/IF mode matches wideband & DRM silently and gently advises Audio for AF decoders");
+    }
+
+    // 4. IQ mode automatic sideband linkage per decoder.
+    {
+        const auto r_ft8 = recommendedIqForDecoder(decode::DecoderMode::FT8);
+        const auto r_wspr = recommendedIqForDecoder(decode::DecoderMode::WSPR);
+        const auto r_wefax = recommendedIqForDecoder(decode::DecoderMode::WEFAX);
+        const auto r_psk = recommendedIqForDecoder(decode::DecoderMode::PSK31);
+        const auto r_nav = recommendedIqForDecoder(decode::DecoderMode::NAVTEX);
+        const auto r_cw = recommendedIqForDecoder(decode::DecoderMode::CW);
+        const auto r_off = recommendedIqForDecoder(decode::DecoderMode::Off);
+        check(r_ft8.should_apply && r_ft8.mode == dsp::IqDemodMode::USB &&
+                  r_wspr.should_apply && r_wspr.mode == dsp::IqDemodMode::USB &&
+                  r_wefax.should_apply && r_wefax.mode == dsp::IqDemodMode::USB &&
+                  r_psk.should_apply && r_psk.mode == dsp::IqDemodMode::USB &&
+                  r_nav.should_apply && r_nav.mode == dsp::IqDemodMode::USB &&
+                  r_cw.should_apply && r_cw.mode == dsp::IqDemodMode::CW &&
+                  std::fabs(r_cw.bandwidth_hz - 500.0) < 1.0 && !r_off.should_apply,
+              "IQ 40k auto-links recommended sideband/BW for FT8/WSPR/WEFAX/PSK31/NAVTEX/CW");
+    }
+
+    // 5. Decoder Quick Presets catalog & one-click apply (tune + mode + IQ sideband + decoder).
+    {
+        const auto& all = decoderQuickPresets();
+        const auto featured = decoderQuickPresetsFor(decode::DecoderMode::Off);
+        const auto ft8_list = decoderQuickPresetsFor(decode::DecoderMode::FT8);
+        const auto wspr_list = decoderQuickPresetsFor(decode::DecoderMode::WSPR);
+        const auto aprs_list = decoderQuickPresetsFor(decode::DecoderMode::APRS);
+        const auto wefax_list = decoderQuickPresetsFor(decode::DecoderMode::WEFAX);
+        const auto navtex_list = decoderQuickPresetsFor(decode::DecoderMode::NAVTEX);
+        check(all.size() >= 20 && !featured.empty() && ft8_list.size() >= 4 &&
+                  !wspr_list.empty() && !aprs_list.empty() && !wefax_list.empty() &&
+                  !navtex_list.empty(),
+              "Decoder Quick Presets populate FT8/FT4/WSPR/APRS/WEFAX/NAVTEX catalogs");
+
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController radio(std::move(transport));
+        dsp::IqDemodulator iq;
+        decode::DecoderEngine dec;
+        SignalMode sm = SignalMode::Iq40k;
+        iq.setEnabled(true);
+        iq.setMode(dsp::IqDemodMode::AM);
+        iq.setBandwidthHz(6000.0);
+
+        check(radio.connect("loop", 115200), "Quick preset loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        raw->takeTx();
+
+        // Apply 20m FT8 preset -> tunes 14074 kHz, sets IQ to USB 2700 Hz, selects FT8.
+        const auto* ft8_20m = &ft8_list[1]; // 14074 kHz
+        check(applyDecoderQuickPreset(&radio, &iq, &dec, &sm, *ft8_20m, true),
+              "applyDecoderQuickPreset succeeds for 20m FT8");
+        const std::string tx = raw->takeTx();
+        check(tx.find("T14074") != std::string::npos &&
+                  dec.activeMode() == decode::DecoderMode::FT8 &&
+                  iq.config().mode == dsp::IqDemodMode::USB &&
+                  std::fabs(iq.config().bandwidth_hz - 2700.0) < 1.0,
+              "Quick preset tunes 14074 kHz, aligns IQ USB 2700 Hz, and starts FT8",
+              "tx=" + tx);
+
+        // Apply DRM preset from Audio mode -> switches signal mode to DiscIf and starts DRM.
+        sm = SignalMode::Audio;
+        iq.setEnabled(false);
+        const auto drm_list = decoderQuickPresetsFor(decode::DecoderMode::DRM);
+        check(!drm_list.empty() &&
+                  applyDecoderQuickPreset(&radio, &iq, &dec, &sm, drm_list.front(), true) &&
+                  sm == SignalMode::DiscIf && dec.activeMode() == decode::DecoderMode::DRM,
+              "DRM quick preset promotes Audio signal mode to DiscIf and starts DRM");
+        radio.disconnect();
+    }
+}
+
 } // namespace
 
 int main()
@@ -5309,6 +5602,7 @@ int main()
 #endif
     testRdsDecoder();
     testSignalUnitsAndAdvancedRds();
+    testDualPlaneSignalRoutingAndPresets();
     testSpectrum();
     testComplexIqEngine();
     testCwDecoder();

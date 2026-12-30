@@ -179,6 +179,7 @@ struct RadioState {
     bool cap_iq_zero_if = false;
     bool cap_iq_draft_q = false;
     bool cap_disc_supported = false;
+    protocol::TriState cap_has_i2s = protocol::TriState::Unknown;
     int cap_am_filters = 0;
     int cap_fm_own_filters = 0;
     std::string cap_iq_modes;

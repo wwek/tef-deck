@@ -75,6 +75,17 @@ enum class StereoState {
     StereoForcedMono,
 };
 
+// Three-valued capability flag for optional @CAP fields (e.g. i2s=0|1) so
+// third-party firmwares that omit the field stay distinguishable from explicit 0.
+enum class TriState {
+    Unknown = 0,
+    False = 1,
+    True = 2,
+};
+
+const char* triStateName(TriState state);
+TriState parseTriState(const std::string& value);
+
 struct ScanPoint {
     uint32_t freq_khz = 0;
     double level = 0.0;

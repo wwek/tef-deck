@@ -107,10 +107,30 @@ void ConsoleEngine::syncDecodedTelemetry()
     (void)decode_logs_.pollAutoSave(now_ms / 1000ULL);
 }
 
+void ConsoleEngine::setSignalMode(SignalMode mode)
+{
+    signal_mode_.store(static_cast<int>(mode));
+    const bool iq_on = (mode == SignalMode::Iq40k);
+    iq_demod_.setEnabled(iq_on);
+    audio_.setMonitorBypassCapture(iq_on);
+}
+
+SignalMode ConsoleEngine::signalMode() const
+{
+    const SignalMode stored = static_cast<SignalMode>(signal_mode_.load());
+    // Keep backward compatibility if a caller toggled iq_demod_ directly.
+    if (iq_demod_.enabled()) {
+        return SignalMode::Iq40k;
+    }
+    return stored == SignalMode::Iq40k ? SignalMode::Audio : stored;
+}
+
 void ConsoleEngine::poll()
 {
     const dsp::IqDemodConfig iq_cfg = iq_demod_.config();
-    audio_.setMonitorBypassCapture(iq_cfg.enabled);
+    const SignalMode mode = signalMode();
+    const bool use_iq = (mode == SignalMode::Iq40k) && iq_cfg.enabled;
+    audio_.setMonitorBypassCapture(use_iq);
 
     if (net_audio_.isRunning()) {
         std::vector<float> net_frames = net_audio_.takeFrames();
@@ -126,7 +146,7 @@ void ConsoleEngine::poll()
         spectrum_.setSampleRate(static_cast<float>(sample_rate));
 
         const float* downstream_stereo = frames.data();
-        if (iq_cfg.enabled) {
+        if (use_iq) {
             spectrum_.processComplexIq(frames.data(), frame_count, iq_cfg.swap_iq, iq_cfg.dc_remove);
             iq_demod_.setSampleRate(static_cast<double>(sample_rate));
             iq_audio_scratch_.resize(frame_count * 2U);
@@ -135,6 +155,18 @@ void ConsoleEngine::poll()
             downstream_stereo = iq_audio_scratch_.data();
             audio_level_dbfs_.store(
                 dsp::SpectrumAnalyzer::rmsDbfs(downstream_stereo, frame_count));
+        } else if (mode == SignalMode::DiscIf) {
+            // Unfiltered discriminator / 12 kHz IF passthrough: observe full 0..Fs/2
+            // wideband spectrum (L channel preserves raw IF if single-ended, or L+R sum
+            // if stereo) and pass unmodified raw stereo frames to recorder (e.g. Dream WAV)
+            // and wideband stereo decoders (DRM30).
+            audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
+            mono_scratch_.resize(frame_count);
+            for (size_t i = 0; i < frame_count; ++i) {
+                mono_scratch_[i] = 0.5f * (frames[i * 2] + frames[i * 2 + 1]);
+            }
+            spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
+            downstream_stereo = frames.data();
         } else {
             audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
             mono_scratch_.resize(frame_count);

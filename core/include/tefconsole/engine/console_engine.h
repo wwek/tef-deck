@@ -9,6 +9,7 @@
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/decode_log_exporter.h"
 #include "tefconsole/engine/radio_map.h"
+#include "tefconsole/engine/signal_routing.h"
 #include "tefconsole/engine/wefax_scheduler.h"
 
 #include <atomic>
@@ -53,6 +54,11 @@ public:
 
     void poll();
 
+    // Unified 3-tier signal morphology selector (Audio / 40 kHz IQ / Disc-IF).
+    void setSignalMode(SignalMode mode);
+    SignalMode signalMode() const;
+    bool isDiscIfPassthrough() const { return signalMode() == SignalMode::DiscIf; }
+
     bool startAudio(const std::string& input_id = "", const std::string& output_id = "");
     void stopAudio();
     bool startNetAudio(const audio::NetAudioConfig& cfg, const std::string& output_id = "");
@@ -86,6 +92,7 @@ private:
     std::vector<float> iq_audio_scratch_;
     std::atomic<float> audio_level_dbfs_ {-120.0f};
     std::atomic<uint64_t> frames_processed_ {0};
+    std::atomic<int> signal_mode_ {static_cast<int>(SignalMode::Audio)};
 
     // Watermarks for incremental structured ingestion into map & decode log store.
     size_t seen_ft8_count_ = 0;

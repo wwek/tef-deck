@@ -277,4 +277,7 @@
     <string name="action_data_plane_short">Data</string>
     <string name="quick_presets_title">Quick Frequency Presets</string>
 
+    <string name="view_spectrum">Spectrum</string>
+    <string name="view_scope">Scope</string>
+    <string name="wf_auto_scale">Auto Scale</string>
 </resources>

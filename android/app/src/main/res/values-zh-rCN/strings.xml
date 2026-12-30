@@ -277,4 +277,7 @@
     <string name="action_data_plane_short">数据面</string>
     <string name="quick_presets_title">常用频点快捷预设</string>
 
+    <string name="view_spectrum">频谱</string>
+    <string name="view_scope">示波器</string>
+    <string name="wf_auto_scale">自适应色阶</string>
 </resources>

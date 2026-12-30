@@ -275,4 +275,7 @@
     <string name="action_data_plane_short">데이터</string>
     <string name="quick_presets_title">자주 쓰는 주파수 프리셋</string>
 
+    <string name="view_spectrum">스펙트럼</string>
+    <string name="view_scope">오실로스코프</string>
+    <string name="wf_auto_scale">자동 스케일</string>
 </resources>

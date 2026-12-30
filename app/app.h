@@ -209,8 +209,7 @@ private:
     int scan_bw_khz_ = 0;
     bool scan_repeat_ = false;
     bool scan_max_hold_ = false;
-    double scan_view_from_khz_ = 0.0;
-    double scan_view_to_khz_ = 0.0;
+    engine::ScanViewport scan_viewport_;
     double scan_hover_freq_khz_ = -1.0;
     double scan_drag_start_x_ = 0.0;
     double scan_drag_view_from_ = 0.0;
@@ -321,14 +320,20 @@ private:
     int texture_key_mode_ = -1;
     std::vector<uint8_t> image_rgba_scratch_;
 
-    // Spectrum waterfall GL texture.
+    // Spectrum, oscilloscope & waterfall GL texture.
     unsigned int waterfall_texture_ = 0;
     int wf_tex_cols_ = 0;
     int wf_tex_rows_ = 0;
     uint64_t wf_tex_frame_ = 0;
     uint64_t wf_tex_last_upload_ms_ = 0;
+    float wf_tex_lo_db_ = -100.0f;
+    float wf_tex_hi_db_ = -20.0f;
     int wf_range_index_ = 2;
     int wf_gain_db_ = 10;
+    bool wf_auto_scale_ = true;
+    bool scope_view_enabled_ = false;
+    float scope_window_ms_ = 20.0f;
+    float scope_gain_ = 1.0f;
     bool wf_mark_ft8_ = true;
     bool wf_mark_wspr_ = true;
     int wf_marker_hz_ = 0;

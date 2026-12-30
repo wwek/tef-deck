@@ -839,6 +839,14 @@ class TefSessionService : Service() {
     fun stopScan(): Boolean =
         withHandle(false) { h -> NativeBridge.nativeStopScan(h) }
 
+    fun clearScanData() {
+        withHandle(Unit) { h -> NativeBridge.nativeClearScanData(h) }
+    }
+
+    fun configureOscilloscope(windowMs: Float, gain: Float) {
+        withHandle(Unit) { h -> NativeBridge.nativeConfigureOscilloscope(h, windowMs, gain) }
+    }
+
     fun setDeemphasis(value: Int): Boolean =
         withHandle(false) { h -> NativeBridge.nativeSetDeemphasis(h, value) }
 

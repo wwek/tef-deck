@@ -275,4 +275,7 @@
     <string name="action_data_plane_short">データ面</string>
     <string name="quick_presets_title">定番周波数プリセット</string>
 
+    <string name="view_spectrum">スペクトラム</string>
+    <string name="view_scope">オシロ</string>
+    <string name="wf_auto_scale">自動スケール</string>
 </resources>

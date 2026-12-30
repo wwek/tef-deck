@@ -118,6 +118,11 @@ private class ConsoleUiState {
     var scanMaxHold by mutableStateOf(false)
     var scanZoom by mutableStateOf(1f)
     var scanOffset by mutableStateOf(0f)
+    var localStepHz by mutableStateOf(100000)
+    var scopeViewEnabled by mutableStateOf(false)
+    var scopeWindowMs by mutableStateOf(20f)
+    var scopeGain by mutableStateOf(1f)
+    var wfAutoScale by mutableStateOf(true)
     var volume by mutableStateOf(75f)
     var isDraggingVolume by mutableStateOf(false)
     var monitorEnabled by mutableStateOf(true)
@@ -1587,6 +1592,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ScanCard(ui: ConsoleUiState, readOnly: Boolean) {
         var showRange by remember { mutableStateOf(false) }
+        var probedPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
         val scan = ui.snapshot.optJSONObject("scan")
         val ready = ui.snapshot.optBoolean("session_ready", false)
         val scanActive = scan?.optBoolean("active", false) ?: false
@@ -1597,6 +1603,9 @@ class MainActivity : ComponentActivity() {
                 val p = points.optJSONObject(i) ?: continue
                 scanPts.add(p.optDouble("freq", 0.0) to p.optDouble("level", 0.0))
             }
+        }
+        if (scanPts.isEmpty() && probedPoint != null) {
+            probedPoint = null
         }
         ConsoleCard {
             CardTitle(stringResource(R.string.scan_title)) {
@@ -1630,6 +1639,7 @@ class MainActivity : ComponentActivity() {
                         AccentButton(
                             text = stringResource(R.string.action_start_scan),
                             onClick = {
+                                sessionService?.setScanMaxHold(ui.scanMaxHold)
                                 sessionService?.startScan(
                                     ui.scanFrom.toIntOrNull() ?: 87500,
                                     ui.scanTo.toIntOrNull() ?: 108000,
@@ -1646,6 +1656,17 @@ class MainActivity : ComponentActivity() {
                         text = stringResource(R.string.action_range),
                         onClick = { showRange = !showRange },
                     )
+                    if (scanPts.isNotEmpty()) {
+                        SubtleButton(
+                            text = stringResource(R.string.action_clear),
+                            onClick = {
+                                probedPoint = null
+                                ui.scanZoom = 1f
+                                ui.scanOffset = 0f
+                                sessionService?.clearScanData()
+                            },
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     Text(
                         stringResource(R.string.scan_points, scanPts.size),
@@ -1700,6 +1721,22 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(9 to "9 kHz", 10 to "10 kHz", 25 to "25 kHz", 100 to "100 kHz")
+                            .forEach { (stepKhz, lbl) ->
+                                Chip(
+                                    label = lbl,
+                                    selected = ui.scanStep.toIntOrNull() == stepKhz,
+                                    onClick = { ui.scanStep = stepKhz.toString() },
+                                )
+                            }
+                    }
                 }
             }
             if (scanPts.size >= 2) {
@@ -1709,6 +1746,16 @@ class MainActivity : ComponentActivity() {
                 val maxLvl = scanPts.maxOf { it.second }
                 val minLvl = scanPts.minOf { it.second }
                 val scanUnitLbl = signalUnitLabel(ui.signalUnit)
+                val span = (maxF - minF).let { if (it <= 0.0) 1.0 else it }
+                val zoom = ui.scanZoom.coerceIn(1f, 8f)
+                val visibleSpan = span / zoom
+                val startF = minF + ui.scanOffset.coerceIn(0f, 1f) * (span - visibleSpan)
+                val endF = startF + visibleSpan
+                val rangeText = if (maxF < 3000.0) {
+                    String.format(Locale.US, "%.0f–%.0f kHz", startF, endF)
+                } else {
+                    String.format(Locale.US, "%.2f–%.2f MHz", startF / 1000.0, endF / 1000.0)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1726,22 +1773,41 @@ class MainActivity : ComponentActivity() {
                         fontFamily = FontFamily.Monospace,
                     )
                     Text(
-                        String.format(Locale.US, "%.2f–%.2f MHz", minF / 1000.0, maxF / 1000.0),
+                        "$rangeText · ${String.format(Locale.US, "%.1fx", zoom)}",
                         color = ConsoleColors.TextMuted,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
+                probedPoint?.let { (pf, pl) ->
+                    Spacer(Modifier.height(4.dp))
+                    val fStr = if (pf < 3000.0) {
+                        String.format(Locale.US, "%.0f kHz", pf)
+                    } else {
+                        String.format(Locale.US, "%.3f MHz", pf / 1000.0)
+                    }
+                    Text(
+                        String.format(
+                            Locale.US,
+                            "Cursor %s · %.1f %s",
+                            fStr,
+                            convertSignalFromDbf(pl, ui.signalUnit),
+                            scanUnitLbl,
+                        ),
+                        color = ConsoleColors.Warning,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
-                val span = (maxF - minF).let { if (it <= 0.0) 1.0 else it }
-                val zoom = ui.scanZoom.coerceIn(1f, 8f)
-                val visibleSpan = span / zoom
-                val startF = minF + ui.scanOffset.coerceIn(0f, 1f) * (span - visibleSpan)
                 val latestPts by rememberUpdatedState(scanPts)
                 val latestStartF by rememberUpdatedState(startF)
                 val latestVisibleSpan by rememberUpdatedState(visibleSpan)
                 val latestReadOnly by rememberUpdatedState(readOnly)
                 val latestZoom by rememberUpdatedState(zoom)
+                val latestStepKhz by rememberUpdatedState(
+                    (ui.scanStep.toIntOrNull() ?: (ui.localStepHz / 1000)).coerceAtLeast(1)
+                )
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1754,12 +1820,17 @@ class MainActivity : ComponentActivity() {
                         .pointerInput(Unit) {
                             detectTapGestures { pos ->
                                 val pts = latestPts
-                                if (!latestReadOnly && size.width > 0 && pts.isNotEmpty()) {
+                                if (size.width > 0 && pts.isNotEmpty()) {
                                     val xNorm = (pos.x / size.width).coerceIn(0f, 1f)
-                                    val target = latestStartF + xNorm * latestVisibleSpan
-                                    val nearest = pts.minByOrNull { kotlin.math.abs(it.first - target) }
+                                    val rawTarget = latestStartF + xNorm * latestVisibleSpan
+                                    val step = latestStepKhz.toDouble()
+                                    val snapped = kotlin.math.round(rawTarget / step) * step
+                                    val nearest = pts.minByOrNull { kotlin.math.abs(it.first - snapped) }
                                     if (nearest != null && nearest.first > 0.0) {
-                                        sessionService?.tuneHz((nearest.first * 1000).toInt())
+                                        probedPoint = nearest
+                                        if (!latestReadOnly) {
+                                            sessionService?.tuneHz((nearest.first * 1000).toInt())
+                                        }
                                     }
                                 }
                             }
@@ -1798,9 +1869,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (started) drawPath(path, ConsoleColors.Accent, style = Stroke(width = 2f))
+                    probedPoint?.let { (pf, _) ->
+                        if (pf in startF..endF) {
+                            val px = ((pf - startF) / visibleSpan).toFloat() * size.width
+                            drawLine(ConsoleColors.Warning, Offset(px, 0f), Offset(px, size.height), 1.5f)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         stringResource(R.string.scan_hint),
                         color = ConsoleColors.TextSecondary,
@@ -1820,6 +1900,15 @@ class MainActivity : ComponentActivity() {
                         enabled = ui.scanZoom < 8f,
                         onClick = { ui.scanZoom = (ui.scanZoom * 2f).coerceAtMost(8f) },
                     )
+                    if (ui.scanZoom > 1f) {
+                        SubtleButton(
+                            text = stringResource(R.string.action_reset),
+                            onClick = {
+                                ui.scanZoom = 1f
+                                ui.scanOffset = 0f
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -2048,6 +2137,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val bins = spectrum?.optJSONArray("bins")
+                val osc = snap.optJSONObject("oscilloscope")
                 val specIqMode = spectrum?.optBoolean("iq_mode", false) == true && iqEnabled
                 val minFreqHz = if (specIqMode) spectrum?.optDouble("min_freq_hz", -20000.0)?.toFloat() ?: -20000f else 0f
                 val maxFreqHz = when {
@@ -2056,9 +2146,149 @@ class MainActivity : ComponentActivity() {
                     else -> 6000f
                 }
                 val freqSpan = (maxFreqHz - minFreqHz).coerceAtLeast(1f)
-                if (bins != null && bins.length() >= 2) {
-                    Spacer(Modifier.height(10.dp))
-                    // Spectrum canvas: 0..6 kHz audio or +/-20 kHz complex IQ with tap-to-tune.
+                val autoMinDb = spectrum?.optDouble("auto_min_db", -100.0)?.toFloat() ?: -100f
+                val autoMaxDb = spectrum?.optDouble("auto_max_db", -20.0)?.toFloat() ?: -20f
+                val effMinDb = if (ui.wfAutoScale) autoMinDb else -110f
+                val effMaxDb = if (ui.wfAutoScale) maxOf(effMinDb + 12f, autoMaxDb) else 0f
+                var specProbeNorm by remember { mutableStateOf<Float?>(null) }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Chip(
+                        label = stringResource(R.string.view_spectrum),
+                        selected = !ui.scopeViewEnabled,
+                        onClick = { ui.scopeViewEnabled = false },
+                    )
+                    Chip(
+                        label = stringResource(R.string.view_scope),
+                        selected = ui.scopeViewEnabled,
+                        onClick = {
+                            ui.scopeViewEnabled = true
+                            sessionService?.configureOscilloscope(ui.scopeWindowMs, ui.scopeGain)
+                        },
+                    )
+                    if (!ui.scopeViewEnabled) {
+                        Chip(
+                            label = stringResource(R.string.wf_auto_scale),
+                            selected = ui.wfAutoScale,
+                            onClick = { ui.wfAutoScale = !ui.wfAutoScale },
+                        )
+                        if (ui.wfAutoScale) {
+                            Text(
+                                String.format(Locale.US, "%.0f..%.0f dB", effMinDb, effMaxDb),
+                                color = ConsoleColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+
+                if (ui.scopeViewEnabled) {
+                    val oscSamples = osc?.optJSONArray("samples")
+                    val oscTrig = osc?.optBoolean("triggered", false) == true
+                    val oscPeak = osc?.optDouble("peak", 0.0) ?: 0.0
+                    val oscRms = osc?.optDouble("rms", 0.0) ?: 0.0
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(5f to "5ms", 10f to "10ms", 20f to "20ms", 40f to "40ms")
+                            .forEach { (ms, lbl) ->
+                                Chip(
+                                    label = lbl,
+                                    selected = kotlin.math.abs(ui.scopeWindowMs - ms) < 0.5f,
+                                    onClick = {
+                                        ui.scopeWindowMs = ms
+                                        sessionService?.configureOscilloscope(ui.scopeWindowMs, ui.scopeGain)
+                                    },
+                                )
+                            }
+                        listOf(1f to "1x", 2f to "2x", 4f to "4x", 8f to "8x")
+                            .forEach { (g, lbl) ->
+                                Chip(
+                                    label = lbl,
+                                    selected = kotlin.math.abs(ui.scopeGain - g) < 0.25f,
+                                    onClick = {
+                                        ui.scopeGain = g
+                                        sessionService?.configureOscilloscope(ui.scopeWindowMs, ui.scopeGain)
+                                    },
+                                )
+                            }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConsoleColors.Inset)
+                            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                if (oscTrig) "TRIG ^0" else "FREE",
+                                color = if (oscTrig) ConsoleColors.Success else ConsoleColors.Warning,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                String.format(
+                                    Locale.US,
+                                    "Peak %.2f · RMS %.2f · %.0f ms",
+                                    oscPeak,
+                                    oscRms,
+                                    ui.scopeWindowMs,
+                                ),
+                                color = ConsoleColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(104.dp),
+                        ) {
+                            val midY = size.height * 0.5f
+                            val halfH = (size.height * 0.44f).coerceAtLeast(6f)
+                            for (i in 1..3) {
+                                val gx = size.width * i / 4f
+                                drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                            }
+                            drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(0f, midY - halfH * 0.5f), Offset(size.width, midY - halfH * 0.5f), 1f)
+                            drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(0f, midY + halfH * 0.5f), Offset(size.width, midY + halfH * 0.5f), 1f)
+                            drawLine(ConsoleColors.Outline, Offset(0f, midY), Offset(size.width, midY), 1.4f)
+                            if (oscSamples != null && oscSamples.length() >= 2) {
+                                val path = Path()
+                                val n = oscSamples.length()
+                                for (i in 0 until n) {
+                                    val s = oscSamples.optDouble(i, 0.0).toFloat().coerceIn(-1f, 1f)
+                                    val x = size.width * i / (n - 1f)
+                                    val y = midY - s * halfH
+                                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                }
+                                drawPath(path, ConsoleColors.Success, style = Stroke(width = 1.9f))
+                            }
+                        }
+                    }
+                } else if (bins != null && bins.length() >= 2) {
+                    Spacer(Modifier.height(8.dp))
+                    // Spectrum canvas: adaptive/fixed dB scaling + tap readout (exact freq + dB).
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2074,24 +2304,48 @@ class MainActivity : ComponentActivity() {
                         val curIqDc by rememberUpdatedState(iqDc)
                         val curMinF by rememberUpdatedState(minFreqHz)
                         val curSpan by rememberUpdatedState(freqSpan)
+                        val curSpecIq by rememberUpdatedState(specIqMode)
+                        val probeFrac = specProbeNorm
+                        if (probeFrac != null) {
+                            val idx = ((probeFrac * (bins.length() - 1)).toInt()).coerceIn(0, bins.length() - 1)
+                            val pDb = bins.optDouble(idx, effMinDb.toDouble())
+                            val pHz = minFreqHz + probeFrac * freqSpan
+                            val pFreqStr = when {
+                                specIqMode -> {
+                                    val rfMhz = snap.optInt("freq_khz", 0) / 1000.0 + pHz / 1_000_000.0
+                                    String.format(Locale.US, "%.4f MHz (%+.0f Hz)", rfMhz, pHz)
+                                }
+                                pHz >= 1000f -> String.format(Locale.US, "%.2f kHz", pHz / 1000f)
+                                else -> String.format(Locale.US, "%.0f Hz", pHz)
+                            }
+                            Text(
+                                String.format(Locale.US, "%s  |  %.1f dB", pFreqStr, pDb),
+                                color = ConsoleColors.Accent,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(if (specIqMode) 112.dp else 88.dp)
                                 .pointerInput(specIqMode) {
-                                    if (!specIqMode) return@pointerInput
                                     detectTapGestures { offset ->
-                                        if (curIqEnabled && size.width > 0) {
+                                        if (size.width > 0) {
                                             val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                            val targetHz = ((curMinF + frac * curSpan) / 10f).toInt() * 10.0
-                                            sessionService?.configureIq(
-                                                true,
-                                                curIqMode,
-                                                targetHz.coerceIn(-20000.0, 20000.0),
-                                                curIqBw,
-                                                curIqSwap,
-                                                curIqDc,
-                                            )
+                                            specProbeNorm = frac
+                                            if (curSpecIq && curIqEnabled) {
+                                                val targetHz = ((curMinF + frac * curSpan) / 10f).toInt() * 10.0
+                                                sessionService?.configureIq(
+                                                    true,
+                                                    curIqMode,
+                                                    targetHz.coerceIn(-20000.0, 20000.0),
+                                                    curIqBw,
+                                                    curIqSwap,
+                                                    curIqDc,
+                                                )
+                                            }
                                         }
                                     }
                                 },
@@ -2125,16 +2379,21 @@ class MainActivity : ComponentActivity() {
                                 )
                                 drawLine(ConsoleColors.Warning, Offset(xCar, 0f), Offset(xCar, size.height), 2.2f)
                             }
+                            val dbSpan = (effMaxDb - effMinDb).coerceAtLeast(1f)
                             val path = Path()
                             val n = bins.length()
                             for (i in 0 until n) {
-                                val db = bins.optDouble(i, -110.0).toFloat()
-                                val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
+                                val db = bins.optDouble(i, effMinDb.toDouble()).toFloat()
+                                val norm = ((db - effMinDb) / dbSpan).coerceIn(0f, 1f)
                                 val x = size.width * i / (n - 1f)
                                 val y = size.height * (1f - norm)
                                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                             }
                             drawPath(path, ConsoleColors.Success, style = Stroke(width = 1.8f))
+                            probeFrac?.let { pf ->
+                                val px = pf * size.width
+                                drawLine(ConsoleColors.Accent, Offset(px, 0f), Offset(px, size.height), 1.4f)
+                            }
                         }
                         Spacer(Modifier.height(4.dp))
                         Row(
@@ -3646,6 +3905,46 @@ class MainActivity : ComponentActivity() {
                             selected = currentBand == band,
                             onClick = {
                                 sessionService?.setBandName(band)
+                                when (band) {
+                                    "MW" -> {
+                                        ui.localStepHz = 9000
+                                        ui.scanFrom = "520"
+                                        ui.scanTo = "1710"
+                                        ui.scanStep = "9"
+                                    }
+                                    "LW" -> {
+                                        ui.localStepHz = 9000
+                                        ui.scanFrom = "144"
+                                        ui.scanTo = "288"
+                                        ui.scanStep = "9"
+                                    }
+                                    "SW" -> {
+                                        ui.localStepHz = 5000
+                                        ui.scanFrom = "3200"
+                                        ui.scanTo = "26100"
+                                        ui.scanStep = "5"
+                                    }
+                                    "AIR" -> {
+                                        ui.localStepHz = 25000
+                                        ui.scanFrom = "118000"
+                                        ui.scanTo = "137000"
+                                        ui.scanStep = "25"
+                                    }
+                                    "OIRT" -> {
+                                        ui.localStepHz = 30000
+                                        ui.scanFrom = "65000"
+                                        ui.scanTo = "74000"
+                                        ui.scanStep = "30"
+                                    }
+                                    else -> {
+                                        ui.localStepHz = 100000
+                                        ui.scanFrom = "87500"
+                                        ui.scanTo = "108000"
+                                        ui.scanStep = "100"
+                                    }
+                                }
+                                ui.scanZoom = 1f
+                                ui.scanOffset = 0f
                                 onDismiss()
                             },
                         )
@@ -3683,7 +3982,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun StepPickerDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
-        val currentStep = ui.snapshot.optInt("step_hz", 100000)
+        val currentStep = ui.snapshot.optInt("step_hz", 0).let {
+            if (it > 0) it else ui.localStepHz
+        }
         DialogFrame(title = stringResource(R.string.step_dialog_title), onDismiss = onDismiss) {
             ChipFlow {
                 listOf(
@@ -3694,6 +3995,7 @@ class MainActivity : ComponentActivity() {
                         label = label,
                         selected = currentStep == hz,
                         onClick = {
+                            ui.localStepHz = hz
                             sessionService?.setStepHz(hz)
                             onDismiss()
                         },
@@ -3820,7 +4122,9 @@ class MainActivity : ComponentActivity() {
             if (it > 0) it else snap.optInt("freq_khz", 0) * 1000
         }
         if (freqHz <= 0) return
-        val stepHz = snap.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        val stepHz = snap.optInt("step_hz", 0).let {
+            if (it > 0) it else ui.localStepHz.coerceAtLeast(1000)
+        }
         sessionService?.tuneHz((freqHz + direction * stepHz).coerceAtLeast(1000))
     }
 

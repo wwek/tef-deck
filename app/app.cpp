@@ -1016,6 +1016,8 @@ void DesktopApp::loadUiPrefs()
         } else if (key == "update_mirror") {
             update_prefs_.mirror_template = value;
             std::snprintf(update_mirror_buf_, sizeof(update_mirror_buf_), "%s", value.c_str());
+        } else if (key == "wf_auto_scale") {
+            wf_auto_scale_ = (value != "0" && value != "false");
         }
     }
 }
@@ -1048,6 +1050,7 @@ void DesktopApp::saveUiPrefs()
     out << "skipped_version=" << sanitizeLine(update_prefs_.skipped_version) << "\n";
     out << "update_source=" << static_cast<int>(update_prefs_.update_source) << "\n";
     out << "update_mirror=" << sanitizeLine(update_prefs_.mirror_template) << "\n";
+    out << "wf_auto_scale=" << (wf_auto_scale_ ? "1" : "0") << "\n";
 }
 
 void DesktopApp::openReleaseUrl(const std::string& url)
@@ -1256,9 +1259,15 @@ void DesktopApp::stepTune(int direction)
     if (radio_.auth_role == engine::AuthRole::Guest) {
         return;
     }
-    const int step_khz =
-        std::max(1, static_cast<int>(radio_.step_hz >= 1000 ? radio_.step_hz / 1000
-                                                            : (radio_.step_khz > 0 ? radio_.step_khz : 100)));
+    int step_khz = 100;
+    if (radio_.step_hz >= 1000) {
+        step_khz = static_cast<int>(radio_.step_hz / 1000U);
+    } else if (ext_step_hz_ >= 1000) {
+        step_khz = ext_step_hz_ / 1000;
+    } else if (radio_.step_khz > 0) {
+        step_khz = radio_.step_khz;
+    }
+    step_khz = std::max(1, step_khz);
     const int nf = std::clamp(freq_khz_ + direction * step_khz, 1, 327100);
     freq_khz_ = nf;
     last_snapshot_freq_ = nf;
@@ -2482,12 +2491,25 @@ void DesktopApp::drawHeroDeck()
                     scan_from_khz_ = static_cast<int>(ctx.from_khz);
                     scan_to_khz_ = static_cast<int>(ctx.to_khz);
                     scan_step_khz_ = static_cast<int>(ctx.step_khz);
-                    scan_view_from_khz_ = 0.0;
-                    scan_view_to_khz_ = 0.0;
+                    scan_viewport_.setFullRange(static_cast<double>(scan_from_khz_),
+                                                static_cast<double>(scan_to_khz_),
+                                                static_cast<double>(scan_step_khz_));
                 }
                 if (nb == protocol::Band::AIR) {
                     engine_.radio().setExtStep(engine::airBandStepHz());
                     ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+                } else if (nb == protocol::Band::MW || nb == protocol::Band::LW) {
+                    ext_step_hz_ = 9000;
+                    if (radio_.has_capabilities) {
+                        engine_.radio().setExtStep(9000U);
+                    }
+                } else if (nb == protocol::Band::SW) {
+                    ext_step_hz_ = 5000;
+                    if (radio_.has_capabilities) {
+                        engine_.radio().setExtStep(5000U);
+                    }
+                } else {
+                    ext_step_hz_ = 100000;
                 }
             }
         }
@@ -2513,8 +2535,9 @@ void DesktopApp::drawHeroDeck()
                         scan_from_khz_ = static_cast<int>(ctx.from_khz);
                         scan_to_khz_ = static_cast<int>(ctx.to_khz);
                         scan_step_khz_ = static_cast<int>(ctx.step_khz);
-                        scan_view_from_khz_ = 0.0;
-                        scan_view_to_khz_ = 0.0;
+                        scan_viewport_.setFullRange(static_cast<double>(scan_from_khz_),
+                                                    static_cast<double>(scan_to_khz_),
+                                                    static_cast<double>(scan_step_khz_));
                     }
                 }
             }
@@ -3328,21 +3351,37 @@ void DesktopApp::drawSpectrumTab()
         syncIqConfig();
     }
 
-    // Spectrum & Waterfall Controls.
+    // Spectrum, Oscilloscope & Waterfall Controls.
     auto spec = engine_.spectrum().snapshot();
     const bool complex_iq_view = iq_sdr_enabled_ && spec.iq_mode;
     static const int kRangeValues[] = {2000, 4000, 6000, 12000, 24000};
     static const char* const kRangeNames[] = {"0-2 kHz", "0-4 kHz", "0-6 kHz", "0-12 kHz",
                                               "0-24 kHz"};
     wf_range_index_ = std::clamp(wf_range_index_, 0, 4);
+
+    if (segmentButton(tr("Spectrum", "频谱"), !scope_view_enabled_, pal)) {
+        scope_view_enabled_ = false;
+    }
+    ImGui::SameLine(0, 3);
+    if (segmentButton(tr("Scope", "示波器"), scope_view_enabled_, pal)) {
+        scope_view_enabled_ = true;
+    }
+    ImGui::SameLine(0, 8);
     if (!iq_sdr_enabled_) {
-        ImGui::SetNextItemWidth(98.0f);
+        ImGui::SetNextItemWidth(92.0f);
         ImGui::Combo("##wf_range", &wf_range_index_, kRangeNames, 5);
         ImGui::SameLine(0, 6);
     }
-    ImGui::SetNextItemWidth(110.0f);
-    ImGui::SliderInt("##wf_gain", &wf_gain_db_, -20, 40, "Gain %+d dB");
-    ImGui::SameLine(0, 8);
+    if (segmentButton(tr("Auto Scale", "自适应色阶"), wf_auto_scale_, pal)) {
+        wf_auto_scale_ = !wf_auto_scale_;
+        saveUiPrefs();
+    }
+    ImGui::SameLine(0, 6);
+    if (!wf_auto_scale_) {
+        ImGui::SetNextItemWidth(104.0f);
+        ImGui::SliderInt("##wf_gain", &wf_gain_db_, -20, 40, "Gain %+d dB");
+        ImGui::SameLine(0, 6);
+    }
     ImGui::Checkbox("FT8", &wf_mark_ft8_);
     ImGui::SameLine(0, 6);
     ImGui::Checkbox("WSPR", &wf_mark_wspr_);
@@ -3352,13 +3391,18 @@ void DesktopApp::drawSpectrumTab()
             wf_marker_hz_ = 0;
         }
     }
-    ImGui::SameLine(0, 10);
+    ImGui::SameLine(0, 8);
     if (font_label_ != nullptr) ImGui::PushFont(font_label_);
-    ImGui::TextColored(pal.text_secondary, "Peak %.1f dB @ %+.0f Hz", spec.peak_db,
-                       spec.peak_freq_hz);
+    if (wf_auto_scale_) {
+        ImGui::TextColored(pal.text_secondary, "Auto %.0f..%.0f dB | Peak %.1f dB @ %+.0f Hz",
+                           spec.auto_min_db, spec.auto_max_db, spec.peak_db, spec.peak_freq_hz);
+    } else {
+        ImGui::TextColored(pal.text_secondary, "Peak %.1f dB @ %+.0f Hz", spec.peak_db,
+                           spec.peak_freq_hz);
+    }
     if (font_label_ != nullptr) ImGui::PopFont();
 
-    // Responsive heights so Spectrum + Waterfall fill the remaining pane cleanly with zero scroll.
+    // Responsive heights so Top Plot (Spectrum or Scope) + Waterfall fill the pane cleanly.
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float spec_h = std::clamp(avail.y * 0.42f, 130.0f, 240.0f);
     const float wf_h = std::max(140.0f, avail.y - spec_h - 10.0f);
@@ -3391,71 +3435,188 @@ void DesktopApp::drawSpectrumTab()
         return std::clamp((hz - min_view_freq) / freq_span, 0.0f, 1.0f);
     };
 
-    // FFT Spectrum Plot.
+    const float eff_wf_lo =
+        wf_auto_scale_ ? spec.auto_min_db : (-100.0f - static_cast<float>(wf_gain_db_));
+    const float eff_wf_hi =
+        wf_auto_scale_ ? std::max(eff_wf_lo + 12.0f, spec.auto_max_db)
+                       : (-static_cast<float>(wf_gain_db_));
+
+    // Top Plot: Real-Time Audio Oscilloscope OR FFT Spectrum.
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 spec_size(avail.x, spec_h);
-    ImGui::InvisibleButton("spectrum_interact", spec_size);
-    const bool spec_hovered = ImGui::IsItemHovered();
-    const bool spec_active = ImGui::IsItemActive();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_inset, 6.0f);
-    dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_border, 6.0f);
+    bool spec_hovered = false;
+    bool spec_active = false;
 
-    for (int i = 1; i <= 3; ++i) {
-        const float gx = p0.x + spec_size.x * static_cast<float>(i) / 4.0f;
-        const float gy = p0.y + spec_size.y * static_cast<float>(i) / 4.0f;
-        dl->AddLine(ImVec2(gx, p0.y + 1), ImVec2(gx, p0.y + spec_size.y - 1), pal.u32_grid);
-        dl->AddLine(ImVec2(p0.x + 1, gy), ImVec2(p0.x + spec_size.x - 1, gy), pal.u32_grid);
-    }
-
-    if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
-        const float min_db = -110.0f + static_cast<float>(wf_gain_db_) * 0.5f;
-        const float max_db = 0.0f + static_cast<float>(wf_gain_db_) * 0.5f;
-        const size_t bins = std::min(spec.bins_db.size(), spec.frequencies_hz.size());
-        bool first = true;
-        ImVec2 prev;
-        for (size_t i = (complex_iq_view ? 0 : 1); i < bins; ++i) {
-            const float f = spec.frequencies_hz[i];
-            if (!complex_iq_view && f > max_view_freq) break;
-            const float x = p0.x + spec_size.x * freqToNormX(f);
-            const float y = p0.y + spec_size.y - 16.0f -
-                            (spec_size.y - 24.0f) * levelToNorm(spec.bins_db[i], min_db, max_db);
-            ImVec2 cur(x, y);
-            if (!first) {
-                dl->AddLine(prev, cur, pal.u32_good, 1.6f);
+    if (scope_view_enabled_) {
+        const dsp::OscilloscopeSnapshot scope =
+            engine_.spectrum().oscilloscopeSnapshot(scope_window_ms_, scope_gain_, 512);
+        // Compact oscilloscope timebase & amplitude controls overlaid cleanly above canvas.
+        const float bar_h = 24.0f;
+        const float canvas_h = std::max(96.0f, spec_h - bar_h - 4.0f);
+        static const float kScopeMsPresets[] = {5.0f, 10.0f, 20.0f, 40.0f};
+        static const char* const kScopeMsLabels[] = {"5ms", "10ms", "20ms", "40ms"};
+        for (int i = 0; i < 4; ++i) {
+            if (i > 0) ImGui::SameLine(0, 3);
+            const bool sel = std::fabs(scope_window_ms_ - kScopeMsPresets[i]) < 0.5f;
+            if (segmentButton(kScopeMsLabels[i], sel, pal)) {
+                scope_window_ms_ = kScopeMsPresets[i];
             }
-            first = false;
-            prev = cur;
         }
-    } else {
-        const char* hint = tr("Start audio capture to view real-time FFT spectrum",
-                              "点击「开始采集」查看实时音频 FFT 频谱");
-        const ImVec2 ts = ImGui::CalcTextSize(hint);
-        dl->AddText(ImVec2(p0.x + (spec_size.x - ts.x) * 0.5f,
-                           p0.y + (spec_size.y - ts.y) * 0.5f),
-                    pal.u32_axis, hint);
-    }
-    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
-    for (int i = 0; i <= 4; ++i) {
-        char flbl[24];
-        const float f_hz = min_view_freq + freq_span * static_cast<float>(i) / 4.0f;
-        if (complex_iq_view || iq_sdr_enabled_) {
-            const float fk = f_hz / 1000.0f;
-            if (std::fabs(fk) < 0.05f) {
-                std::snprintf(flbl, sizeof(flbl), "0 Hz");
+        ImGui::SameLine(0, 8);
+        ImGui::SetNextItemWidth(92.0f);
+        ImGui::SliderFloat("##scope_ms", &scope_window_ms_, 2.0f, 100.0f, "%.0f ms");
+        ImGui::SameLine(0, 8);
+        if (ImGui::SmallButton("Gain-")) {
+            scope_gain_ = std::max(0.5f, scope_gain_ * 0.5f);
+        }
+        ImGui::SameLine(0, 3);
+        ImGui::SetNextItemWidth(80.0f);
+        ImGui::SliderFloat("##scope_gain", &scope_gain_, 0.5f, 16.0f, "%.1fx");
+        ImGui::SameLine(0, 3);
+        if (ImGui::SmallButton("Gain+")) {
+            scope_gain_ = std::min(16.0f, scope_gain_ * 2.0f);
+        }
+        ImGui::SameLine(0, 10);
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        ImGui::TextColored(scope.triggered ? pal.good : pal.warn, "%s",
+                           scope.triggered ? "TRIG ^0" : "FREE");
+        ImGui::SameLine(0, 8);
+        ImGui::TextColored(pal.text_secondary, "Peak %.2f  RMS %.2f  (Wheel: ms, Shift+Wheel: gain)",
+                           scope.peak_amplitude, scope.rms_amplitude);
+        if (font_label_ != nullptr) ImGui::PopFont();
+
+        ImVec2 s0 = ImGui::GetCursorScreenPos();
+        ImVec2 s_size(avail.x, canvas_h);
+        ImGui::InvisibleButton("scope_interact", s_size);
+        if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+            const float wheel = ImGui::GetIO().MouseWheel;
+            if (ImGui::GetIO().KeyShift) {
+                scope_gain_ = std::clamp(scope_gain_ * (wheel > 0.0f ? 1.25f : 0.8f), 0.5f, 16.0f);
             } else {
-                std::snprintf(flbl, sizeof(flbl), "%+.0f kHz", static_cast<double>(fk));
+                scope_window_ms_ =
+                    std::clamp(scope_window_ms_ * (wheel > 0.0f ? 0.8f : 1.25f), 2.0f, 100.0f);
+            }
+        }
+        dl = ImGui::GetWindowDrawList();
+        const ImVec2 s1(s0.x + s_size.x, s0.y + s_size.y);
+        dl->AddRectFilled(s0, s1, pal.u32_inset, 6.0f);
+        dl->AddRect(s0, s1, pal.u32_border, 6.0f);
+
+        const float pad_y = 14.0f;
+        const float mid_y = s0.y + s_size.y * 0.5f;
+        const float half_h = std::max(8.0f, s_size.y * 0.5f - pad_y);
+        for (int i = 1; i <= 3; ++i) {
+            const float gx = s0.x + s_size.x * static_cast<float>(i) / 4.0f;
+            dl->AddLine(ImVec2(gx, s0.y + 1), ImVec2(gx, s1.y - 1), pal.u32_grid);
+        }
+        // Horizontal +/-0.5 and 0-level reference lines.
+        dl->AddLine(ImVec2(s0.x + 1, mid_y - half_h * 0.5f),
+                    ImVec2(s1.x - 1, mid_y - half_h * 0.5f), pal.u32_grid);
+        dl->AddLine(ImVec2(s0.x + 1, mid_y + half_h * 0.5f),
+                    ImVec2(s1.x - 1, mid_y + half_h * 0.5f), pal.u32_grid);
+        dl->AddLine(ImVec2(s0.x + 1, mid_y), ImVec2(s1.x - 1, mid_y), pal.u32_border, 1.2f);
+
+        if (scope.samples.size() >= 2) {
+            const size_t n = scope.samples.size();
+            ImVec2 prev(s0.x + 2.0f, mid_y - std::clamp(scope.samples[0], -1.0f, 1.0f) * half_h);
+            for (size_t i = 1; i < n; ++i) {
+                const float x = s0.x + 2.0f +
+                                (s_size.x - 4.0f) * static_cast<float>(i) /
+                                    static_cast<float>(n - 1);
+                const float y = mid_y - std::clamp(scope.samples[i], -1.0f, 1.0f) * half_h;
+                const ImVec2 cur(x, y);
+                dl->AddLine(prev, cur, pal.u32_good, 1.8f);
+                prev = cur;
             }
         } else {
-            const float fk = f_hz / 1000.0f;
-            std::snprintf(flbl, sizeof(flbl), i == 0 ? "0 Hz" : "%.1f kHz", static_cast<double>(fk));
+            const char* hint = tr("Start audio capture to view real-time audio oscilloscope",
+                                  "点击「开始采集」查看实时音频示波器波形");
+            const ImVec2 ts = ImGui::CalcTextSize(hint);
+            dl->AddText(ImVec2(s0.x + (s_size.x - ts.x) * 0.5f,
+                               s0.y + (s_size.y - ts.y) * 0.5f),
+                        pal.u32_axis, hint);
         }
-        const ImVec2 ts = ImGui::CalcTextSize(flbl);
-        const float lx = std::clamp(p0.x + spec_size.x * static_cast<float>(i) / 4.0f - ts.x * 0.5f,
-                                    p0.x + 5.0f, p0.x + spec_size.x - ts.x - 5.0f);
-        dl->AddText(ImVec2(lx, p0.y + spec_size.y - ts.y - 2.0f), pal.u32_axis, flbl);
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        dl->AddText(ImVec2(s0.x + 5.0f, s0.y + 3.0f), pal.u32_axis, "+1.0");
+        dl->AddText(ImVec2(s0.x + 5.0f, mid_y - 7.0f), pal.u32_axis, " 0.0");
+        dl->AddText(ImVec2(s0.x + 5.0f, s1.y - 14.0f), pal.u32_axis, "-1.0");
+        char tb_lbl[32];
+        std::snprintf(tb_lbl, sizeof(tb_lbl), "%.0f ms/win", static_cast<double>(scope.window_ms));
+        const ImVec2 tb_sz = ImGui::CalcTextSize(tb_lbl);
+        dl->AddText(ImVec2(s1.x - tb_sz.x - 6.0f, s1.y - tb_sz.y - 2.0f), pal.u32_axis, tb_lbl);
+        if (font_label_ != nullptr) ImGui::PopFont();
+    } else {
+        ImGui::InvisibleButton("spectrum_interact", spec_size);
+        spec_hovered = ImGui::IsItemHovered();
+        spec_active = ImGui::IsItemActive();
+        dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_inset, 6.0f);
+        dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_border, 6.0f);
+
+        for (int i = 1; i <= 3; ++i) {
+            const float gx = p0.x + spec_size.x * static_cast<float>(i) / 4.0f;
+            const float gy = p0.y + spec_size.y * static_cast<float>(i) / 4.0f;
+            dl->AddLine(ImVec2(gx, p0.y + 1), ImVec2(gx, p0.y + spec_size.y - 1), pal.u32_grid);
+            dl->AddLine(ImVec2(p0.x + 1, gy), ImVec2(p0.x + spec_size.x - 1, gy), pal.u32_grid);
+        }
+
+        const float min_db =
+            wf_auto_scale_ ? eff_wf_lo : (-110.0f + static_cast<float>(wf_gain_db_) * 0.5f);
+        const float max_db =
+            wf_auto_scale_ ? eff_wf_hi : (0.0f + static_cast<float>(wf_gain_db_) * 0.5f);
+        if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
+            const size_t bins = std::min(spec.bins_db.size(), spec.frequencies_hz.size());
+            bool first = true;
+            ImVec2 prev;
+            for (size_t i = (complex_iq_view ? 0 : 1); i < bins; ++i) {
+                const float f = spec.frequencies_hz[i];
+                if (!complex_iq_view && f > max_view_freq) break;
+                const float x = p0.x + spec_size.x * freqToNormX(f);
+                const float y = p0.y + spec_size.y - 16.0f -
+                                (spec_size.y - 24.0f) * levelToNorm(spec.bins_db[i], min_db, max_db);
+                ImVec2 cur(x, y);
+                if (!first) {
+                    dl->AddLine(prev, cur, pal.u32_good, 1.6f);
+                }
+                first = false;
+                prev = cur;
+            }
+        } else {
+            const char* hint = tr("Start audio capture to view real-time FFT spectrum",
+                                  "点击「开始采集」查看实时音频 FFT 频谱");
+            const ImVec2 ts = ImGui::CalcTextSize(hint);
+            dl->AddText(ImVec2(p0.x + (spec_size.x - ts.x) * 0.5f,
+                               p0.y + (spec_size.y - ts.y) * 0.5f),
+                        pal.u32_axis, hint);
+        }
+        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+        char db_top[24], db_bot[24];
+        std::snprintf(db_top, sizeof(db_top), "%.0f dB", static_cast<double>(max_db));
+        std::snprintf(db_bot, sizeof(db_bot), "%.0f dB", static_cast<double>(min_db));
+        dl->AddText(ImVec2(p0.x + 5.0f, p0.y + 3.0f), pal.u32_axis, db_top);
+        dl->AddText(ImVec2(p0.x + 5.0f, p0.y + spec_size.y - 28.0f), pal.u32_axis, db_bot);
+        for (int i = 0; i <= 4; ++i) {
+            char flbl[24];
+            const float f_hz = min_view_freq + freq_span * static_cast<float>(i) / 4.0f;
+            if (complex_iq_view || iq_sdr_enabled_) {
+                const float fk = f_hz / 1000.0f;
+                if (std::fabs(fk) < 0.05f) {
+                    std::snprintf(flbl, sizeof(flbl), "0 Hz");
+                } else {
+                    std::snprintf(flbl, sizeof(flbl), "%+.0f kHz", static_cast<double>(fk));
+                }
+            } else {
+                const float fk = f_hz / 1000.0f;
+                std::snprintf(flbl, sizeof(flbl), i == 0 ? "0 Hz" : "%.1f kHz", static_cast<double>(fk));
+            }
+            const ImVec2 ts = ImGui::CalcTextSize(flbl);
+            const float lx = std::clamp(p0.x + spec_size.x * static_cast<float>(i) / 4.0f - ts.x * 0.5f,
+                                        p0.x + 5.0f, p0.x + spec_size.x - ts.x - 5.0f);
+            dl->AddText(ImVec2(lx, p0.y + spec_size.y - ts.y - 2.0f), pal.u32_axis, flbl);
+        }
+        if (font_label_ != nullptr) ImGui::PopFont();
     }
-    if (font_label_ != nullptr) ImGui::PopFont();
 
     // GL Waterfall Plot.
     ImVec2 wf_size(avail.x, wf_h);
@@ -3476,12 +3637,14 @@ void DesktopApp::drawSpectrumTab()
         const int rows = spec.waterfall_rows;
         const int cols = visible_cols;
         const bool dims_changed = wf_tex_cols_ != cols || wf_tex_rows_ != rows;
+        const bool scale_changed = std::fabs(eff_wf_lo - wf_tex_lo_db_) > 0.5f ||
+                                   std::fabs(eff_wf_hi - wf_tex_hi_db_) > 0.5f;
         const uint64_t now = nowMs();
         const bool frame_changed = wf_tex_frame_ != spec.frames_analyzed;
-        if (dims_changed || (frame_changed && now - wf_tex_last_upload_ms_ >= 30U)) {
+        if (dims_changed || scale_changed || (frame_changed && now - wf_tex_last_upload_ms_ >= 30U)) {
             wf_rgba_scratch_.resize(static_cast<size_t>(rows) * static_cast<size_t>(cols) * 4U);
-            const float lo = -100.0f - static_cast<float>(wf_gain_db_);
-            const float hi = -static_cast<float>(wf_gain_db_);
+            const float lo = eff_wf_lo;
+            const float hi = eff_wf_hi;
             for (int r = 0; r < rows; ++r) {
                 const size_t src_row = static_cast<size_t>(r) *
                                        static_cast<size_t>(spec.waterfall_cols);
@@ -3511,6 +3674,8 @@ void DesktopApp::drawSpectrumTab()
             wf_tex_rows_ = rows;
             wf_tex_frame_ = spec.frames_analyzed;
             wf_tex_last_upload_ms_ = now;
+            wf_tex_lo_db_ = eff_wf_lo;
+            wf_tex_hi_db_ = eff_wf_hi;
         }
         if (waterfall_texture_ != 0) {
             dl->AddImage(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(waterfall_texture_)),
@@ -3561,6 +3726,8 @@ void DesktopApp::drawSpectrumTab()
     }
 
     wf_hover_hz_ = -1e9f;
+    bool has_hover_db = false;
+    float hover_db = 0.0f;
     const bool wf_active = ImGui::IsItemActive();
     const bool any_hovered = hovered || spec_hovered;
     const bool any_drag = (wf_active || spec_active) && ImGui::IsMouseDown(ImGuiMouseButton_Left);
@@ -3569,6 +3736,26 @@ void DesktopApp::drawSpectrumTab()
         const float frac = std::clamp((mouse.x - w0.x) / wf_size.x, 0.0f, 1.0f);
         const float hz = min_view_freq + frac * freq_span;
         wf_hover_hz_ = hz;
+        if (visible_cols > 1) {
+            const int col = std::clamp(
+                static_cast<int>(std::lround(frac * static_cast<float>(visible_cols - 1))), 0,
+                visible_cols - 1);
+            if (hovered && have_wf) {
+                const float y_frac =
+                    std::clamp((mouse.y - w0.y) / std::max(1.0f, wf_size.y), 0.0f, 1.0f);
+                const int row = std::clamp(
+                    static_cast<int>(
+                        std::lround((1.0f - y_frac) * static_cast<float>(spec.waterfall_rows - 1))),
+                    0, spec.waterfall_rows - 1);
+                hover_db = spec.waterfall_db[static_cast<size_t>(row) *
+                                                 static_cast<size_t>(spec.waterfall_cols) +
+                                             static_cast<size_t>(col)];
+                has_hover_db = true;
+            } else if (spec_hovered && static_cast<size_t>(col) < spec.bins_db.size()) {
+                hover_db = spec.bins_db[static_cast<size_t>(col)];
+                has_hover_db = true;
+            }
+        }
         if (iq_sdr_enabled_) {
             if (clicked || any_drag) {
                 iq_sdr_offset_hz_ = std::clamp(std::round(hz / 10.0f) * 10.0f, -20000.0f, 20000.0f);
@@ -3603,7 +3790,7 @@ void DesktopApp::drawSpectrumTab()
             }
         }
     }
-    const ImVec2 total_min(p0.x, p0.y);
+    const ImVec2 total_min(scope_view_enabled_ ? w0.x : p0.x, scope_view_enabled_ ? w0.y : p0.y);
     const ImVec2 total_max(w0.x + wf_size.x, w0.y + wf_size.y);
     if (iq_sdr_enabled_) {
         const float bw = static_cast<float>(iq_sdr_bw_hz_);
@@ -3616,28 +3803,55 @@ void DesktopApp::drawSpectrumTab()
             lo_hz = iq_sdr_offset_hz_ - 150.0f - bw;
             hi_hz = iq_sdr_offset_hz_ - 150.0f;
         }
-        const float x_lo = p0.x + spec_size.x * freqToNormX(lo_hz);
-        const float x_hi = p0.x + spec_size.x * freqToNormX(hi_hz);
-        const float x_car = p0.x + spec_size.x * freqToNormX(iq_sdr_offset_hz_);
+        const float x_lo = w0.x + wf_size.x * freqToNormX(lo_hz);
+        const float x_hi = w0.x + wf_size.x * freqToNormX(hi_hz);
+        const float x_car = w0.x + wf_size.x * freqToNormX(iq_sdr_offset_hz_);
         dl->AddRectFilled(ImVec2(std::min(x_lo, x_hi), total_min.y + 1),
                           ImVec2(std::max(x_lo, x_hi), total_max.y - 1),
                           IM_COL32(56, 189, 248, 42));
         dl->AddLine(ImVec2(x_car, total_min.y + 1), ImVec2(x_car, total_max.y - 1),
                     pal.u32_warn, 2.0f);
     } else if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= max_view_freq) {
-        const float x = p0.x + spec_size.x * freqToNormX(static_cast<float>(wf_marker_hz_));
+        const float x = w0.x + wf_size.x * freqToNormX(static_cast<float>(wf_marker_hz_));
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
                        pal.u32_warn, 4.0f, 3.0f);
     }
     if (wf_hover_hz_ > -1e8f) {
-        const float x = p0.x + spec_size.x * freqToNormX(wf_hover_hz_);
+        const float x = w0.x + wf_size.x * freqToNormX(wf_hover_hz_);
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
                        pal.u32_accent, 3.0f, 3.0f);
-        char label[32];
-        std::snprintf(label, sizeof(label), iq_sdr_enabled_ ? "%+.0f Hz" : "%.0f Hz",
-                      static_cast<double>(wf_hover_hz_));
-        dl->AddText(ImVec2(std::min(x + 5.0f, total_max.x - 68.0f), total_max.y - 18),
-                    pal.u32_accent, label);
+        char freq_txt[48];
+        if (iq_sdr_enabled_) {
+            const double rf_mhz =
+                static_cast<double>(freq_khz_) / 1000.0 + static_cast<double>(wf_hover_hz_) / 1e6;
+            std::snprintf(freq_txt, sizeof(freq_txt), "%.4f MHz (%+.0f Hz)", rf_mhz,
+                          static_cast<double>(wf_hover_hz_));
+        } else if (wf_hover_hz_ >= 1000.0f) {
+            std::snprintf(freq_txt, sizeof(freq_txt), "%.2f kHz",
+                          static_cast<double>(wf_hover_hz_) / 1000.0);
+        } else {
+            std::snprintf(freq_txt, sizeof(freq_txt), "%.0f Hz",
+                          static_cast<double>(wf_hover_hz_));
+        }
+        char label[80];
+        if (has_hover_db) {
+            std::snprintf(label, sizeof(label), "%s  |  %.1f dB", freq_txt,
+                          static_cast<double>(hover_db));
+        } else {
+            std::snprintf(label, sizeof(label), "%s", freq_txt);
+        }
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const float pad_x = 6.0f;
+        const float bx = std::clamp(x + 6.0f, total_min.x + 4.0f,
+                                    total_max.x - ts.x - pad_x * 2.0f - 4.0f);
+        const float by = total_max.y - ts.y - 10.0f;
+        dl->AddRectFilled(ImVec2(bx, by - 2.0f),
+                          ImVec2(bx + ts.x + pad_x * 2.0f, by + ts.y + 4.0f),
+                          IM_COL32(15, 23, 42, 220), 4.0f);
+        dl->AddRect(ImVec2(bx, by - 2.0f),
+                    ImVec2(bx + ts.x + pad_x * 2.0f, by + ts.y + 4.0f),
+                    pal.u32_accent, 4.0f);
+        dl->AddText(ImVec2(bx + pad_x, by + 1.0f), IM_COL32(248, 250, 252, 255), label);
     }
 }
 
@@ -3646,54 +3860,42 @@ void DesktopApp::drawScanTab()
     const ThemePalette pal = makePalette(ui_light_);
     const bool read_only = radio_.auth_role == engine::AuthRole::Guest;
 
-    // Row 1: Parameters (cleanly laid out, zero clipping).
-    ImGui::SetNextItemWidth(86.0f);
+    // Row 1: Parameters + Quick Steps (including Asia/EU MW 9 kHz).
+    ImGui::SetNextItemWidth(82.0f);
     ImGui::InputInt(tr("From kHz", "起始 kHz"), &scan_from_khz_, 0, 0);
-    ImGui::SameLine(0, 10);
-    ImGui::SetNextItemWidth(86.0f);
+    ImGui::SameLine(0, 8);
+    ImGui::SetNextItemWidth(82.0f);
     ImGui::InputInt(tr("To kHz", "结束 kHz"), &scan_to_khz_, 0, 0);
-    ImGui::SameLine(0, 10);
-    ImGui::SetNextItemWidth(64.0f);
-    ImGui::InputInt(tr("Step", "步进"), &scan_step_khz_, 0, 0);
-    ImGui::SameLine(0, 10);
+    ImGui::SameLine(0, 8);
     ImGui::SetNextItemWidth(58.0f);
+    ImGui::InputInt(tr("Step", "步进"), &scan_step_khz_, 0, 0);
+    ImGui::SameLine(0, 4);
+    static const int kQuickScanSteps[] = {9, 10, 25, 100};
+    static const char* const kQuickScanLabels[] = {"9k", "10k", "25k", "100k"};
+    for (int i = 0; i < 4; ++i) {
+        if (i > 0) ImGui::SameLine(0, 2);
+        if (segmentButton(kQuickScanLabels[i], scan_step_khz_ == kQuickScanSteps[i], pal)) {
+            scan_step_khz_ = kQuickScanSteps[i];
+        }
+    }
+    ImGui::SameLine(0, 8);
+    ImGui::SetNextItemWidth(52.0f);
     ImGui::InputInt("BW kHz", &scan_bw_khz_, 0, 0);
-    ImGui::SameLine(0, 10);
+    ImGui::SameLine(0, 8);
     ImGui::Checkbox(tr("Repeat", "循环"), &scan_repeat_);
     ImGui::SameLine(0, 8);
-    ImGui::Checkbox(tr("Max hold", "最大保持"), &scan_max_hold_);
+    if (ImGui::Checkbox(tr("Max hold", "最大保持"), &scan_max_hold_)) {
+        engine_.radio().setScanMaxHold(scan_max_hold_);
+    }
 
     scan_from_khz_ = std::clamp(scan_from_khz_, 1, 327100);
     scan_to_khz_ = std::clamp(scan_to_khz_, 1, 327100);
     scan_step_khz_ = std::max(1, scan_step_khz_);
     const double full_from = static_cast<double>(scan_from_khz_);
     const double full_to = static_cast<double>(std::max(scan_from_khz_ + 1, scan_to_khz_));
-    const double full_span = full_to - full_from;
-    const double min_span =
-        std::min(full_span, std::max(0.5, static_cast<double>(scan_step_khz_) * 1.5));
+    scan_viewport_.setFullRange(full_from, full_to, static_cast<double>(scan_step_khz_));
 
-    auto clampView = [&]() {
-        if (scan_view_to_khz_ <= scan_view_from_khz_) {
-            scan_view_from_khz_ = full_from;
-            scan_view_to_khz_ = full_to;
-            return;
-        }
-        const double span = std::clamp(scan_view_to_khz_ - scan_view_from_khz_, min_span, full_span);
-        scan_view_from_khz_ = std::clamp(scan_view_from_khz_, full_from, full_to - span);
-        scan_view_to_khz_ = scan_view_from_khz_ + span;
-    };
-    auto zoomBy = [&](double factor, double anchor_ratio) {
-        clampView();
-        const double span = scan_view_to_khz_ - scan_view_from_khz_;
-        const double new_span = std::clamp(span * factor, min_span, full_span);
-        const double anchor = scan_view_from_khz_ + span * anchor_ratio;
-        double nf = std::clamp(anchor - new_span * anchor_ratio, full_from, full_to - new_span);
-        scan_view_from_khz_ = nf;
-        scan_view_to_khz_ = nf + new_span;
-    };
-    clampView();
-
-    // Row 2: Actions (all buttons fully visible).
+    // Row 2: Actions, Zoom/Pan controls & status.
     ImGui::BeginDisabled(read_only);
     if (radio_.scan_active) {
         if (dangerButton(tr("Stop Scan", "停止扫描"), pal)) {
@@ -3713,15 +3915,16 @@ void DesktopApp::drawScanTab()
         engine_.radio().tuneToScanPeak();
     }
     ImGui::EndDisabled();
-    ImGui::SameLine(0, 12);
-    if (ImGui::Button(tr("Zoom +", "放大"))) zoomBy(1.0 / 1.25, 0.5);
-    ImGui::SameLine(0, 4);
-    if (ImGui::Button(tr("Zoom -", "缩小"))) zoomBy(1.25, 0.5);
-    ImGui::SameLine(0, 4);
-    if (ImGui::Button(tr("Reset", "重置"))) {
-        scan_view_from_khz_ = full_from;
-        scan_view_to_khz_ = full_to;
+    ImGui::SameLine(0, 6);
+    if (ImGui::Button(tr("Clear", "清除"))) {
+        engine_.radio().clearScanData();
     }
+    ImGui::SameLine(0, 10);
+    if (ImGui::Button(tr("Zoom +", "放大"))) scan_viewport_.zoomBy(1.0 / 1.35, 0.5);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Zoom -", "缩小"))) scan_viewport_.zoomBy(1.35, 0.5);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Reset", "重置"))) scan_viewport_.reset();
     ImGui::SameLine(0, 4);
     if (ImGui::Button(tr("Band Defaults", "波段默认"))) {
         const engine::ScanContext ctx =
@@ -3729,9 +3932,15 @@ void DesktopApp::drawScanTab()
         scan_from_khz_ = static_cast<int>(ctx.from_khz);
         scan_to_khz_ = static_cast<int>(ctx.to_khz);
         scan_step_khz_ = static_cast<int>(ctx.step_khz);
-        scan_view_from_khz_ = 0.0;
-        scan_view_to_khz_ = 0.0;
+        scan_viewport_.setFullRange(static_cast<double>(scan_from_khz_),
+                                    static_cast<double>(scan_to_khz_),
+                                    static_cast<double>(scan_step_khz_));
     }
+
+    ImGui::SameLine(0, 8);
+    if (font_label_ != nullptr) ImGui::PushFont(font_label_);
+    ImGui::TextColored(pal.text_secondary, "%.1fx", scan_viewport_.zoomRatio());
+    if (font_label_ != nullptr) ImGui::PopFont();
 
     if (radio_.scan_active) {
         ImGui::SameLine(0, 10);
@@ -3739,10 +3948,17 @@ void DesktopApp::drawScanTab()
                            radio_.scan_round_points);
     } else if (radio_.has_scan_peak) {
         ImGui::SameLine(0, 10);
-        ImGui::TextColored(pal.warn, "Peak %.2f MHz · %.1f %s",
-                           static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
-                           protocol::convertSignalFromDbf(radio_.scan_peak.level, signal_unit_),
-                           protocol::signalUnitDisplayName(signal_unit_));
+        if (radio_.scan_peak.freq_khz < 3000U) {
+            ImGui::TextColored(pal.warn, "Peak %u kHz · %.1f %s",
+                               static_cast<unsigned>(radio_.scan_peak.freq_khz),
+                               protocol::convertSignalFromDbf(radio_.scan_peak.level, signal_unit_),
+                               protocol::signalUnitDisplayName(signal_unit_));
+        } else {
+            ImGui::TextColored(pal.warn, "Peak %.2f MHz · %.1f %s",
+                               static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
+                               protocol::convertSignalFromDbf(radio_.scan_peak.level, signal_unit_),
+                               protocol::signalUnitDisplayName(signal_unit_));
+        }
     }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -3764,34 +3980,33 @@ void DesktopApp::drawScanTab()
     if (hovered && io.MouseWheel != 0.0f && !ImGui::IsAnyItemActive()) {
         const double ratio =
             std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
-        zoomBy(io.MouseWheel > 0 ? 1.0 / 1.25 : 1.25, ratio);
+        scan_viewport_.zoomBy(io.MouseWheel > 0 ? 1.0 / 1.25 : 1.25, ratio);
     }
     if (activated) {
         scan_drag_start_x_ = io.MousePos.x;
-        scan_drag_view_from_ = scan_view_from_khz_;
-        scan_drag_view_to_ = scan_view_to_khz_;
+        scan_drag_view_from_ = scan_viewport_.view_from_khz;
+        scan_drag_view_to_ = scan_viewport_.view_to_khz;
         scan_drag_moved_ = false;
     }
     if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const double dx = io.MousePos.x - scan_drag_start_x_;
         if (std::fabs(dx) > 4.0) scan_drag_moved_ = true;
         if (scan_drag_moved_) {
-            const double span = scan_drag_view_to_ - scan_drag_view_from_;
-            if (span < full_span - 1e-9) {
-                const double shift = (-dx / std::max(1.0, static_cast<double>(size.x))) * span;
-                double nf = std::clamp(scan_drag_view_from_ + shift, full_from, full_to - span);
-                scan_view_from_khz_ = nf;
-                scan_view_to_khz_ = nf + span;
-                scan_hover_freq_khz_ = -1.0;
-            }
+            scan_viewport_.view_from_khz = scan_drag_view_from_;
+            scan_viewport_.view_to_khz = scan_drag_view_to_;
+            scan_viewport_.panByNormalizedDelta(-dx / std::max(1.0, static_cast<double>(size.x)));
+            scan_hover_freq_khz_ = -1.0;
         }
     }
-    clampView();
+    scan_viewport_.clamp();
 
-    const double x_min = scan_view_from_khz_;
-    const double x_max = scan_view_to_khz_;
+    const double x_min = scan_viewport_.view_from_khz;
+    const double x_max = scan_viewport_.view_to_khz;
     const double x_span = std::max(1e-6, x_max - x_min);
-    const uint32_t tune_step = radio_.step_khz > 0 ? radio_.step_khz : 1;
+    const uint32_t tune_step =
+        scan_step_khz_ > 0 ? static_cast<uint32_t>(scan_step_khz_)
+                           : (ext_step_hz_ >= 1000 ? static_cast<uint32_t>(ext_step_hz_ / 1000)
+                                                   : (radio_.step_khz > 0 ? radio_.step_khz : 1));
     if (hovered && !scan_drag_moved_) {
         const double ratio =
             std::clamp(static_cast<double>((io.MousePos.x - p0.x) / size.x), 0.0, 1.0);
@@ -3803,11 +4018,17 @@ void DesktopApp::drawScanTab()
         scan_hover_freq_khz_ = -1.0;
     }
     if (!read_only && deactivated && !scan_drag_moved_ && hovered &&
-        scan_hover_freq_khz_ >= 0.0 && !radio_.scan_points.empty()) {
-        protocol::ScanPoint nearest;
-        if (engine::nearestScanPoint(radio_.scan_points, scan_hover_freq_khz_, &nearest)) {
-            engine_.radio().tuneToScanFrequency(nearest.freq_khz);
+        scan_hover_freq_khz_ >= 0.0) {
+        uint32_t target_khz = static_cast<uint32_t>(std::llround(scan_hover_freq_khz_));
+        if (!radio_.scan_points.empty()) {
+            protocol::ScanPoint nearest;
+            if (engine::nearestScanPoint(radio_.scan_points, scan_hover_freq_khz_, &nearest) &&
+                std::fabs(static_cast<double>(nearest.freq_khz) - scan_hover_freq_khz_) <=
+                    static_cast<double>(tune_step)) {
+                target_khz = nearest.freq_khz;
+            }
         }
+        engine_.radio().tuneToScanFrequency(target_khz);
     }
 
     const ImVec2 plot_min(p0.x + 8, p0.y + 8);
@@ -3842,7 +4063,7 @@ void DesktopApp::drawScanTab()
         dl->AddLine(ImVec2(plot_min.x, gy), ImVec2(plot_max.x, gy), pal.u32_grid);
         const double f = x_min + x_span * static_cast<double>(i) / 4.0;
         char label[32];
-        if (x_max >= 1000.0) std::snprintf(label, sizeof(label), "%.2f MHz", f / 1000.0);
+        if (x_max >= 3000.0) std::snprintf(label, sizeof(label), "%.2f MHz", f / 1000.0);
         else std::snprintf(label, sizeof(label), "%.0f kHz", f);
         const ImVec2 ts = ImGui::CalcTextSize(label);
         const float lx = std::clamp(gx - ts.x * 0.5f, p0.x + 4.0f, p1.x - ts.x - 4.0f);
@@ -3880,7 +4101,6 @@ void DesktopApp::drawScanTab()
             dl->AddCircle(pp, 5.5f, pal.u32_warn, 0, 1.8f);
         }
     } else {
-        // Centered empty state text (never overlaps top-left 90 dBf axis label!).
         const char* empty_hint = tr("No scan data yet — click Start Scan (scroll zoom, drag pan, click to tune)",
                                     "暂无扫描数据 — 点击「开始扫描」（支持滚轮缩放、拖拽平移、点击调谐）");
         const ImVec2 ts = ImGui::CalcTextSize(empty_hint);
@@ -3892,15 +4112,41 @@ void DesktopApp::drawScanTab()
     if (scan_hover_freq_khz_ >= x_min && scan_hover_freq_khz_ <= x_max) {
         const float hx = xOf(scan_hover_freq_khz_);
         dl->AddLine(ImVec2(hx, plot_min.y), ImVec2(hx, plot_max.y), pal.u32_danger, 1.0f);
-        char label[32];
-        if (scan_hover_freq_khz_ >= 1000.0) {
-            std::snprintf(label, sizeof(label), "%.3f MHz", scan_hover_freq_khz_ / 1000.0);
+        protocol::ScanPoint nearest;
+        const bool has_pt =
+            !pts.empty() && engine::nearestScanPoint(pts, scan_hover_freq_khz_, &nearest) &&
+            std::fabs(static_cast<double>(nearest.freq_khz) - scan_hover_freq_khz_) <=
+                std::max(1.0, static_cast<double>(tune_step) * 2.0);
+        char label[72];
+        if (scan_hover_freq_khz_ >= 3000.0) {
+            if (has_pt) {
+                std::snprintf(label, sizeof(label), "%.3f MHz  |  %.1f %s",
+                              scan_hover_freq_khz_ / 1000.0,
+                              protocol::convertSignalFromDbf(nearest.level, signal_unit_),
+                              unit_lbl);
+            } else {
+                std::snprintf(label, sizeof(label), "%.3f MHz", scan_hover_freq_khz_ / 1000.0);
+            }
         } else {
-            std::snprintf(label, sizeof(label), "%.1f kHz", scan_hover_freq_khz_);
+            if (has_pt) {
+                std::snprintf(label, sizeof(label), "%.0f kHz  |  %.1f %s",
+                              scan_hover_freq_khz_,
+                              protocol::convertSignalFromDbf(nearest.level, signal_unit_),
+                              unit_lbl);
+            } else {
+                std::snprintf(label, sizeof(label), "%.0f kHz", scan_hover_freq_khz_);
+            }
         }
         const ImVec2 ts = ImGui::CalcTextSize(label);
-        const float lx = std::clamp(hx - ts.x * 0.5f, plot_min.x + 2, plot_max.x - ts.x - 2);
-        dl->AddText(ImVec2(lx, plot_min.y + 4), pal.u32_warn, label);
+        const float pad_x = 6.0f;
+        const float lx = std::clamp(hx - (ts.x + pad_x * 2.0f) * 0.5f, plot_min.x + 2.0f,
+                                    plot_max.x - ts.x - pad_x * 2.0f - 2.0f);
+        const float ly = plot_min.y + 4.0f;
+        dl->AddRectFilled(ImVec2(lx, ly), ImVec2(lx + ts.x + pad_x * 2.0f, ly + ts.y + 4.0f),
+                          IM_COL32(15, 23, 42, 220), 4.0f);
+        dl->AddRect(ImVec2(lx, ly), ImVec2(lx + ts.x + pad_x * 2.0f, ly + ts.y + 4.0f),
+                    pal.u32_warn, 4.0f);
+        dl->AddText(ImVec2(lx + pad_x, ly + 2.0f), IM_COL32(254, 240, 138, 255), label);
     }
 }
 

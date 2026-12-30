@@ -76,6 +76,8 @@ struct AndroidSession {
     } decoder_cfg;
     std::atomic<float> audio_level_dbfs {-120.0f};
     std::atomic<uint64_t> audio_frames {0};
+    std::atomic<float> scope_window_ms {20.0f};
+    std::atomic<float> scope_gain {1.0f};
     std::atomic<int> signal_mode {static_cast<int>(tefconsole::engine::SignalMode::Audio)};
     std::atomic<int> ui_control_plane {static_cast<int>(tefconsole::engine::ControlPlane::AudioOnly)};
     std::atomic<int> ui_data_plane {static_cast<int>(tefconsole::engine::DataPlane::None)};
@@ -513,6 +515,12 @@ void processAudioFramesLocked(AndroidSession* session, const float* stereo_inter
         session->iq_demod.processStereoIqToStereo(captured.data(), session->iq_audio.data(),
                                                   captured_frames);
         session->pipeline.pushMonitor(session->iq_audio.data(), captured_frames);
+        // Feed demodulated mono audio into the oscilloscope ring without extra threads.
+        session->mono.resize(captured_frames);
+        for (size_t i = 0; i < captured_frames; ++i) {
+            session->mono[i] = 0.5f * (session->iq_audio[i * 2U] + session->iq_audio[i * 2U + 1U]);
+        }
+        session->spectrum.pushOscilloscopeAudio(session->mono.data(), session->mono.size());
         downstream_stereo = session->iq_audio.data();
         session->audio_level_dbfs.store(
             tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(downstream_stereo, captured_frames));
@@ -1359,7 +1367,23 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"max_freq_hz", spec.max_freq_hz},
         {"peak_db", spec.peak_db},
         {"peak_freq_hz", spec.peak_freq_hz},
+        {"auto_min_db", std::round(spec.auto_min_db * 10.0f) / 10.0f},
+        {"auto_max_db", std::round(spec.auto_max_db * 10.0f) / 10.0f},
         {"bins", bins},
+    };
+    const auto scope = session->spectrum.oscilloscopeSnapshot(
+        session->scope_window_ms.load(), session->scope_gain.load(), 128);
+    json scope_samples = json::array();
+    for (float v : scope.samples) {
+        scope_samples.push_back(std::round(v * 1000.0f) / 1000.0f);
+    }
+    root["oscilloscope"] = {
+        {"triggered", scope.triggered},
+        {"window_ms", scope.window_ms},
+        {"gain", scope.gain},
+        {"peak", std::round(scope.peak_amplitude * 1000.0f) / 1000.0f},
+        {"rms", std::round(scope.rms_amplitude * 1000.0f) / 1000.0f},
+        {"samples", scope_samples},
     };
     const auto iq_cfg_snap = session->iq_demod.config();
     const auto active_signal_mode =
@@ -1526,6 +1550,26 @@ Java_cn_tefconsole_app_NativeBridge_nativeStopScan(JNIEnv*, jobject, jlong handl
 {
     AndroidSession* session = sessionFrom(handle);
     return session != nullptr && session->controller.stopScan() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeClearScanData(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.clearScanData();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureOscilloscope(JNIEnv*, jobject, jlong handle,
+                                                                jfloat window_ms, jfloat gain)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->scope_window_ms.store(std::clamp(static_cast<float>(window_ms), 2.0f, 100.0f));
+        session->scope_gain.store(std::clamp(static_cast<float>(gain), 0.5f, 16.0f));
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

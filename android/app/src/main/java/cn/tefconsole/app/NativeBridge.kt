@@ -66,6 +66,8 @@ object NativeBridge {
     external fun nativeSetScanMaxHold(handle: Long, enabled: Boolean)
     external fun nativeStartScan(handle: Long, fromKhz: Int, toKhz: Int, stepKhz: Int, bwHz: Int, repeat: Boolean): Boolean
     external fun nativeStopScan(handle: Long): Boolean
+    external fun nativeClearScanData(handle: Long)
+    external fun nativeConfigureOscilloscope(handle: Long, windowMs: Float, gain: Float)
     external fun nativeSetVolume(handle: Long, value: Int): Boolean
     external fun nativeSetBandwidth(handle: Long, value: Int): Boolean
     external fun nativeSetStepHz(handle: Long, hz: Int): Boolean

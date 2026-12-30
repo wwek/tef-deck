@@ -1,231 +1,202 @@
-# TEF668X Console
+<div align="center">
 
-目录暂定 `host/tef-console/`（与 `host/web-tuner/` 并列，表示固件配套的原生桌面/安卓控制台）。
-Native cross-platform companion app for the TEF668X Radio Tuner firmware. The
-reference web console is cloned (read-only) under
-`../../.local/TEF668X-Radio-Tuner-Web/` and the protocol document is replicated in
-`docs/` / the reference repo.
+# TEF Deck
 
-Protocol scope is the full **FMDX / XDR firmware protocol** compatibility matrix
-in `../../docs/xdr-protocol-compatibility.md`: legacy `M/T/D/A/V/W/Y/Q/B/S/Sm/Sa/Sb/Sc/Sw/Sz/C/Z/I/G/F/H/J/K/Sf/x/X` plus the complete `@` extension
-namespace (`@CAP/@MODE/@DISC/@IQ/@BAND/@TUNE/@FILTER/@BW/@STEP/@MUTE_TUNE/
-@SSB_AGC/@SAM_SIDE/@POLAR/@FMSI/@DECODER/@DEC/@ERR`) and the pre-handshake
-management command set (`VI/AI/AD/AS/TI/TS/PI/PR/SI/SR/WI/WE/WM/WF/WC/BI/BE/
-NI/NE/NP/NT/OI/OE/OH/OP/OT/RI/RE/RP`).
+**Precision Cross-Platform Console for NXP TEF6686 / TEF6687 / TEF6688 / TEF6689 (TEF668x) DSP Radio Tuners**
 
-Architecture follows the same layout habits as OnAir and DTV Viewer:
+**English** | [简体中文](README_zh.md)
 
-- `core/` — GUI-agnostic C++17 library (protocol, RDS, serial/queue transport,
-  controller, DSP/spectrum, audio capture/recorder, decoders). No ImGui,
-  SDL, Android or platform UI types leak into this layer.
-- `app/` — Dear ImGui + SDL2 + OpenGL3 desktop front end.
-- `android/` — Kotlin/Jetpack Compose native Android app; JNI wraps the same
-  `core/` library, Java handles USB Host permissions/bulk endpoints and
-  AudioRecord, Java never implements the wire protocol.
-- `tests/` — host CTest regression tests for protocol, RDS, FFT, decoders,
-  WAV writer and controller loopback.
-- `third_party/` — vendored Dear ImGui, miniaudio, nlohmann/json.
-- `docs/` — architecture, protocol notes and nightly development plan.
+[![CI](https://github.com/wwek/tef-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/wwek/tef-deck/actions/workflows/ci.yml)
+![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-0ea5e9?style=flat)
+![Protocol](https://img.shields.io/badge/Protocol-XDR--GTK%20TCP%20%7C%20FMDX%20%7C%20USB%20CDC%2FUAC-10b981?style=flat)
+![Stack](https://img.shields.io/badge/Stack-C%2B%2B17%20%7C%20Dear%20ImGui%20%7C%20Jetpack%20Compose-6366f1?style=flat)
+[![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-## Desktop build
+*One shared C++17 DSP & protocol engine powering a native desktop workbench, an Android mobile/tablet app, and a headless CLI.*
 
-Requirements: CMake 3.16+, C++17 compiler, SDL2, OpenGL.
+<br />
 
-macOS / Linux one-shot script (configure + build + ctest):
+<img src="docs/screenshots/desktop-dark.png" alt="TEF Deck Desktop Workbench (Dark)" width="96%" />
+
+</div>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/desktop-light.png" alt="Desktop Light Theme" width="100%" /><br />
+      <sub><b>Desktop Light Theme</b> · Bilingual EN/ZH &amp; HiDPI Retina</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/desktop-xdr-tcp.png" alt="XDR TCP Server Manager" width="100%" /><br />
+      <sub><b>XDR TCP Server Manager</b> · SHA-1 Auth, Guest Mode &amp; Auto-Reconnect</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="27%" align="center">
+      <img src="docs/screenshots/android-main.png" alt="Android Phone Console" width="100%" /><br />
+      <sub><b>Android Phone</b> · One-Hand Thumb Dock &amp; 24-Seg dBf S-Meter</sub>
+    </td>
+    <td width="27%" align="center">
+      <img src="docs/screenshots/android-connection-hub.png" alt="Android Connection Hub" width="100%" /><br />
+      <sub><b>Connection Hub</b> · USB OTG &amp; XDR TCP (Keystore Vault)</sub>
+    </td>
+    <td width="46%" align="center">
+      <img src="docs/screenshots/android-tablet.png" alt="Android Tablet Dual-Column" width="100%" /><br />
+      <sub><b>Android Tablet / Landscape</b> · Adaptive Dual-Column Console</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Feature Highlights
+
+| Capability | Desktop (`macOS / Windows / Linux`) | Android (`Phone / Tablet`) | Headless CLI |
+| :--- | :---: | :---: | :---: |
+| **Local USB CDC / Serial (`115200 8N1`)** | ✅ | ✅ (USB OTG Host) | ✅ |
+| **XDR-GTK / xdrd TCP (`SHA-1`, `a0`/`a1`, `o<a,g>`)** | ✅ | ✅ (`Keystore AES-256-GCM`) | — |
+| **Exponential Backoff Auto-Reconnect & RTT Health** | ✅ | ✅ (FGS + NetworkCallback) | — |
+| **Full FMDX / XDR + V3 `@` Extension Commands** | ✅ | ✅ | ✅ |
+| **24-Segment dBf S-Meter + WAM / USN Telemetry** | ✅ | ✅ | — |
+| **RDS Decoder (`PI / PS / RT / PTY / TP / TA / AF`)** | ✅ (+ History) | ✅ (+ Tap-to-Tune AF) | — |
+| **Band Scan (`Zoom / Pan / Max-Hold / Click-to-Tune`)** | ✅ | ✅ | ✅ (CSV export) |
+| **48 kHz Stereo Audio Capture, Monitor & WAV Gate** | ✅ (miniaudio) | ✅ (AudioRecord/Track) | — |
+| **Spectrum & GPU Waterfall (`FT8 / WSPR` markers)** | ✅ (OpenGL3) | ✅ (Spectrum Canvas) | — |
+| **Digital Decoders (`CW / RTTY / PSK31 / NAVTEX / APRS / SSTV / WEFAX / WSPR / FT8 / DRM30`)** | ✅ | ✅ | ✅ (Offline WAV) |
+| **Favorites & Multi-Server JSON Profiles** | ✅ (`0600` atomic) | ✅ (Keystore-separated) | — |
+| **Themes & Localization** | Dark / Light · EN / 中文 | Dark · EN / 简 / 繁 / 日 / 韩 | — |
+
+---
+
+## Compatible Firmware & Servers
+
+| Target / Server | Transport | Protocol Support | Notes |
+| :--- | :--- | :--- | :--- |
+| **[wwek/tef6686-esp32-idf](https://github.com/wwek/tef6686-esp32-idf)** | USB CDC + UAC, XDR TCP | Full XDR/FMDX + V3 `@` extensions (`@CAP`, `@MODE`, `@IQ`, `@DISC`, `@FMSI`, `@DECODER`) | Reference ESP32-S3 headless firmware with composite USB audio & native XDR TCP |
+| **[PE5PVB / TEF6686_ESP32](https://github.com/PE5PVB/TEF6686_ESP32)** | USB Serial, XDR TCP | Standard XDR-GTK / FMDX commands + RDS + Scan | Full tuning, bandwidth, AGC, RDS, and scan support |
+| **`xdrd` / XDR-GTK TCP Servers** | XDR TCP (`:7373`) | SHA-1 challenge-response (`salt + password`), owner/guest (`a0`/`a1`), online user counts (`o<auth>,<guest>`) | Guest read-only sessions cleanly lock write controls & exempt idle `o0,*` from stall reconnect |
+| **USB Serial XDR-GTK / FMDX Receivers** | Serial / USB CDC | Standard XDR-GTK / FMDX serial framing | Works with Arduino / ESP32 XDR-GTK bridges |
+
+---
+
+## Build & Run
+
+### macOS
 
 ```bash
-host/tef-console/scripts/build_desktop.sh /tmp/tef-console-build
-# options: --debug, --no-tests, --clean, --build-dir DIR
+brew install cmake sdl2-compat pkg-config
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/tef_console
 ```
 
-Manual CMake:
+One-shot helper & `.app` bundle packaging:
 
 ```bash
-cmake -S host/tef-console -B /tmp/tef-console-build -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/tef-console-build -j
-ctest --test-dir /tmp/tef-console-build --output-on-failure
-/tmp/tef-console-build/tef_console
+./scripts/build_desktop.sh /tmp/tef-deck-build
+./scripts/package_macos.sh
 ```
 
-CMake presets are also provided (`CMakePresets.json`, Ninja): `cmake --preset release`,
-`cmake --build --preset release`, `ctest --preset release`; `core-only` builds
-the GUI-agnostic core + tests without SDL2/OpenGL.
+### Linux (Debian / Ubuntu)
 
-Dependencies:
-- macOS (Homebrew): `brew install cmake sdl2-compat pkg-config`
-- Debian/Ubuntu: `sudo apt install cmake build-essential libsdl2-dev libgl1-mesa-dev pkg-config`
+```bash
+sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libsdl2-dev libgl1-mesa-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/tef_console
+```
 
-### Windows notes
+Tarball / AppImage packaging:
 
-Windows is supported by the same CMake project (MSVC 2022, CMake 3.16+).
-Use vcpkg for SDL2 (OpenGL comes from the Windows SDK):
+```bash
+./scripts/package_linux.sh          # dist/tef-console-linux-<arch>.tar.gz
+./scripts/package_linux.sh --appimage
+```
+
+### Windows (MSVC 2022 + vcpkg)
 
 ```powershell
 vcpkg install sdl2[core]
-cmake -S host/tef-console -B build -A x64 `
+cmake -S . -B build -A x64 `
   -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
   -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The core links `ole32 uuid winmm` on Windows; use the x64 Native Tools Command
-Prompt (or a MSYS2/MinGW shell with SDL2 + OpenGL headers). Prebuilt Windows
-packaging is not yet scripted; `--headless` CLI and packaging notes follow in
-`PLAN.md` Phase 4.
-
-### macOS packaging
+### Core-Only / Headless CLI (No SDL2 / OpenGL Required)
 
 ```bash
-host/tef-console/scripts/package_macos.sh
-# options: --build-dir DIR --dist DIR --no-build --no-sign
+cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release \
+  -DTEF_CONSOLE_BUILD_DESKTOP=OFF -DTEF_CONSOLE_BUILD_TESTS=ON
+cmake --build build-core -j
+ctest --test-dir build-core --output-on-failure
+
+# Examples
+./build-core/tef_console_cli --port /dev/cu.usbmodem0001 --baud 115200 --tune 87500
+./build-core/tef_console_cli --port /dev/cu.usbmodem0001 --scan 87000 108000 100 --timeout-ms 60000
+./build-core/tef_console_cli --decode cw recording.wav
 ```
 
-Produces `dist/TEF668X Console.app` with `Info.plist`, generated `AppIcon.icns`
-(from `scripts/make_icon.py`) and an ad-hoc signature by default. The app
-bundle links against the system/Homebrew SDL2 installation. For distribution,
-sign with a Developer ID (`codesign --force --deep --options runtime --sign
-"Developer ID Application: ..."`) and notarize with `xcrun notarytool` +
-`xcrun stapler`.
-
-### Linux packaging
+### Android (JDK 17 · SDK 35 · NDK 27)
 
 ```bash
-host/tef-console/scripts/package_linux.sh
-# options: --build-dir DIR --dist DIR --no-build --appimage
+cd android
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Produces an AppDir-style tree and `dist/tef-console-linux-<arch>.tar.gz` with
-binary, `.desktop` file, icon and README, copying non-system shared libraries
-(e.g. SDL2). With `--appimage` and `linuxdeploy` installed it also builds an
-AppImage (`OUTPATH=dist linuxdeploy --appdir ... --output appimage`).
+---
 
-### Headless CLI
+## Desktop Keyboard Shortcuts
 
-`tef_console_cli` is a GUI-free CLI linked only against `core/` (also built in
-the `core-only` preset, and reachable via `tef_console --headless ...`):
+| Shortcut | Action |
+| :--- | :--- |
+| `[` / `]` | Step tune down / up |
+| **Mouse Wheel** (over frequency) | Fine-tune frequency by active step |
+| **Click Frequency** | Direct frequency entry (smart MHz / kHz parsing) |
+| `F1` | About & shortcut cheatsheet |
+| `F2` | Start / stop audio capture |
+| `F5` | Start / stop band scan |
+| `F6` | Start / stop WAV recording |
+| `M` | Toggle host monitor mute |
+| `Ctrl + L` | Switch Dark / Light theme |
+| `Ctrl + G` | Switch English / 简体中文 UI |
 
-```bash
-# Tune via serial device (XDR/FMDX handshake + T command)
-tef_console_cli --port /dev/cu.usbmodem0001 --baud 115200 --tune 87500
+---
 
-# Run a scan and print sample points as "freq_khz,level" CSV
-tef_console_cli --port /dev/cu.usbmodem0001 --scan 87000 108000 100 \
-  --timeout-ms 60000
+## Architecture & Directory Layout
 
-# Offline decode a PCM16 WAV with any host decoder
-tef_console_cli --decode cw recording.wav
-tef_console_cli --decode psk31 capture.wav
+```text
+tef-deck/
+├── core/                  # GUI-agnostic C++17 library (protocol, RDS, SHA-1, poll() TCP,
+│   ├── include/tefconsole #   serial/queue transports, DSP/FFT, AudioPipeline, WAV, decoders)
+│   └── src/
+├── app/                   # Desktop workbench (Dear ImGui + SDL2 + OpenGL3) & headless CLI
+├── android/               # Native Kotlin + Jetpack Compose + JNI app (Android 14/15 FGS)
+├── tests/                 # CTest regression suite (408 checks incl. loopback Mock XDR TCP)
+├── scripts/               # Build, macOS/Linux packaging & Android APK smoke scripts
+├── docs/screenshots/      # Curated desktop & Android verification captures
+└── third_party/           # Vendored Dear ImGui, miniaudio, nlohmann/json, ft8_lib
 ```
 
-### CI smoke
+Design principle: **Zero UI types leak into `core/`**. Both the Desktop ImGui app and Android Jetpack Compose app share the exact same protocol parser, XDR TCP state machine, DSP analyzer, and digital decoders.
 
-`.github/workflows/host-tef-console.yml` runs on Ubuntu: installs SDL2/OpenGL
-dev packages, builds the desktop app + host tests via
-`scripts/build_desktop.sh`, and verifies the `core-only` build (no SDL2).
+---
 
-## Android build
+## Compliance & Disclaimer (RX-Only)
 
-Requirements: Android SDK (platform 35), NDK 27.0.12077973, JDK 17.
+- **Receive-Only (RX-Only)**: TEF Deck is a **receive-only** console intended for civilian broadcast reception, DXing, and amateur radio learning. It has **no RF transmission capability** and **no decryption or encryption-bypass capability**.
+- **Zero Pre-Configured Public Servers**: TEF Deck ships with **no built-in third-party public server addresses, directories, or credentials**. Users connect exclusively to their own local USB hardware or authorized XDR TCP servers.
+- **License & Legal Responsibility**: The GPLv3 license grants software copyright permissions only; it does not grant any radio frequency authorization, station license, or permission to rebroadcast, relay, or commercially exploit received content. Users are solely responsible for complying with applicable radio, broadcasting, telecom, privacy, and copyright regulations in their jurisdiction.
 
-```bash
-cd host/tef-console/android
-JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --offline :app:assembleDebug
-```
-
-APK output: `host/tef-console/android/app/build/outputs/apk/debug/app-debug.apk`.
-Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
-`.kotlin/`) stay ignored and should be cleaned before commit.
-
-Release build and static APK smoke (arm64-v8a):
-
-```bash
-cd host/tef-console/android
-JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --offline :app:assembleRelease
-cd ..
-scripts/smoke_android_apk.sh   # metadata, permissions, arm64 ELF, alignment, v2/v3 signature
-```
-
-Release signing reads `TEF_RELEASE_KEYSTORE`, `TEF_RELEASE_KEYSTORE_PASSWORD`,
-`TEF_RELEASE_KEY_ALIAS`, `TEF_RELEASE_KEY_PASSWORD`; when unset it falls back
-to the debug key for local smoke builds only. On-device install/launch still
-requires an arm64 physical device.
-
-## Current MVP scope
-
-- Serial protocol encode/parse for the full FMDX/XDR firmware command set:
-  legacy XDR/FMDX commands, V3 `@` extension namespace, pre-handshake
-  management commands, plus reference web console `E/L/O/N` fine controls.
-  RDS group decoder, scan `UB/U<freq>=<rssi>/UE` and legacy comma scan pass.
-- Capability discovery (`@CAP` auto-requested after `OK`), state tracking for
-  bands, V3 demod modes, DISC/IQ raw modes, filters, decoder text, controls.
-- `RadioController`: background reader thread, handshake, thread-safe state
-  snapshot, command helpers, reconnect-safe disconnect, protocol log.
-- `AudioEngine` (miniaudio): capture device enumeration, 48 kHz stereo f32
-  capture, host monitor gain/playback, queued frames for UI/core processing;
-  `AudioPipeline` keeps capture/decoder queues independent of monitor mute,
-  gain or output drain rate.
-- `SpectrumAnalyzer`: radix-2 FFT, Hann window, dB bins, waterfall history,
-  RMS level.
-- Decoders: CW (Morse timing + auto WPM estimate), RTTY (FSK + Baudot),
-  PSK31 (31.25 baud BPSK differential phase/clock tracking, varicode,
-  auto-tone + AFC), NAVTEX/SITOR-B (100 baud FSK, 7-bit constant-ratio
-  framing, time diversity, ZCZC/NNNN message parser with priority alerts),
-  APRS/AX.25 1200 baud Bell 202 AFSK (HDLC/CRC-16, position/weather/object/
-  message/telemetry parser), SSTV (VIS detection + Martin M1/M2 + Scottie
-  S1/S2 RGB line decode with image buffer and gallery hook), WEFAX (120/240
-  LPM, IOC 576, start/stop tone handling, grayscale image buffer and gallery
-  hook), WSPR (4-FSK slot decoder with sync/convolutional decode and UTC
-  even-minute scheduler), FT8 (vendored MIT ft8_lib: STFT waterfall, Costas
-  sync, LDPC/CRC decode, message parsing, 15 s UTC slot scheduler), DRM30
-  stereo/IQ front-end (auto IQ vs 12 kHz low-IF, downconvert/filter, 10 kHz
-  in-band SNR/peak analysis; Mode B OFDM front-end with 48k->12k FIR
-  decimation, cyclic-prefix symbol sync, 256-pt FFT demod, carrier/SNR
-  tracking; Mode B time-reference frame sync + pilot channel estimation,
-  FAC cell extraction/deinterleaving/rate-3/5 Viterbi/CRC-8/field parsing,
-  SDC 4-QAM rate-1/2 and 16-QAM two-level (1/3+2/3) extraction/CRC-16/
-  data-entity parsing with labels, MSC super-frame cell extraction + cell
-  deinterleaving, 16-QAM EEP level-0/1 and UEP part A/B MSC logical-frame
-  decode (demap/Viterbi/descramble); remaining 64-QAM + audio decode is the
-  next stage).
-- WAV recorder (PCM16 stereo) with mute-pause level gate (threshold dBFS,
-  hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame
-  counters. Audio input/output/monitor preferences persist in
-  `tef-console-audio.cfg`; device lists refresh every 3 s and running input
-  loss is detected/reported. Recording format is WAV PCM16 stereo
-  (`record_format=wav`); MP3 export is not vendored.
-- Mode organization: signal-path buttons (WFM/NFM/AM/SAM/USB/LSB/DISC/IQ)
-  are separated from data decoder presets (CW/RTTY/PSK31/NAVTEX/WSPR/FT8/
-  APRS/SSTV/WEFAX/DRM30); selecting a data preset routes the firmware signal
-  path automatically (`@MODE,cw|rtty|psk|usb|nfm` or `@IQ,lowif12,12` for
-  DRM30). DRM30 is marked as IQ/IF stereo; DRM+ requires an external SDR.
-- Callsign/DXCC offline lookup (compact embedded prefix/exact table, suffix
-  handling) with decode-text callsign highlighting and hover country/CQ/ITU/
-  continent info.
-- Band/mode context: per-band/demod scan defaults, per-demod bandwidth list,
-  W200 narrow-pitch helper, AIR 8.33 kHz `@STEP 8330`, quick tune presets.
-- Desktop UI polish: Chinese/English toggle, dark/light theme, 85-150% layout
-  scaling, keyboard shortcuts (F1 About, F2 Audio, F5 Scan, F6 Record,
-  M Monitor mute, [ / ] step tune, Ctrl+L theme, Ctrl+G language), About/credits
-  modal; preferences persist in `tef-console-ui.cfg`.
-- Desktop UI: connection toolbar, tuner controls, frequency favorites with
-  categories (JSON persistence), signal/RDS charts with PI/PS/RT/PTY/TP/TA/MS/AF
-  change history and click-to-tune AF buttons, interactive spectral scan
-  chart (zoom/pan, max-hold merge, click tune, peak marker), audio capture/monitor/record, GL-texture spectrum waterfall with zoom,
-  gain, hover/click marker (tunes decoder tone), FT8/WSPR slot lines, decoder parameter
-  panels (CW/RTTY/PSK31/NAVTEX/WEFAX), keyword-highlighted decoder text,
-  TXT/CSV/JSON export + auto-save, SSTV/WEFAX image preview/gallery with
-  PPM/PGM save, protocol log.
-- Android: Compose product UI focused on the main path (hero tuner card with
-  large frequency/tap-to-edit/seek/step + band/demod picker, signal/RDS card,
-  collapsible scan card with tap-to-tune + zoom/pan, audio/monitor/record/
-  decoder card, diagnostics log dialog; full tuner controls in Settings
-  dialog), two-column on wide/landscape, localized following system language
-  (English, Simplified/Traditional Chinese, Japanese, Korean), USB Host CDC
-  bridge via `QueueTransport` JNI, PCM16 AudioRecord ingestion through core
-  `AudioPipeline`, AudioTrack monitor playback (mute toggle + gain slider
-  mirroring desktop), WAV recording to app external files with FileProvider
-  share and MediaStore/legacy save, spectrum + decoder text + protocol log
-  export/sharing.
-
-See `PLAN.md` and `NIGHTLY_LOG.md` for the ongoing development checklist.
+See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full licensing terms.

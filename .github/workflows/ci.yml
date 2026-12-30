@@ -1,0 +1,40 @@
+name: TEF Deck CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: tef-deck-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Desktop & Core (ubuntu)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config \
+            libsdl2-dev libgl1-mesa-dev
+
+      - name: Build desktop + run host tests
+        run: |
+          bash scripts/build_desktop.sh \
+            --build-dir "$RUNNER_TEMP/tef-deck-build"
+
+      - name: Build core-only preset (no SDL2/OpenGL)
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/tef-deck-core" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTEF_CONSOLE_BUILD_DESKTOP=OFF \
+            -DTEF_CONSOLE_BUILD_TESTS=ON
+          cmake --build "$RUNNER_TEMP/tef-deck-core" -j
+          ctest --test-dir "$RUNNER_TEMP/tef-deck-core" --output-on-failure

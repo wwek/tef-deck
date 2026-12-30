@@ -326,5 +326,11 @@
   `uep`/`protection_a` in `DrmMscInfo`; synthetic fifth super frame
   (protA=1, protB=0, part A=5 bytes) decodes 4669 logical bits (isolated
   equalization hard errors bounded in test). Desktop ctest 2/2 pass;
-  Android debug/release builds + APK smoke pass. Next: DRM30 64-QAM MSC +
-  AAC/HE-AAC; Phase 6 hardware validation still requires human device testing.
+  Android debug/release builds + APK smoke pass.
+- 2026-12-30 slot 41: no code change; DRM30 remaining TODO is blocked on
+  external references: ETSI ES 201 980 v4.1.1 itself lists only t1=13/t2=21
+  for 64-QAM bit interleavers (no t0), and AAC/HE-AAC audio decode requires a
+  permissive external decoder (e.g. vendoring Dream/drmm or another AAC
+  implementation). Recorded BLOCKED in PLAN.md and paused autonomous
+  progression; Phase 6 hardware validation also still requires human device
+  testing. Existing test suite remains green (ctest 2/2).

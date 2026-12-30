@@ -130,11 +130,13 @@ Work rules for each nightly slot:
       (rp=0/1/2), logical frame reassembly in x0A/x1A/x0B/x1B order plus
       descrambling; expose `uep`/`protection_a`; synthetic fifth super frame
       (protA=1, protB=0, 5-byte part A) decodes 4669-bit logical frames.
-- [ ] TODO: DRM30 full decoder — MSC 64-QAM multilevel demapping/Viterbi
-      (cell -> soft bits -> logical frames), and AAC/HE-AAC audio decode on
-      the Mode B OFDM/FAC/SDC front-end (needs ETSI ES 201 980 tables and a
+- [ ] BLOCKED: DRM30 full decoder — MSC 64-QAM multilevel demapping/Viterbi
+      (ETSI ES 201 980 v4.1.1 clause 7.3.3 lists only t1/t2 for 64-QAM
+      without t0, so the exact interleaver table needs cross-check with a
+      reference implementation) and AAC/HE-AAC audio decode (needs a
       permissive AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays
-      external-SDR only).
+      external-SDR only). Automated progression paused pending these
+      external references.
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

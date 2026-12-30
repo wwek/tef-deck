@@ -13,11 +13,16 @@ import android.hardware.usb.UsbManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.Environment
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Foreground service that owns the native core handle, the USB CDC session and
@@ -41,6 +46,17 @@ class TefSessionService : Service() {
     @Volatile
     var statusMessage: String = "Disconnected"
         private set
+
+    @Volatile
+    var recordingFile: File? = null
+        private set
+
+    @Volatile
+    var lastRecordingFile: File? = null
+        private set
+
+    val isRecording: Boolean
+        get() = recordingFile != null
 
     val isAudioRunning: Boolean
         get() = audioCapture != null
@@ -189,6 +205,53 @@ class TefSessionService : Service() {
         return handle != 0L && NativeBridge.nativeSetMonitorVolume(handle, volume)
     }
 
+    fun startRecording(): Boolean {
+        if (handle == 0L) {
+            statusMessage = "Native handle unavailable"
+            return false
+        }
+        if (audioCapture == null) {
+            statusMessage = "Start audio capture before recording"
+            return false
+        }
+        if (recordingFile != null) return true
+        val dir = File(
+            getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir,
+            "recordings",
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            statusMessage = "Cannot create recordings directory"
+            return false
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val file = File(dir, "tef-$stamp.wav")
+        if (!NativeBridge.nativeStartRecording(handle, file.absolutePath)) {
+            statusMessage = "Recording start failed"
+            refreshForegroundState()
+            return false
+        }
+        recordingFile = file
+        lastRecordingFile = file
+        statusMessage = "Recording ${file.name}"
+        refreshForegroundState()
+        updateNotification()
+        return true
+    }
+
+    fun stopRecording(): Boolean {
+        val active = recordingFile ?: return true
+        recordingFile = null
+        val ok = handle != 0L && NativeBridge.nativeStopRecording(handle)
+        val sizeKb = if (active.exists()) active.length() / 1024 else 0L
+        statusMessage = if (ok) {
+            "Saved ${active.name} (${sizeKb} KB)"
+        } else {
+            "Recording stop failed"
+        }
+        updateNotification()
+        return ok
+    }
+
     fun stopAll() {
         stopAudioInternal()
         stopUsbInternal()
@@ -250,6 +313,9 @@ class TefSessionService : Service() {
     }
 
     private fun stopAudioInternal() {
+        if (recordingFile != null) {
+            stopRecording()
+        }
         audioMonitor?.stop()
         audioMonitor = null
         audioCapture?.stop()
@@ -392,6 +458,10 @@ class TefSessionService : Service() {
             if (audioCapture != null) {
                 if (isNotEmpty()) append(" · ")
                 append(if (audioMonitor != null) "Audio capture + monitor" else "Audio capture active")
+            }
+            if (recordingFile != null) {
+                if (isNotEmpty()) append(" · ")
+                append("Recording")
             }
             if (isEmpty()) append(statusMessage)
         }

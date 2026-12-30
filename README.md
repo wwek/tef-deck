@@ -196,7 +196,8 @@ Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
   PPM/PGM save, protocol log.
 - Android: Compose UI, USB Host CDC bridge via `QueueTransport` JNI, PCM16
   AudioRecord ingestion through core `AudioPipeline`, AudioTrack monitor
-  playback (mute toggle + gain slider mirroring desktop), spectrum + decoder
-  text + protocol log.
+  playback (mute toggle + gain slider mirroring desktop), WAV recording to
+  app external files with FileProvider share and MediaStore/legacy save,
+  spectrum + decoder text + protocol log.
 
 See `PLAN.md` and `NIGHTLY_LOG.md` for the ongoing development checklist.

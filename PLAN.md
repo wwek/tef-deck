@@ -159,7 +159,13 @@ Work rules for each nightly slot:
       pulls stereo 48 kHz PCM16 into `AudioTrack` inside the foreground
       service; Compose panel mirrors desktop monitor toggle + 0-1.5 gain and
       counters; monitor failure is best-effort and never stalls capture.
-- [ ] Recording to app external files + share/save; Android permissions flow.
+- [x] Recording to app external files + share/save; Android permissions flow:
+      `TefSessionService` records WAV under app external files
+      `Music/recordings/tef-<timestamp>.wav` via core recorder, stops with
+      audio/teardown, shows recording state in notification; Compose has
+      Record/Stop, elapsed time, Share (FileProvider `ACTION_SEND`) and Save
+      to `Music/TefConsole` (MediaStore on API 29+, legacy permission flow +
+      `WRITE_EXTERNAL_STORAGE` maxSdk 28 below).
 - [ ] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
       antenna/squelch/EQ/IMS/NR/SSB AGC/N/ppm), scan chart interactions,
       decoder parameter panels, log export, landscape/tablet layout.

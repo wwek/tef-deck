@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -11,11 +12,14 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -64,8 +68,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
 
 class MainActivity : ComponentActivity() {
     private var sessionService: TefSessionService? = null
@@ -139,6 +146,20 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    private var pendingSaveAfterStoragePermission = false
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && pendingSaveAfterStoragePermission) {
+            pendingSaveAfterStoragePermission = false
+            saveRecordingToSharedStorage()
+        } else {
+            pendingSaveAfterStoragePermission = false
+            statusText = "Storage permission denied"
+            uiRefresh.value++
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -288,6 +309,123 @@ class MainActivity : ComponentActivity() {
         val service = sessionService
         service?.stopAudio()
         statusText = service?.statusMessage ?: "Disconnected"
+        uiRefresh.value++
+    }
+
+    private fun startRecording() {
+        val service = sessionService
+        if (service == null) {
+            statusText = "Session service not ready"
+            uiRefresh.value++
+            return
+        }
+        service.startRecording()
+        statusText = service.statusMessage
+        uiRefresh.value++
+    }
+
+    private fun stopRecording() {
+        val service = sessionService
+        service?.stopRecording()
+        statusText = service?.statusMessage ?: "Recording stop failed"
+        uiRefresh.value++
+    }
+
+    private fun shareRecording() {
+        val file = sessionService?.lastRecordingFile
+        if (file == null || !file.exists()) {
+            statusText = "No recording to share"
+            uiRefresh.value++
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/wav"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share recording"))
+        } catch (t: Throwable) {
+            Log.w(TAG, "share recording failed", t)
+            statusText = "Share failed: ${t.message}"
+            uiRefresh.value++
+        }
+    }
+
+    private fun saveRecording() {
+        val file = sessionService?.lastRecordingFile
+        if (file == null || !file.exists()) {
+            statusText = "No recording to save"
+            uiRefresh.value++
+            return
+        }
+        if (Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSaveAfterStoragePermission = true
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        saveRecordingToSharedStorage()
+    }
+
+    private fun saveRecordingToSharedStorage() {
+        val file = sessionService?.lastRecordingFile
+        if (file == null || !file.exists()) {
+            statusText = "No recording to save"
+            uiRefresh.value++
+            return
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+                    put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/TefConsole")
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val resolver = contentResolver
+                val item = resolver.insert(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    values,
+                ) ?: throw IllegalStateException("MediaStore insert failed")
+                try {
+                    FileInputStream(file).use { input ->
+                        resolver.openOutputStream(item)?.use { output ->
+                            input.copyTo(output)
+                        } ?: throw IllegalStateException("openOutputStream failed")
+                    }
+                    val done = ContentValues().apply {
+                        put(MediaStore.Audio.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(item, done, null, null)
+                } catch (t: Throwable) {
+                    resolver.delete(item, null, null)
+                    throw t
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                val dir = File(musicDir, "TefConsole")
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw IllegalStateException("Cannot create Music/TefConsole")
+                }
+                val dest = File(dir, file.name)
+                FileInputStream(file).use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                @Suppress("DEPRECATION")
+                val scanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(dest))
+                sendBroadcast(scanIntent)
+            }
+            statusText = "Saved ${file.name} to Music/TefConsole"
+        } catch (t: Throwable) {
+            Log.w(TAG, "save recording failed", t)
+            statusText = "Save failed: ${t.message}"
+        }
         uiRefresh.value++
     }
 
@@ -615,6 +753,45 @@ class MainActivity : ComponentActivity() {
                                 snapshot.optLong("monitor_rendered_frames", 0L),
                                 snapshot.optLong("monitor_muted_frames", 0L),
                             ),
+                            color = Color(0xFF9AA5AE),
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                val recording = snapshot.optBoolean("recording", false)
+                val recordedFrames = snapshot.optLong("recorded_frames", 0L)
+                val lastRecording = sessionService?.lastRecordingFile
+                val hasRecording = lastRecording?.exists() == true
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    if (recording) {
+                        Button(onClick = { stopRecording() }) { Text("Stop Recording") }
+                    } else {
+                        Button(onClick = { startRecording() }) { Text("Record") }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "REC %s %.1fs".format(
+                            if (recording) "on" else "off",
+                            recordedFrames / 48000.0,
+                        ),
+                        color = if (recording) Color(0xFFE74C3C) else Color(0xFFCFD6DE),
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { shareRecording() }, enabled = hasRecording) {
+                        Text("Share")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    OutlinedButton(onClick = { saveRecording() }, enabled = hasRecording) {
+                        Text("Save")
+                    }
+                    if (lastRecording != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            lastRecording.name,
                             color = Color(0xFF9AA5AE),
                             fontFamily = FontFamily.Monospace,
                         )

@@ -107,6 +107,11 @@ Rules:
   applied natively, defaults enabled + 0.8 gain like desktop) and writes
   stereo 48 kHz PCM16; owned by `TefSessionService` alongside capture,
   best-effort so missing output route never stops capture.
+- Android recording: `TefSessionService` starts/stops core `WavRecorder` via
+  JNI into app external files `Music/recordings/tef-<stamp>.wav`; Compose
+  exposes Record/Stop, elapsed time, Share through `FileProvider`
+  (`ACTION_SEND`) and Save to `Music/TefConsole` (MediaStore API 29+,
+  legacy public-storage copy with runtime permission below 29).
 
 ## Mode organization
 

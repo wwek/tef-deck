@@ -198,6 +198,17 @@
   output failure logs and keeps capture running) and Compose panel monitor
   toggle, 0-1.5 gain slider and rendered/muted counters. Verified desktop
   CMake build + ctest (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
-- Next: Phase 5 Android parity (recording share/save + permissions flow,
-  Compose parity for tuner controls/decoder panels/scan chart, release APK);
+- 2026-12-30 slot 29: Android recording + share/save + permissions flow:
+  `TefSessionService` writes WAV to app external files
+  `Music/recordings/tef-YYYYMMDD-HHmmss.wav` through core `WavRecorder`,
+  stops recording on audio stop/teardown, exposes active/last recording file
+  and shows Recording in the foreground notification. Compose audio panel
+  adds Record/Stop with elapsed time and Share/Save: share via FileProvider
+  (`file_paths.xml`, `${applicationId}.fileprovider`) + `ACTION_SEND`;
+  save to `Music/TefConsole` via MediaStore on API 29+ or legacy
+  public-storage copy with runtime `WRITE_EXTERNAL_STORAGE` request
+  (manifest maxSdkVersion 28) below that. Verified desktop CMake build +
+  ctest (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
+- Next: Phase 5 Compose parity (tuner controls, scan chart interactions,
+  decoder parameter panels, log export, landscape/tablet) and release APK;
   then Phase 6 hardware validation.

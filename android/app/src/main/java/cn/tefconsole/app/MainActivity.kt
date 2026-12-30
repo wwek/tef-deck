@@ -100,6 +100,7 @@ private class ConsoleUiState {
     var selectedMode by mutableStateOf(0)
     var decoderIndex by mutableStateOf(0)
     var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=Map, 3=RDS
+    var signalUnit by mutableStateOf(0) // 0=dBf, 1=dBµV (75 ohm), 2=dBm
     var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
     var alertKeywords by mutableStateOf("")
     var navtexUrgentAlert by mutableStateOf(true)
@@ -644,7 +645,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AppScreen() {
-        val ui = remember { ConsoleUiState() }
+        val ui = remember {
+            ConsoleUiState().apply {
+                signalUnit = getSharedPreferences("tef_ui_prefs", Context.MODE_PRIVATE)
+                    .getInt("signal_unit", 0).coerceIn(0, 2)
+            }
+        }
         var showSettings by remember { mutableStateOf(false) }
         var showConnectionHub by remember { mutableStateOf(false) }
         var showModePicker by remember { mutableStateOf(false) }
@@ -1173,8 +1179,10 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.padding(bottom = 10.dp),
                     )
                     Spacer(Modifier.weight(1f))
+                    val unitLbl = signalUnitLabel(ui.signalUnit)
+                    val shownLevel = convertSignalFromDbf(levelDbf, ui.signalUnit)
                     Text(
-                        if (hasLevel) String.format(Locale.US, "%.1f dBf", levelDbf) else "--.- dBf",
+                        if (hasLevel) String.format(Locale.US, "%.1f %s", shownLevel, unitLbl) else "--.- $unitLbl",
                         color = if (hasLevel) ConsoleColors.Accent else ConsoleColors.TextMuted,
                         style = TextStyle(
                             fontSize = 15.sp,
@@ -1182,7 +1190,14 @@ class MainActivity : ComponentActivity() {
                             fontFamily = FontFamily.Monospace,
                             fontFeatureSettings = "tnum",
                         ),
-                        modifier = Modifier.padding(bottom = 10.dp),
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .clickable {
+                                val nextUnit = (ui.signalUnit + 1) % 3
+                                ui.signalUnit = nextUnit
+                                getSharedPreferences("tef_ui_prefs", Context.MODE_PRIVATE)
+                                    .edit().putInt("signal_unit", nextUnit).apply()
+                            },
                     )
                 }
 
@@ -1203,8 +1218,8 @@ class MainActivity : ComponentActivity() {
 
             Spacer(Modifier.height(10.dp))
 
-            // Precision 24-segment dBf S-Meter + WAM / USN DX meters.
-            PrecisionSMeter(levelDbf = levelDbf, hasLevel = hasLevel)
+            // Precision 24-segment S-Meter (dBf / dBµV / dBm) + WAM / USN DX meters.
+            PrecisionSMeter(levelDbf = levelDbf, hasLevel = hasLevel, signalUnit = ui.signalUnit)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1399,6 +1414,15 @@ class MainActivity : ComponentActivity() {
             val pi = rds?.optInt("pi", -1) ?: -1
             val piText = if (pi >= 0) String.format(Locale.US, "%04X", pi) else "----"
             val pty = rds?.optString("pty_label", "")?.takeIf { it.isNotBlank() } ?: "--"
+            val ecc = rds?.optInt("ecc", -1) ?: -1
+            val eccEntity = rds?.optString("ecc_entity", "").orEmpty()
+            val ctValid = rds?.optBoolean("ct_valid", false) == true
+            val ctLocal = rds?.optString("ct_local", "").orEmpty()
+            val ctUtc = rds?.optString("ct_utc", "").orEmpty()
+            val rtTitle = rds?.optString("rtplus_title", "").orEmpty()
+            val rtArtist = rds?.optString("rtplus_artist", "").orEmpty()
+            val rtStation = rds?.optString("rtplus_station", "").orEmpty()
+            val rtProg = rds?.optString("rtplus_programme", "").orEmpty()
             val tp = rds?.optBoolean("tp", false) == true
             val ta = rds?.optBoolean("ta", false) == true
             val ms = rds?.optBoolean("ms", false) == true
@@ -1417,14 +1441,39 @@ class MainActivity : ComponentActivity() {
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
             )
+            if (rtArtist.isNotEmpty() || rtTitle.isNotEmpty() || rtProg.isNotEmpty() || rtStation.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                val rtPlusSummary = buildList {
+                    if (rtArtist.isNotEmpty()) add("Artist: $rtArtist")
+                    if (rtTitle.isNotEmpty()) add("Title: $rtTitle")
+                    if (rtProg.isNotEmpty()) add("Prog: $rtProg")
+                    if (rtStation.isNotEmpty()) add("Station: $rtStation")
+                }.joinToString(" · ")
+                Text(
+                    "RT+  $rtPlusSummary",
+                    color = ConsoleColors.Success,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 stringResource(R.string.rds_pi_pty, piText, pty) +
+                    (if (ecc > 0) String.format(Locale.US, " · ECC:%02X (%s)", ecc, eccEntity) else "") +
                     " · TP:${if (tp) "1" else "0"} TA:${if (ta) "1" else "0"} MS:${if (ms) "M" else "S"}",
                 color = ConsoleColors.TextSecondary,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
             )
+            if (ctValid && ctLocal.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "CT  $ctLocal ($ctUtc)",
+                    color = ConsoleColors.Accent,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
 
             val af = rds?.optJSONArray("af")
             if (af != null && af.length() > 0) {
@@ -1574,6 +1623,33 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(10.dp))
                 val minF = scanPts.minOf { it.first }
                 val maxF = scanPts.maxOf { it.first }
+                val maxLvl = scanPts.maxOf { it.second }
+                val minLvl = scanPts.minOf { it.second }
+                val scanUnitLbl = signalUnitLabel(ui.signalUnit)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        String.format(
+                            Locale.US,
+                            "%.1f .. %.1f %s",
+                            convertSignalFromDbf(minLvl, ui.signalUnit),
+                            convertSignalFromDbf(maxLvl, ui.signalUnit),
+                            scanUnitLbl,
+                        ),
+                        color = ConsoleColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        String.format(Locale.US, "%.2f–%.2f MHz", minF / 1000.0, maxF / 1000.0),
+                        color = ConsoleColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 val span = (maxF - minF).let { if (it <= 0.0) 1.0 else it }
                 val zoom = ui.scanZoom.coerceIn(1f, 8f)
                 val visibleSpan = span / zoom
@@ -2703,6 +2779,20 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
+
+                SettingSection("Signal Unit (75\u03A9 FM-DX)") {
+                    listOf(0 to "dBf", 1 to "dB\u00B5V", 2 to "dBm").forEach { (idx, label) ->
+                        Chip(
+                            label = label,
+                            selected = ui.signalUnit == idx,
+                            onClick = {
+                                ui.signalUnit = idx
+                                getSharedPreferences("tef_ui_prefs", Context.MODE_PRIVATE)
+                                    .edit().putInt("signal_unit", idx).apply()
+                            },
+                        )
+                    }
+                }
 
                 SettingSection(stringResource(R.string.settings_squelch)) {
                     listOf(0 to stringResource(R.string.settings_off), 1 to "1", 2 to "2", 3 to "3", 5 to "5", 10 to "10")

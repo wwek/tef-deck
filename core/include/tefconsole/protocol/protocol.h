@@ -175,6 +175,21 @@ const char* modeShortName(TunerMode mode);
 const char* stereoName(StereoState state);
 bool parseMode(int raw, TunerMode* out);
 
+// Signal level display units using the standard FM-DX 75-ohm system reference:
+//   dBuV (75 ohm) = dBf - 11.2   (50-ohm reference would be dBf - 9.45)
+//   dBm           = dBf - 120.0
+enum class SignalUnit {
+    Dbf = 0,
+    Dbuv = 1,
+    Dbm = 2,
+};
+
+const char* signalUnitKey(SignalUnit unit);         // "dbf", "dbuv", "dbm"
+const char* signalUnitName(SignalUnit unit);        // ASCII: "dBf", "dBuV", "dBm"
+const char* signalUnitDisplayName(SignalUnit unit); // UTF-8: "dBf", "dB\xC2\xB5V", "dBm"
+bool parseSignalUnit(const std::string& value, SignalUnit* out);
+double convertSignalFromDbf(double dbf, SignalUnit unit);
+
 // Wire command builders: returned lines do NOT include the trailing '\n'.
 std::string commandMode(TunerMode mode);
 std::string commandTune(uint32_t freq_khz, std::optional<int> fine_10hz = std::nullopt);

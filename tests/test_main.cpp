@@ -5013,6 +5013,103 @@ void testNetAudioReceiverAndProfiles()
 #endif
 }
 
+void testSignalUnitsAndAdvancedRds()
+{
+    // 1. Signal unit conversions (standard FM-DX 75-ohm system: dBuV = dBf - 11.2, dBm = dBf - 120.0).
+    check(std::fabs(protocol::convertSignalFromDbf(60.0, protocol::SignalUnit::Dbf) - 60.0) < 1e-6,
+          "Signal unit dBf identity conversion");
+    check(std::fabs(protocol::convertSignalFromDbf(60.0, protocol::SignalUnit::Dbuv) - 48.8) < 1e-6,
+          "Signal unit dBuV (75-ohm) = dBf - 11.2");
+    check(std::fabs(protocol::convertSignalFromDbf(60.0, protocol::SignalUnit::Dbm) - (-60.0)) < 1e-6,
+          "Signal unit dBm = dBf - 120.0");
+    check(protocol::convertSignalFromDbf(std::numeric_limits<double>::quiet_NaN(),
+                                         protocol::SignalUnit::Dbm) == 0.0,
+          "Signal unit conversion guards non-finite input");
+    protocol::SignalUnit parsed_u = protocol::SignalUnit::Dbf;
+    check(protocol::parseSignalUnit("dbuv", &parsed_u) && parsed_u == protocol::SignalUnit::Dbuv &&
+              protocol::parseSignalUnit("dBm", &parsed_u) && parsed_u == protocol::SignalUnit::Dbm &&
+              protocol::parseSignalUnit("dbf", &parsed_u) && parsed_u == protocol::SignalUnit::Dbf,
+          "Signal unit parser handles dBf / dBuV / dBm");
+
+    // 2. RDS Group 1A Extended Country Code (ECC) -> DXCC Entity / Region.
+    protocol::RdsDecoder rds;
+    rds.setPi(0xC201);
+    protocol::RdsGroup g1a {};
+    g1a.b = static_cast<uint16_t>(1U << 12); // Group 1A
+    g1a.c = 0x00F0; // variant 0, ECC = 0xF0 (Asia-Pacific)
+    g1a.d = 0x0000;
+    const auto ch1a = rds.group(g1a);
+    check(ch1a.ecc && rds.ecc() == 0xF0 && rds.eccEntity() == "China",
+          "RDS Group 1A ECC=F0 + PI=C201 resolves Entity China");
+    check(protocol::RdsDecoder::eccEntityName(0x9100, 0xF0) == "Japan" &&
+              protocol::RdsDecoder::eccEntityName(0xE100, 0xF1) == "South Korea" &&
+              protocol::RdsDecoder::eccEntityName(0xD200, 0xF1) == "China (Taiwan)" &&
+              protocol::RdsDecoder::eccEntityName(0xC201, 0xE1) == "United Kingdom",
+          "RDS ECC table maps Japan, South Korea, China (Taiwan), and United Kingdom");
+
+    // 3. RDS Group 3A (ODA AID=0x4BD7 -> Group 11A) + Group 2A RT + Group 11A RT+ tags.
+    // RadioText: "Now: Coldplay - Yellow"
+    //   Artist: start=5, len=8 ("Coldplay" -> raw_len = 7)
+    //   Title : start=16, len=6 ("Yellow" -> raw_len = 5)
+    const std::string rt_text = "Now: Coldplay - Yellow";
+    for (size_t seg = 0; seg * 4 < rt_text.size(); ++seg) {
+        protocol::RdsGroup g2a {};
+        g2a.b = static_cast<uint16_t>((2U << 12) | (seg & 0x0F));
+        auto chAt = [&](size_t idx) -> uint8_t {
+            return idx < rt_text.size() ? static_cast<uint8_t>(rt_text[idx]) : static_cast<uint8_t>(' ');
+        };
+        g2a.c = static_cast<uint16_t>((chAt(seg * 4) << 8) | chAt(seg * 4 + 1));
+        g2a.d = static_cast<uint16_t>((chAt(seg * 4 + 2) << 8) | chAt(seg * 4 + 3));
+        rds.group(g2a);
+    }
+    protocol::RdsGroup g3a {};
+    g3a.b = static_cast<uint16_t>((3U << 12) | (11U << 1)); // Group 3A announcing Group 11A
+    g3a.c = 0x0000;
+    g3a.d = 0x4BD7; // RT+ ODA Application ID
+    const auto ch3a = rds.group(g3a);
+    check(ch3a.rtplus && rds.rtPlusActive(), "RDS Group 3A recognizes RT+ ODA (0x4BD7 -> 11A)");
+
+    // Pack Group 11A: tag1 = Artist (type=4, start=5, raw_len=7), tag2 = Title (type=1, start=16, raw_len=5).
+    const uint8_t t1_type = 4, t1_start = 5, t1_len = 7;
+    const uint8_t t2_type = 1, t2_start = 16, t2_len = 5;
+    protocol::RdsGroup g11a {};
+    g11a.b = static_cast<uint16_t>((11U << 12) | (1U << 3) | ((t1_type >> 3) & 0x07));
+    g11a.c = static_cast<uint16_t>(((t1_type & 0x07) << 13) | ((t1_start & 0x3F) << 7) |
+                                   ((t1_len & 0x3F) << 1) | ((t2_type >> 5) & 0x01));
+    g11a.d = static_cast<uint16_t>(((t2_type & 0x1F) << 11) | ((t2_start & 0x3F) << 5) |
+                                   (t2_len & 0x1F));
+    const auto ch11a = rds.group(g11a);
+    check(ch11a.rtplus && rds.rtPlusRunning() &&
+              rds.rtPlusArtist() == "Coldplay" && rds.rtPlusTitle() == "Yellow",
+          "RDS Group 11A RT+ extracts Artist=Coldplay and Title=Yellow from RadioText");
+
+    // 4. RDS Group 4A Clock Time (CT): 2026-04-12 22:30 UTC +08:00 -> 2026-04-13 06:30 +08:00.
+    // MJD for 2026-04-12 = 61142 (1970-01-01 is 40587; 20555 days elapsed).
+    constexpr int kMjd = 61142;
+    constexpr int kHour = 22;
+    constexpr int kMin = 30;
+    constexpr int kOffSign = 0; // +
+    constexpr int kOffHalfHours = 16; // +8:00
+    protocol::RdsGroup g4a {};
+    g4a.b = static_cast<uint16_t>((4U << 12) | ((kMjd >> 15) & 0x03));
+    g4a.c = static_cast<uint16_t>(((kMjd & 0x7FFF) << 1) | ((kHour >> 4) & 0x01));
+    g4a.d = static_cast<uint16_t>(((kHour & 0x0F) << 12) | ((kMin & 0x3F) << 6) |
+                                  ((kOffSign & 0x01) << 5) | (kOffHalfHours & 0x1F));
+    const auto ch4a = rds.group(g4a);
+    check(ch4a.ct && rds.ctValid() &&
+              rds.ctUtc() == "2026-04-12 22:30 UTC" &&
+              rds.ctLocal() == "2026-04-13 06:30 +08:00",
+          "RDS Group 4A CT converts MJD date, UTC time, and cross-midnight local offset");
+
+    // Malformed CT (hour=27) must be ignored without corrupting valid CT.
+    protocol::RdsGroup bad4a = g4a;
+    bad4a.c = static_cast<uint16_t>(((kMjd & 0x7FFF) << 1) | 1U);
+    bad4a.d = static_cast<uint16_t>((11U << 12) | (30U << 6)); // hour=27 (invalid)
+    const auto ch_bad = rds.group(bad4a);
+    check(!ch_bad.ct && rds.ctUtc() == "2026-04-12 22:30 UTC",
+          "Malformed RDS Group 4A CT (hour=27) is safely rejected");
+}
+
 } // namespace
 
 int main()
@@ -5032,6 +5129,7 @@ int main()
     testXdrTcpMockServerScenarios();
 #endif
     testRdsDecoder();
+    testSignalUnitsAndAdvancedRds();
     testSpectrum();
     testComplexIqEngine();
     testCwDecoder();

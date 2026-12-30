@@ -234,6 +234,7 @@ private:
     bool ui_chinese_ = false;
     bool ui_light_ = false;
     float ui_scale_ = 1.0f;
+    protocol::SignalUnit signal_unit_ = protocol::SignalUnit::Dbf;
     int active_tab_ = 0; // 0=Spectrum, 1=Scan, 2=Decoders, 3=Map, 4=RDS, 5=Advanced
     int requested_tab_ = -1;
     bool about_open_requested_ = false;

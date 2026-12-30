@@ -528,16 +528,21 @@ void RadioController::syncRdsLocked()
     RdsState& rds = state_.rds;
     const int old_pi = rds.pi;
     const int old_pty = rds.pty;
+    const int old_ecc = rds.ecc;
     const bool old_tp = rds.tp;
     const bool old_ta = rds.ta;
     const bool old_ms = rds.ms;
     const std::string old_ps = rds.ps;
     const std::string old_rt = rds.rt;
+    const std::string old_ct = rds.ct_local;
+    const std::string old_rtplus_title = rds.rtplus_title;
+    const std::string old_rtplus_artist = rds.rtplus_artist;
     const std::string old_pty_label = rds.pty_label;
     const std::vector<uint8_t> old_af = rds.af;
 
     rds.pi = rds_decoder_.pi();
     rds.pty = rds_decoder_.pty();
+    rds.ecc = rds_decoder_.ecc();
     rds.tp = rds_decoder_.tp();
     rds.ta = rds_decoder_.ta();
     rds.ms = rds_decoder_.ms();
@@ -546,6 +551,18 @@ void RadioController::syncRdsLocked()
     rds.ps = rds_decoder_.ps();
     rds.rt = rds_decoder_.rt();
     rds.pty_label = rds_decoder_.ptyLabel();
+    rds.ecc_entity = rds_decoder_.eccEntity();
+    rds.ct_valid = rds_decoder_.ctValid();
+    rds.ct_offset_min = rds_decoder_.ctOffsetMinutes();
+    rds.ct_utc = rds_decoder_.ctUtc();
+    rds.ct_local = rds_decoder_.ctLocal();
+    rds.rtplus_active = rds_decoder_.rtPlusActive();
+    rds.rtplus_running = rds_decoder_.rtPlusRunning();
+    rds.rtplus_title = rds_decoder_.rtPlusTitle();
+    rds.rtplus_artist = rds_decoder_.rtPlusArtist();
+    rds.rtplus_album = rds_decoder_.rtPlusAlbum();
+    rds.rtplus_station = rds_decoder_.rtPlusStation();
+    rds.rtplus_programme = rds_decoder_.rtPlusProgramme();
     rds.af = rds_decoder_.afCodes();
 
     auto pushHistory = [&rds](std::string line) {
@@ -562,6 +579,12 @@ void RadioController::syncRdsLocked()
         std::snprintf(buf, sizeof(buf), "PI %04X", static_cast<unsigned>(rds.pi & 0xFFFF));
         pushHistory(buf);
     }
+    if (rds.ecc != old_ecc && rds.ecc > 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "ECC %02X %s", static_cast<unsigned>(rds.ecc & 0xFF),
+                      rds.ecc_entity.c_str());
+        pushHistory(buf);
+    }
     if (rds.pty != old_pty && rds.pty >= 0) {
         pushHistory("PTY " + std::to_string(rds.pty) + " " + rds.pty_label);
     }
@@ -570,6 +593,16 @@ void RadioController::syncRdsLocked()
     }
     if (rds.rt != old_rt && rds.rt_ready && !rds.rt.empty()) {
         pushHistory("RT " + rds.rt);
+    }
+    if ((rds.rtplus_title != old_rtplus_title || rds.rtplus_artist != old_rtplus_artist) &&
+        (!rds.rtplus_title.empty() || !rds.rtplus_artist.empty())) {
+        std::string line = "RT+";
+        if (!rds.rtplus_artist.empty()) line += " Artist=" + rds.rtplus_artist;
+        if (!rds.rtplus_title.empty()) line += " Title=" + rds.rtplus_title;
+        pushHistory(std::move(line));
+    }
+    if (rds.ct_valid && rds.ct_local != old_ct) {
+        pushHistory("CT " + rds.ct_local);
     }
     if (rds.tp != old_tp || rds.ta != old_ta || rds.ms != old_ms) {
         pushHistory(std::string("TP=") + (rds.tp ? "1" : "0") +

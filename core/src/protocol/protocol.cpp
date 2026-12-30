@@ -193,6 +193,73 @@ const char* stereoName(StereoState state)
     }
 }
 
+const char* signalUnitKey(SignalUnit unit)
+{
+    switch (unit) {
+    case SignalUnit::Dbuv: return "dbuv";
+    case SignalUnit::Dbm: return "dbm";
+    case SignalUnit::Dbf:
+    default: return "dbf";
+    }
+}
+
+const char* signalUnitName(SignalUnit unit)
+{
+    switch (unit) {
+    case SignalUnit::Dbuv: return "dBuV";
+    case SignalUnit::Dbm: return "dBm";
+    case SignalUnit::Dbf:
+    default: return "dBf";
+    }
+}
+
+const char* signalUnitDisplayName(SignalUnit unit)
+{
+    switch (unit) {
+    case SignalUnit::Dbuv: return "dB\xC2\xB5V";
+    case SignalUnit::Dbm: return "dBm";
+    case SignalUnit::Dbf:
+    default: return "dBf";
+    }
+}
+
+bool parseSignalUnit(const std::string& value, SignalUnit* out)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    std::string low = trim(value);
+    for (char& c : low) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (low == "dbf" || low == "0") {
+        *out = SignalUnit::Dbf;
+        return true;
+    }
+    if (low == "dbuv" || low == "db\xc2\xb5v" || low == "1") {
+        *out = SignalUnit::Dbuv;
+        return true;
+    }
+    if (low == "dbm" || low == "2") {
+        *out = SignalUnit::Dbm;
+        return true;
+    }
+    return false;
+}
+
+double convertSignalFromDbf(double dbf, SignalUnit unit)
+{
+    if (!std::isfinite(dbf)) {
+        return 0.0;
+    }
+    switch (unit) {
+    case SignalUnit::Dbuv: return dbf - 11.2; // Standard FM-DX 75-ohm conversion
+    case SignalUnit::Dbm: return dbf - 120.0;
+    case SignalUnit::Dbf:
+    default: return dbf;
+    }
+}
+
 bool parseMode(int raw, TunerMode* out)
 {
     if (raw < 0 || raw > static_cast<int>(TunerMode::SAM)) {

@@ -973,6 +973,11 @@ void DesktopApp::loadUiPrefs()
             ui_light_ = value == "light";
         } else if (key == "conn_mode") {
             conn_mode_ = (value == "tcp") ? 1 : 0;
+        } else if (key == "signal_unit") {
+            protocol::SignalUnit parsed_u = protocol::SignalUnit::Dbf;
+            if (protocol::parseSignalUnit(value, &parsed_u)) {
+                signal_unit_ = parsed_u;
+            }
         } else if (key == "scale") {
             char* endp = nullptr;
             const double v = std::strtod(value.c_str(), &endp);
@@ -1020,6 +1025,7 @@ void DesktopApp::saveUiPrefs()
     out << "language=" << (ui_chinese_ ? "zh" : "en") << "\n";
     out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
     out << "conn_mode=" << (conn_mode_ == 1 ? "tcp" : "serial") << "\n";
+    out << "signal_unit=" << protocol::signalUnitKey(signal_unit_) << "\n";
     out << "scale=" << ui_scale_ << "\n";
     out << "auto_check_updates=" << (update_prefs_.auto_check_updates ? "1" : "0") << "\n";
     out << "last_update_check=" << update_prefs_.last_check_epoch << "\n";
@@ -2007,7 +2013,7 @@ void DesktopApp::drawSMeter(float level_dbf, bool has_level, float peak_dbf, flo
         dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p0.y + bar_h), col, 2.0f);
     }
 
-    // Scale labels: 0 / 20 / 40 / 60 / 80 dBf.
+    // Scale labels converted to the active signal unit (dBf / dBuV 75-ohm / dBm).
     if (font_label_ != nullptr) {
         ImGui::PushFont(font_label_);
     }
@@ -2015,8 +2021,9 @@ void DesktopApp::drawSMeter(float level_dbf, bool has_level, float peak_dbf, flo
     for (int tick : kTicks) {
         const float t = levelToNorm(static_cast<float>(tick), -10.0f, 80.0f);
         const float tx = p0.x + t * width;
+        const double shown = protocol::convertSignalFromDbf(static_cast<double>(tick), signal_unit_);
         char buf[16];
-        std::snprintf(buf, sizeof(buf), "%d", tick);
+        std::snprintf(buf, sizeof(buf), "%.0f", shown);
         const ImVec2 ts = ImGui::CalcTextSize(buf);
         const float lx = std::clamp(tx - ts.x * 0.5f, p0.x, p0.x + width - ts.x);
         dl->AddText(ImVec2(lx, p0.y + bar_h + 3.0f), pal.u32_axis, buf);
@@ -2281,12 +2288,24 @@ void DesktopApp::drawHeroDeck()
         const float meter_w = std::max(160.0f, ImGui::GetContentRegionAvail().x - 4.0f);
         const bool is_stereo = radio_.stereo == protocol::StereoState::Stereo ||
                                radio_.stereo == protocol::StereoState::StereoForcedMono;
+        const char* unit_lbl = protocol::signalUnitDisplayName(signal_unit_);
         if (radio_.has_level) {
-            ImGui::TextColored(pal.text_primary, "%.1f dBf", radio_.level_dbf);
+            const double sig_val = protocol::convertSignalFromDbf(radio_.level_dbf, signal_unit_);
+            ImGui::TextColored(pal.text_primary, "%.1f %s", sig_val, unit_lbl);
         } else {
-            ImGui::TextColored(pal.text_secondary, "--.- dBf");
+            ImGui::TextColored(pal.text_secondary, "--.- %s", unit_lbl);
         }
-        ImGui::SameLine(0, 10);
+        ImGui::SameLine(0, 6);
+        if (ImGui::SmallButton(unit_lbl)) {
+            signal_unit_ = static_cast<protocol::SignalUnit>(
+                (static_cast<int>(signal_unit_) + 1) % 3);
+            saveUiPrefs();
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", tr("Click to switch unit: dBf / dBuV (75 ohm) / dBm",
+                                       "点击切换单位：dBf / dBµV (75Ω) / dBm"));
+        }
+        ImGui::SameLine(0, 8);
         ImGui::TextColored(is_stereo ? pal.good : pal.text_secondary, "%s",
                            is_stereo ? tr("STEREO", "立体声") : tr("MONO", "单声道"));
         if (radio_.bw_khz > 0) {
@@ -3330,9 +3349,10 @@ void DesktopApp::drawScanTab()
                            radio_.scan_round_points);
     } else if (radio_.has_scan_peak) {
         ImGui::SameLine(0, 10);
-        ImGui::TextColored(pal.warn, "Peak %.2f MHz · %.1f dBf",
+        ImGui::TextColored(pal.warn, "Peak %.2f MHz · %.1f %s",
                            static_cast<double>(radio_.scan_peak.freq_khz) / 1000.0,
-                           radio_.scan_peak.level);
+                           protocol::convertSignalFromDbf(radio_.scan_peak.level, signal_unit_),
+                           protocol::signalUnitDisplayName(signal_unit_));
     }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -3438,10 +3458,13 @@ void DesktopApp::drawScanTab()
         const float lx = std::clamp(gx - ts.x * 0.5f, p0.x + 4.0f, p1.x - ts.x - 4.0f);
         dl->AddText(ImVec2(lx, p1.y - ts.y - 3.0f), pal.u32_axis, label);
     }
-    char ybuf[24];
-    std::snprintf(ybuf, sizeof(ybuf), "%.0f dBf", y_max);
+    char ybuf[32];
+    const char* unit_lbl = protocol::signalUnitDisplayName(signal_unit_);
+    std::snprintf(ybuf, sizeof(ybuf), "%.0f %s",
+                  protocol::convertSignalFromDbf(y_max, signal_unit_), unit_lbl);
     dl->AddText(ImVec2(plot_min.x + 4, plot_min.y + 2), pal.u32_axis, ybuf);
-    std::snprintf(ybuf, sizeof(ybuf), "%.0f dBf", y_min);
+    std::snprintf(ybuf, sizeof(ybuf), "%.0f %s",
+                  protocol::convertSignalFromDbf(y_min, signal_unit_), unit_lbl);
     dl->AddText(ImVec2(plot_min.x + 4, plot_max.y - 16), pal.u32_axis, ybuf);
     if (font_label_ != nullptr) ImGui::PopFont();
 
@@ -4143,8 +4166,32 @@ void DesktopApp::drawRdsTab()
     } else {
         ImGui::TextColored(pal.text_secondary, "PI: ----    PTY: --");
     }
+    if (radio_.rds.ecc > 0) {
+        ImGui::SameLine(0, 16);
+        ImGui::TextColored(pal.accent, "ECC: %02X (%s)", radio_.rds.ecc,
+                           radio_.rds.ecc_entity.c_str());
+    }
     ImGui::Text("PS: %s", radio_.rds.ps.empty() ? "--------" : radio_.rds.ps.c_str());
     ImGui::TextWrapped("RT: %s", radio_.rds.rt.empty() ? "--" : radio_.rds.rt.c_str());
+    if (!radio_.rds.rtplus_title.empty() || !radio_.rds.rtplus_artist.empty() ||
+        !radio_.rds.rtplus_station.empty() || !radio_.rds.rtplus_programme.empty()) {
+        ImGui::TextColored(pal.good, "RT+  %s%s%s%s%s%s%s",
+                           radio_.rds.rtplus_artist.empty() ? "" : "Artist: ",
+                           radio_.rds.rtplus_artist.c_str(),
+                           (!radio_.rds.rtplus_artist.empty() && !radio_.rds.rtplus_title.empty()) ? "  |  " : "",
+                           radio_.rds.rtplus_title.empty() ? "" : "Title: ",
+                           radio_.rds.rtplus_title.c_str(),
+                           radio_.rds.rtplus_programme.empty() ? "" : "  |  Prog: ",
+                           radio_.rds.rtplus_programme.c_str());
+        if (!radio_.rds.rtplus_station.empty()) {
+            ImGui::TextColored(pal.text_secondary, "RT+ Station: %s",
+                               radio_.rds.rtplus_station.c_str());
+        }
+    }
+    if (radio_.rds.ct_valid) {
+        ImGui::TextColored(pal.accent, "CT: %s  (%s)", radio_.rds.ct_local.c_str(),
+                           radio_.rds.ct_utc.c_str());
+    }
     ImGui::TextColored(pal.text_secondary, "TP:%s  TA:%s  MS:%s",
                        radio_.rds.tp ? "ON" : "OFF", radio_.rds.ta ? "ON" : "OFF",
                        radio_.rds.ms ? "MUSIC" : "SPEECH");

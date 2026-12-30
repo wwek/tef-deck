@@ -65,6 +65,7 @@ struct TcpConnectOptions {
 struct RdsState {
     int pi = -1;
     int pty = -1;
+    int ecc = -1;
     bool tp = false;
     bool ta = false;
     bool ms = false;
@@ -73,8 +74,20 @@ struct RdsState {
     std::string ps;
     std::string rt;
     std::string pty_label;
+    std::string ecc_entity;
+    bool ct_valid = false;
+    int ct_offset_min = 0;
+    std::string ct_utc;
+    std::string ct_local;
+    bool rtplus_active = false;
+    bool rtplus_running = false;
+    std::string rtplus_title;
+    std::string rtplus_artist;
+    std::string rtplus_album;
+    std::string rtplus_station;
+    std::string rtplus_programme;
     std::vector<uint8_t> af;
-    std::vector<std::string> history; // chronological PI/PS/RT/PTY/TP/TA/MS/AF changes
+    std::vector<std::string> history; // chronological PI/PS/RT/PTY/TP/TA/MS/AF/ECC/CT/RT+ changes
 };
 
 struct RadioState {

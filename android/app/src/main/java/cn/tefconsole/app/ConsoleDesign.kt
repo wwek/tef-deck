@@ -465,11 +465,33 @@ fun parseFrequencyInputToHz(raw: String, bandName: String): Int? {
     return hz.coerceIn(1_000, 327_100_000)
 }
 
+/**
+ * Standard FM-DX 75-ohm signal unit conversions:
+ *   0 = dBf (default)
+ *   1 = dBµV (75 ohm: dBf - 11.2; 50-ohm reference would be dBf - 9.45)
+ *   2 = dBm (dBf - 120.0)
+ */
+fun convertSignalFromDbf(levelDbf: Double, unit: Int): Double {
+    if (!levelDbf.isFinite()) return 0.0
+    return when (unit) {
+        1 -> levelDbf - 11.2
+        2 -> levelDbf - 120.0
+        else -> levelDbf
+    }
+}
+
+fun signalUnitLabel(unit: Int): String = when (unit) {
+    1 -> "dB\u00B5V"
+    2 -> "dBm"
+    else -> "dBf"
+}
+
 @Composable
 fun PrecisionSMeter(
     levelDbf: Double,
     hasLevel: Boolean,
     modifier: Modifier = Modifier,
+    signalUnit: Int = 0,
 ) {
     val norm = if (hasLevel) normalizeDbfLevel(levelDbf) else 0f
     val segments = 24
@@ -503,9 +525,17 @@ fun PrecisionSMeter(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            listOf("0", "20", "40", "60", "80 dBf").forEach { tick ->
+            val unitLbl = signalUnitLabel(signalUnit)
+            val ticks = listOf(0.0, 20.0, 40.0, 60.0, 80.0)
+            ticks.forEachIndexed { idx, dbfTick ->
+                val v = convertSignalFromDbf(dbfTick, signalUnit)
+                val label = if (idx == ticks.lastIndex) {
+                    String.format(Locale.US, "%.0f %s", v, unitLbl)
+                } else {
+                    String.format(Locale.US, "%.0f", v)
+                }
                 Text(
-                    tick,
+                    label,
                     color = ConsoleColors.TextMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,

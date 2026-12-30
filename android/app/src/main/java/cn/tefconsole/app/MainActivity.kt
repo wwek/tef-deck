@@ -1839,8 +1839,15 @@ class MainActivity : ComponentActivity() {
         val netAudioBuf = netAudio?.optInt("buffered_frames", 0) ?: 0
         val netAudioErr = netAudio?.optString("last_error", "").orEmpty()
         val audioRunning = sessionService?.isAudioRunning == true || netAudioRunning
-        var quickHttpUrl by remember { mutableStateOf("http://127.0.0.1/audio") }
-        var quickRtpPort by remember { mutableStateOf("5004") }
+        val capNet = snap.optJSONObject("cap_net")
+        val resolvedCapHttpUrl = capNet?.optString("resolved_http_url", "").orEmpty()
+        val capRtpPort = capNet?.optInt("rtp_port", 0) ?: 0
+        var quickHttpUrl by remember(resolvedCapHttpUrl) {
+            mutableStateOf(resolvedCapHttpUrl.ifEmpty { "http://127.0.0.1/audio" })
+        }
+        var quickRtpPort by remember(capRtpPort) {
+            mutableStateOf(if (capRtpPort in 1..65535) capRtpPort.toString() else "5004")
+        }
         val decoderNames = listOf(
             stringResource(R.string.decoder_off),
             "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8",
@@ -2043,7 +2050,11 @@ class MainActivity : ComponentActivity() {
                 val bins = spectrum?.optJSONArray("bins")
                 val specIqMode = spectrum?.optBoolean("iq_mode", false) == true && iqEnabled
                 val minFreqHz = if (specIqMode) spectrum?.optDouble("min_freq_hz", -20000.0)?.toFloat() ?: -20000f else 0f
-                val maxFreqHz = if (specIqMode) spectrum?.optDouble("max_freq_hz", 20000.0)?.toFloat() ?: 20000f else 6000f
+                val maxFreqHz = when {
+                    specIqMode -> spectrum?.optDouble("max_freq_hz", 20000.0)?.toFloat() ?: 20000f
+                    sigMode == 2 -> 24000f
+                    else -> 6000f
+                }
                 val freqSpan = (maxFreqHz - minFreqHz).coerceAtLeast(1f)
                 if (bins != null && bins.length() >= 2) {
                     Spacer(Modifier.height(10.dp))
@@ -2130,10 +2141,10 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            val labels = if (specIqMode) {
-                                listOf("-20k", "-10k", "0 Hz", "+10k", "+20k")
-                            } else {
-                                listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz")
+                            val labels = when {
+                                specIqMode -> listOf("-20k", "-10k", "0 Hz", "+10k", "+20k")
+                                sigMode == 2 -> listOf("0 Hz", "6 kHz", "12 kHz", "18 kHz", "24 kHz")
+                                else -> listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz")
                             }
                             labels.forEach { lbl ->
                                 Text(lbl, color = ConsoleColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -2424,11 +2435,15 @@ class MainActivity : ComponentActivity() {
                                 label = plabel,
                                 selected = false,
                                 onClick = {
-                                    val decIdx = sessionService?.applyQuickPreset(pid) ?: -1
-                                    if (decIdx >= 0) {
-                                        ui.decoderIndex = decIdx
-                                        ui.dismissedHintKey = ""
-                                        showFeedback(plabel, isError = false)
+                                    ui.dismissedHintKey = ""
+                                    lifecycleScope.launch(Dispatchers.Default) {
+                                        val decIdx = sessionService?.applyQuickPreset(pid) ?: -1
+                                        if (decIdx >= 0) {
+                                            withContext(Dispatchers.Main) {
+                                                ui.decoderIndex = decIdx
+                                                showFeedback(plabel, isError = false)
+                                            }
+                                        }
                                     }
                                 },
                             )
@@ -2627,8 +2642,15 @@ class MainActivity : ComponentActivity() {
         val netAudioMode = netAudio?.optString("mode", "none").orEmpty()
         val localRunning = sessionService?.isLocalAudioRunning == true
         val sigMode = snap.optInt("signal_mode_int", ui.signalMode).coerceIn(0, 2)
-        var httpUrl by remember { mutableStateOf("http://127.0.0.1/audio") }
-        var rtpPort by remember { mutableStateOf("5004") }
+        val capNet = snap.optJSONObject("cap_net")
+        val resolvedCapHttpUrl = capNet?.optString("resolved_http_url", "").orEmpty()
+        val capRtpPort = capNet?.optInt("rtp_port", 0) ?: 0
+        var httpUrl by remember(resolvedCapHttpUrl) {
+            mutableStateOf(resolvedCapHttpUrl.ifEmpty { "http://127.0.0.1/audio" })
+        }
+        var rtpPort by remember(capRtpPort) {
+            mutableStateOf(if (capRtpPort in 1..65535) capRtpPort.toString() else "5004")
+        }
 
         DialogFrame(
             title = stringResource(R.string.data_plane_sheet_title),
@@ -2652,7 +2674,7 @@ class MainActivity : ComponentActivity() {
                     SceneSpec(R.string.scene_digital_title, R.string.scene_digital_desc) {
                         ui.audioOnlyMode = false
                         sessionService?.audioOnlyMode = false
-                        val targetMode = if (snap.optBoolean("cap_iq_supported", false)) 1 else 0
+                        val targetMode = if (snap.optBoolean("cap_iq_complex_supported", false)) 1 else 0
                         ui.signalMode = targetMode
                         sessionService?.setSignalMode(targetMode)
                         startAudioCapture()

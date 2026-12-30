@@ -235,6 +235,8 @@ private:
     int net_audio_mode_idx_ = 0; // 0=Local, 1=HTTP Pull, 2=RTP Push
     char net_audio_url_buf_[256] = "http://127.0.0.1/audio";
     int net_audio_rtp_port_ = 5004;
+    bool active_profile_has_custom_audio_url_ = false;
+    bool applied_cap_net_endpoints_ = false;
 
     // UI preferences & workspace state.
     char call_query_[64] = {};

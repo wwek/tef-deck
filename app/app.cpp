@@ -1193,16 +1193,19 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
     });
 
     // Apply companion network audio mode from the server profile.
+    active_profile_has_custom_audio_url_ = !profile.audio_stream_url.empty();
+    applied_cap_net_endpoints_ = false;
     audio::NetAudioMode amode = audio::NetAudioMode::None;
     (void)audio::parseNetAudioMode(profile.audio_mode, &amode);
     const std::string effective_url =
         profile.audio_stream_url.empty()
-            ? audio::defaultHttpAudioUrlForHost(profile.host)
+            ? engine::buildCompanionHttpAudioUrl(profile.host, radio_)
             : profile.audio_stream_url;
     std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s", effective_url.c_str());
     net_audio_rtp_port_ = profile.rtp_port > 0 ? profile.rtp_port : 5004;
     net_audio_mode_idx_ = static_cast<int>(amode);
-    if (amode != audio::NetAudioMode::None) {
+    if (amode != audio::NetAudioMode::None &&
+        (amode != audio::NetAudioMode::HttpPull || !effective_url.empty())) {
         audio::NetAudioConfig acfg;
         acfg.mode = amode;
         acfg.http_url = effective_url;
@@ -1258,7 +1261,7 @@ void DesktopApp::stepTune(int direction)
     freq_khz_ = nf;
     last_snapshot_freq_ = nf;
     has_last_snapshot_freq_ = true;
-    engine_.radio().setExtTuneHz(static_cast<uint32_t>(nf) * 1000U);
+    engine_.radio().tuneSmartKhz(static_cast<uint32_t>(nf));
 }
 
 void DesktopApp::applyFrequencyInputText(const std::string& raw)
@@ -1285,7 +1288,7 @@ void DesktopApp::applyFrequencyInputText(const std::string& raw)
     freq_khz_ = static_cast<int>(hz / 1000U);
     last_snapshot_freq_ = freq_khz_;
     has_last_snapshot_freq_ = true;
-    engine_.radio().setExtTuneHz(hz);
+    engine_.radio().tuneSmartHz(hz);
 }
 
 void DesktopApp::handleShortcuts()
@@ -1635,6 +1638,47 @@ void DesktopApp::pollEngine()
             }
         }
     }
+    // Sync SignalMode back to UI when ConsoleEngine auto-routes from firmware @SIG/@IQ fmt=...
+    const engine::SignalMode eng_sm = engine_.signalMode();
+    if (eng_sm != signal_mode_) {
+        signal_mode_ = eng_sm;
+        iq_sdr_enabled_ = (signal_mode_ == engine::SignalMode::Iq40k);
+        if (signal_mode_ == engine::SignalMode::DiscIf) {
+            wf_range_index_ = 4;
+        }
+    }
+    // Apply self-described companion network audio endpoints once @CAP,net arrives on XDR TCP.
+    if (!radio_.connected) {
+        applied_cap_net_endpoints_ = false;
+    } else if (radio_.transport_kind == engine::TransportKind::XdrTcp &&
+               radio_.has_capabilities && radio_.cap_has_net &&
+               !applied_cap_net_endpoints_ && !active_tcp_host_.empty()) {
+        applied_cap_net_endpoints_ = true;
+        if (!active_profile_has_custom_audio_url_) {
+            const std::string resolved_http =
+                engine::buildCompanionHttpAudioUrl(active_tcp_host_, radio_);
+            if (!resolved_http.empty()) {
+                const bool changed = (resolved_http != net_audio_url_buf_);
+                std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s",
+                              resolved_http.c_str());
+                if (changed && net_audio_mode_idx_ == 1 && engine_.isNetAudioRunning()) {
+                    audio::NetAudioConfig acfg;
+                    acfg.mode = audio::NetAudioMode::HttpPull;
+                    acfg.http_url = resolved_http;
+                    acfg.rtp_port = static_cast<uint16_t>(std::clamp(net_audio_rtp_port_, 1, 65535));
+                    const std::string out_id =
+                        outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+                    engine_.requestStopNetAudio();
+                    enqueueConnTask([this, acfg, out_id]() {
+                        (void)engine_.startNetAudio(acfg, out_id);
+                    });
+                }
+            }
+        }
+        if (radio_.cap_net_rtp_port > 0 && radio_.cap_net_rtp_port <= 65535) {
+            net_audio_rtp_port_ = radio_.cap_net_rtp_port;
+        }
+    }
     was_session_ready_ = radio_.session_ready;
     was_connected_ = radio_.connected;
 }
@@ -1694,6 +1738,7 @@ engine::RoutingContext DesktopApp::buildRoutingContext() const
     ctx.iq_bandwidth_hz = iq_cfg.bandwidth_hz;
     ctx.cap_ssb = radio_.cap_ssb;
     ctx.cap_iq_supported = radio_.cap_iq_supported;
+    ctx.cap_iq_complex_supported = radio_.cap_iq_complex_supported;
     ctx.cap_disc_supported = radio_.cap_disc_supported;
     return ctx;
 }
@@ -1747,7 +1792,13 @@ void DesktopApp::applySceneTemplate(int scene_idx)
         audio_prefs_.monitor_enabled = monitor_enabled_;
         audio_prefs_.monitor_volume = monitor_volume_;
         persistAudioPrefs();
-        if (!engine_.audio().isRunning() || engine_.isNetAudioRunning()) {
+        const bool needs_dev_switch =
+            prefer_usb && !inputs_.empty() &&
+            engine_.audio().snapshot().input_name != inputs_[static_cast<size_t>(input_index_)].name;
+        if (!engine_.audio().isRunning() || engine_.isNetAudioRunning() || needs_dev_switch) {
+            if (engine_.audio().isRunning()) {
+                engine_.stopAudio();
+            }
             if (!engine_.startAudio(in_id, out_id)) {
                 audio_error_ = engine_.audio().lastError();
             } else {
@@ -1760,8 +1811,8 @@ void DesktopApp::applySceneTemplate(int scene_idx)
         // Scene 1: Single-cable digital direct (USB CDC + USB UAC / I2S).
         conn_mode_ = 0;
         startLocalAudio(true);
-        setSignalMode(radio_.cap_iq_supported ? engine::SignalMode::Iq40k
-                                              : engine::SignalMode::Audio);
+        setSignalMode(radio_.cap_iq_complex_supported ? engine::SignalMode::Iq40k
+                                                      : engine::SignalMode::Audio);
         status_message_ = tr("Scene applied: Single-cable USB digital direct.",
                              "已切换场景：一线数字直连（I2S / UAC）。");
     } else if (scene_idx == 1) {
@@ -2422,7 +2473,7 @@ void DesktopApp::drawHeroDeck()
             if (segmentButton(kBandNames[i], band_index_ == i, pal, ImVec2(bw_btn, 25.0f))) {
                 band_index_ = i;
                 const protocol::Band nb = kBands[i];
-                engine_.radio().setExtBand(nb);
+                engine_.radio().setBandSmart(nb);
                 const engine::ScanContext ctx =
                     engine::scanContextFor(radio_.demod, nb, radio_.raw_mode);
                 if (!radio_.scan_active) {
@@ -2453,7 +2504,7 @@ void DesktopApp::drawHeroDeck()
                 } else if (preset.raw_mode == protocol::RawMode::IQ) {
                     engine_.radio().enterIqLowif12(12);
                 } else {
-                    engine_.radio().setExtMode(preset.demod);
+                    engine_.radio().setDemodSmart(preset.demod);
                     const engine::ScanContext ctx =
                         engine::scanContextFor(preset.demod, radio_.band, radio_.raw_mode);
                     if (!radio_.scan_active) {
@@ -2595,7 +2646,7 @@ void DesktopApp::drawHeroDeck()
                 if (ImGui::SmallButton(qpresets[static_cast<size_t>(i)].label)) {
                     freq_khz_ = static_cast<int>(qpresets[static_cast<size_t>(i)].freq_khz);
                     last_snapshot_freq_ = freq_khz_;
-                    engine_.radio().setExtTuneHz(qpresets[static_cast<size_t>(i)].freq_khz * 1000U);
+                    engine_.radio().tuneSmartKhz(qpresets[static_cast<size_t>(i)].freq_khz);
                 }
                 ImGui::PopID();
             }
@@ -2686,10 +2737,10 @@ void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
                (item.demod == protocol::Demod::AM || item.demod == protocol::Demod::NFM)) {
         band = protocol::Band::AIR;
     }
-    radio.setExtBand(band);
-    radio.setExtMode(item.demod);
+    radio.setBandSmart(band);
+    radio.setDemodSmart(item.demod);
     if (item.freq_khz > 0) {
-        radio.setExtTuneHz(item.freq_khz * 1000U);
+        radio.tuneSmartKhz(item.freq_khz);
     }
     if (item.fine_10hz > 0) {
         radio.setFine(item.fine_10hz);
@@ -4635,8 +4686,8 @@ void DesktopApp::drawRdsTab()
             if (i > 0 && i % 8 != 0) ImGui::SameLine(0, 4);
             ImGui::PushID(static_cast<int>(code));
             if (ImGui::SmallButton(label) && khz > 0) {
-                if (radio_.band != protocol::Band::FM) engine_.radio().setExtBand(protocol::Band::FM);
-                engine_.radio().setExtTuneHz(static_cast<uint32_t>(khz) * 1000U);
+                if (radio_.band != protocol::Band::FM) engine_.radio().setBandSmart(protocol::Band::FM);
+                engine_.radio().tuneSmartKhz(static_cast<uint32_t>(khz));
                 freq_khz_ = khz;
                 last_snapshot_freq_ = khz;
             }
@@ -4717,7 +4768,7 @@ void DesktopApp::drawAdvancedTab()
         }
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
-            radio.setExtSsbAgc(ssb_agc_fast_);
+            radio.setSsbAgcSmart(ssb_agc_fast_);
         }
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {

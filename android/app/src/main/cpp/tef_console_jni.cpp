@@ -13,6 +13,7 @@
 #include "tefconsole/engine/signal_routing.h"
 #include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/queue_transport.h"
+#include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/protocol/protocol.h"
 
 #include "nlohmann/json.hpp"
@@ -79,6 +80,7 @@ struct AndroidSession {
     std::atomic<int> ui_control_plane {static_cast<int>(tefconsole::engine::ControlPlane::AudioOnly)};
     std::atomic<int> ui_data_plane {static_cast<int>(tefconsole::engine::DataPlane::None)};
     std::atomic<bool> ui_data_running {false};
+    std::atomic<int> last_routed_sig_format {static_cast<int>(tefconsole::protocol::SignalFormat::Unknown)};
     std::vector<float> mono;
     std::vector<float> stereo;
     std::vector<float> iq_audio;
@@ -837,39 +839,43 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeDecoderQuickPresetsJson(JNIEnv* env, jobject,
                                                                   jint decoder_mode)
 {
-    static const tefconsole::decode::DecoderMode modes[] = {
-        tefconsole::decode::DecoderMode::Off,
-        tefconsole::decode::DecoderMode::CW,
-        tefconsole::decode::DecoderMode::RTTY,
-        tefconsole::decode::DecoderMode::PSK31,
-        tefconsole::decode::DecoderMode::NAVTEX,
-        tefconsole::decode::DecoderMode::WSPR,
-        tefconsole::decode::DecoderMode::FT8,
-        tefconsole::decode::DecoderMode::APRS,
-        tefconsole::decode::DecoderMode::SSTV,
-        tefconsole::decode::DecoderMode::WEFAX,
-        tefconsole::decode::DecoderMode::DRM,
-    };
-    const int idx = std::clamp<int>(static_cast<int>(decoder_mode), 0, 10);
-    const auto list = tefconsole::engine::decoderQuickPresetsFor(modes[idx]);
-    json arr = json::array();
-    for (const auto& p : list) {
-        arr.push_back({
-            {"id", p.id},
-            {"decoder", static_cast<int>(p.decoder)},
-            {"label_en", p.label_en},
-            {"label_zh", p.label_zh},
-            {"freq_khz", p.freq_khz},
-            {"band", tefconsole::protocol::bandName(p.band)},
-            {"demod", tefconsole::protocol::demodName(p.demod)},
-            {"iq_mode", static_cast<int>(p.iq_mode)},
-            {"iq_bw_hz", p.iq_bw_hz},
-            {"prefer_disc_if", p.prefer_disc_if},
-            {"note_en", p.note_en},
-            {"note_zh", p.note_zh},
-        });
+    try {
+        static const tefconsole::decode::DecoderMode modes[] = {
+            tefconsole::decode::DecoderMode::Off,
+            tefconsole::decode::DecoderMode::CW,
+            tefconsole::decode::DecoderMode::RTTY,
+            tefconsole::decode::DecoderMode::PSK31,
+            tefconsole::decode::DecoderMode::NAVTEX,
+            tefconsole::decode::DecoderMode::WSPR,
+            tefconsole::decode::DecoderMode::FT8,
+            tefconsole::decode::DecoderMode::APRS,
+            tefconsole::decode::DecoderMode::SSTV,
+            tefconsole::decode::DecoderMode::WEFAX,
+            tefconsole::decode::DecoderMode::DRM,
+        };
+        const int idx = std::clamp<int>(static_cast<int>(decoder_mode), 0, 10);
+        const auto list = tefconsole::engine::decoderQuickPresetsFor(modes[idx]);
+        json arr = json::array();
+        for (const auto& p : list) {
+            arr.push_back({
+                {"id", p.id},
+                {"decoder", static_cast<int>(p.decoder)},
+                {"label_en", p.label_en},
+                {"label_zh", p.label_zh},
+                {"freq_khz", p.freq_khz},
+                {"band", tefconsole::protocol::bandName(p.band)},
+                {"demod", tefconsole::protocol::demodName(p.demod)},
+                {"iq_mode", static_cast<int>(p.iq_mode)},
+                {"iq_bw_hz", p.iq_bw_hz},
+                {"prefer_disc_if", p.prefer_disc_if},
+                {"note_en", p.note_en},
+                {"note_zh", p.note_zh},
+            });
+        }
+        return utf8ToJstring(env, arr.dump(-1, ' ', false, json::error_handler_t::replace));
+    } catch (...) {
+        return utf8ToJstring(env, "[]");
     }
-    return utf8ToJstring(env, arr.dump(-1, ' ', false, json::error_handler_t::replace));
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -895,13 +901,17 @@ Java_cn_tefconsole_app_NativeBridge_nativeApplyQuickPreset(JNIEnv* env, jobject,
     const auto st = session->controller.snapshot();
     const bool writable = st.connected && st.auth_role != tefconsole::engine::AuthRole::Guest;
     auto sm = static_cast<tefconsole::engine::SignalMode>(session->signal_mode.load());
+    // Hold audio_mutex ONLY for local decoder / IQ state; release before serial/TCP I/O.
     {
         std::lock_guard<std::mutex> lock(session->audio_mutex);
-        (void)tefconsole::engine::applyDecoderQuickPreset(
-            &session->controller, &session->iq_demod, &session->decoders, &sm, *found, writable);
+        if (!tefconsole::engine::applyDecoderQuickPresetLocal(
+                &session->iq_demod, &session->decoders, &sm, *found)) {
+            return -1;
+        }
     }
     session->signal_mode.store(static_cast<int>(sm));
     session->pipeline.setMonitorBypassCapture(sm == tefconsole::engine::SignalMode::Iq40k);
+    tefconsole::engine::applyDecoderQuickPresetRadio(&session->controller, sm, *found, writable);
     return static_cast<jint>(found->decoder);
 }
 
@@ -1175,15 +1185,55 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["auto_squelch"] = state.auto_squelch_enabled;
     root["dx_scan"] = state.dx_scan_enabled;
     root["scan_hold"] = state.scan_hold;
+    // Auto-route host SignalMode when firmware explicitly reports a new baseband fmt
+    // (real_if / real_disc -> DiscIf, complex_iq -> Iq40k, real_af -> Audio).
+    const int cur_sig_fmt = static_cast<int>(state.sig_format);
+    if (session->last_routed_sig_format.exchange(cur_sig_fmt) != cur_sig_fmt) {
+        if (auto rec = tefconsole::engine::recommendedSignalModeForFormat(state.sig_format)) {
+            session->signal_mode.store(static_cast<int>(*rec));
+            const bool iq_on = (*rec == tefconsole::engine::SignalMode::Iq40k);
+            session->iq_demod.setEnabled(iq_on);
+            session->pipeline.setMonitorBypassCapture(iq_on);
+        }
+    }
+
     root["has_capabilities"] = state.has_capabilities;
+    root["cap_proto_version"] = state.cap_proto_version;
+    root["board_id"] = state.board_id;
+    root["rtc_chip"] = state.rtc_chip;
     root["chip_version"] = state.chip_version;
     root["chip_model"] = state.chip_model;
     root["firmware_version"] = state.firmware_version;
     root["cap_iq_supported"] = state.cap_iq_supported;
+    root["cap_iq_complex_supported"] = state.cap_iq_complex_supported;
     root["cap_iq_draft_q"] = state.cap_iq_draft_q;
     root["cap_disc_supported"] = state.cap_disc_supported;
     root["cap_has_i2s"] = tefconsole::protocol::triStateName(state.cap_has_i2s);
     root["cap_fmsi"] = state.cap_fmsi;
+    root["sig_format"] = tefconsole::protocol::signalFormatName(state.sig_format);
+    std::string tcp_host;
+    if (state.transport_kind == tefconsole::engine::TransportKind::XdrTcp &&
+        !state.endpoint_label.empty()) {
+        std::string parsed_h;
+        uint16_t parsed_p = 7373;
+        if (tefconsole::io::TcpTransport::parseEndpoint(state.endpoint_label, &parsed_h, &parsed_p,
+                                                        7373)) {
+            tcp_host = parsed_h;
+        }
+    }
+    root["cap_net"] = {
+        {"present", state.cap_has_net},
+        {"http_port", state.cap_net_http_port},
+        {"audio_http", state.cap_net_audio_http},
+        {"audio_ws", state.cap_net_audio_ws},
+        {"rtsp_port", state.cap_net_rtsp_port},
+        {"rtp_push", state.cap_net_rtp_push},
+        {"rtp_port", state.cap_net_rtp_port},
+        {"rtp_fmt", state.cap_net_rtp_fmt},
+        {"resolved_http_url",
+         tcp_host.empty() ? std::string()
+                          : tefconsole::engine::buildCompanionHttpAudioUrl(tcp_host, state)},
+    };
     root["deemphasis"] = state.deemphasis;
     root["agc"] = state.agc;
     root["bandwidth"] = state.bandwidth;
@@ -1353,6 +1403,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     rctx.iq_bandwidth_hz = iq_cfg_snap.bandwidth_hz;
     rctx.cap_ssb = state.cap_ssb;
     rctx.cap_iq_supported = state.cap_iq_supported;
+    rctx.cap_iq_complex_supported = state.cap_iq_complex_supported;
     rctx.cap_disc_supported = state.cap_disc_supported;
     const auto advice = tefconsole::engine::SignalRoutingAdvisor::evaluate(rctx);
     root["routing"] = {
@@ -1633,7 +1684,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetBandName(JNIEnv* env, jobject, jlon
     if (session == nullptr || !tefconsole::protocol::parseBand(jstringToUtf8(env, name), &band)) {
         return JNI_FALSE;
     }
-    return session->controller.setExtBand(band) ? JNI_TRUE : JNI_FALSE;
+    return session->controller.setBandSmart(band) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1661,7 +1712,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDemodName(JNIEnv* env, jobject, jlo
     if (!tefconsole::protocol::parseDemod(value, &demod)) {
         return JNI_FALSE;
     }
-    return session->controller.setExtMode(demod) ? JNI_TRUE : JNI_FALSE;
+    return session->controller.setDemodSmart(demod) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1671,7 +1722,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeTuneHz(JNIEnv*, jobject, jlong handle,
     if (session == nullptr || hz <= 0) {
         return JNI_FALSE;
     }
-    return session->controller.setExtTuneHz(static_cast<uint32_t>(hz)) ? JNI_TRUE : JNI_FALSE;
+    return session->controller.tuneSmartHz(static_cast<uint32_t>(hz)) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1736,7 +1787,7 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeSetSsbAgc(JNIEnv*, jobject, jlong handle, jboolean fast)
 {
     AndroidSession* session = sessionFrom(handle);
-    return session != nullptr && session->controller.setSsbAgc(fast == JNI_TRUE)
+    return session != nullptr && session->controller.setSsbAgcSmart(fast == JNI_TRUE)
                ? JNI_TRUE
                : JNI_FALSE;
 }

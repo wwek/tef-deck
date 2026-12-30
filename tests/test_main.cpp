@@ -1682,8 +1682,15 @@ void testDrmFacDecode()
     const int frames = 6;
     std::vector<float> iq(static_cast<size_t>(frames) * 15 * symbol * 2);
     const float scale = 64.0f;
+    auto msc_value = [](size_t idx) {
+        const float re = (static_cast<float>((idx * 7) % 101) - 50.0f) / 100.0f;
+        const float im = (static_cast<float>((idx * 13) % 97) - 48.0f) / 100.0f;
+        return std::complex<float>(re, im);
+    };
+    size_t msc_tx_index = 0;
     for (int f = 0; f < frames; ++f) {
         const int identity = f % 3 == 0 ? 0 : (f % 3 == 1 ? 1 : 2);
+        if (identity == 0) msc_tx_index = 0;
         const std::vector<std::complex<float>> fac_cells = make_fac_cells(identity);
         const bool has_sdc = (identity == 0);
         size_t fac_index = 0;
@@ -1715,6 +1722,23 @@ void testDrmFacDecode()
                     }
                     ++idx;
                 }
+            } else {
+                for (int k = -103; k <= 103; ++k) {
+                    std::complex<double> dummy;
+                    if (k == 0 || pilot_at(s, k, &dummy)) continue;
+                    bool is_fac = false;
+                    if (s >= 2 && s <= 13) {
+                        for (int i = 0; i < fac_counts[s - 2]; ++i) {
+                            if (fac_lists[s - 2][i] == k) {
+                                is_fac = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (is_fac) continue;
+                    bins[static_cast<size_t>((k + 1024) % 1024)] = msc_value(msc_tx_index) * scale;
+                    ++msc_tx_index;
+                }
             }
             if (s >= 2 && s <= 13) {
                 for (int i = 0; i < fac_counts[s - 2]; ++i) {
@@ -1737,6 +1761,10 @@ void testDrmFacDecode()
             }
         }
         check(fac_index == 65, "DRM FAC cell count", std::to_string(fac_index));
+        if (f % 3 == 2) {
+            check(msc_tx_index == 7013, "DRM MSC cells per super frame",
+                  std::to_string(msc_tx_index));
+        }
     }
     decode::DrmDecoder drm;
     drm.setSourceMode(decode::DrmSourceMode::IqStereo);
@@ -1773,6 +1801,44 @@ void testDrmFacDecode()
               " crc_err=" + std::to_string(sdc.crc_errors) +
               " entities=" + std::to_string(sdc.entities.size()) +
               " labels=" + std::to_string(sdc.labels.size()) +
+              " status=" + drm.status().status);
+    const auto& msc = drm.mscInfo();
+    bool msc_ok = msc.valid && msc.superframes_decoded >= 1 && msc.frames.size() == 3 &&
+                  msc.cells_per_frame == 2337;
+    if (msc_ok) {
+        int s = 1;
+        while (s < 2337) s <<= 1;
+        const int q = s / 4 - 1;
+        std::vector<int> perm(2337, 0);
+        for (int i = 1; i < 2337; ++i) {
+            int v = (5 * perm[static_cast<size_t>(i - 1)] + q) % s;
+            while (v >= 2337) v = (5 * v + q) % s;
+            perm[static_cast<size_t>(i)] = v;
+        }
+        double dot = 0.0;
+        double act_energy = 0.0;
+        double exp_energy = 0.0;
+        for (size_t f = 0; f < 3; ++f) {
+            for (int i = 0; i < 2337; ++i) {
+                const auto expected = msc_value(f * 2337 + static_cast<size_t>(i));
+                const auto actual = msc.frames[f][static_cast<size_t>(perm[static_cast<size_t>(i)])];
+                dot += static_cast<double>(actual.real()) * expected.real() +
+                       static_cast<double>(actual.imag()) * expected.imag();
+                act_energy += static_cast<double>(
+                    actual.real() * actual.real() + actual.imag() * actual.imag());
+                exp_energy += static_cast<double>(
+                    expected.real() * expected.real() + expected.imag() * expected.imag());
+            }
+        }
+        const double correlation = dot / std::sqrt(act_energy * exp_energy + 1e-12);
+        if (correlation < 0.95) msc_ok = false;
+    }
+    check(msc_ok && drm.status().status.find("MSC ok") != std::string::npos,
+          "DRM MSC super-frame cell extraction + cell deinterleaving",
+          "valid=" + std::to_string(msc.valid) +
+              " frames=" + std::to_string(msc.frames.size()) +
+              " per_frame=" + std::to_string(msc.cells_per_frame) +
+              " superframes=" + std::to_string(msc.superframes_decoded) +
               " status=" + drm.status().status);
 }
 

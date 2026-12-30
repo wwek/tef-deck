@@ -277,6 +277,16 @@
   synthetic Mode B transmitter test to 2 super frames with per-frame FAC
   identities + SDC block (multiplex description + label entity) and verified
   FAC/SDC fields; desktop ctest 2/2 pass, Android debug/release builds + APK
-  smoke pass. Next: DRM30 16-QAM SDC mode 0, MSC channel decoding + AAC/
-  HE-AAC audio decode; Phase 6 hardware validation still requires human
-  device testing.
+  smoke pass.
+- 2026-12-30 slot 36: DRM30 Mode B MSC super-frame cell front-end (10 kHz):
+  collect equalized MSC cells from non-pilot/non-FAC symbols (using symbols
+  0/1 for SDC only on first FAC block frames, as MSC on intermediate/last
+  frames), concatenate 3 transmission frames (7013 available cells / 7011
+  useful = 3x2337), implement cell deinterleaver (t0=5, s=4096, q=1023) and
+  expose 3 deinterleaved multiplex-frame cell vectors via `DrmMscInfo`/
+  `mscValid()`/`mscInfo()` with status `MSC ok`; extended synthetic super
+  frame test with distinct MSC cell values verifying counts and
+  deinterleaving correlation. Desktop ctest 2/2 pass; Android debug/release
+  builds + APK smoke pass. Next: DRM30 16-QAM SDC mode 0 + MSC multilevel
+  demapping/Viterbi + AAC/HE-AAC audio decode; Phase 6 hardware validation
+  still requires human device testing.

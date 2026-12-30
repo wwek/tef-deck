@@ -4298,6 +4298,25 @@ std::vector<int> drmBitInterleaver(int xin)
     return perm;
 }
 
+std::vector<int> drmCellInterleaver(int cells)
+{
+    int s = 1;
+    while (s < cells) {
+        s <<= 1;
+    }
+    const int q = s / 4 - 1;
+    const int t0 = 5;
+    std::vector<int> perm(static_cast<size_t>(cells), 0);
+    for (int i = 1; i < cells; ++i) {
+        int value = (t0 * perm[static_cast<size_t>(i - 1)] + q) % s;
+        while (value >= cells) {
+            value = (t0 * value + q) % s;
+        }
+        perm[static_cast<size_t>(i)] = value;
+    }
+    return perm;
+}
+
 bool drmViterbiRateHalf(const std::vector<float>& llr, int data_bits, uint8_t* out_bits)
 {
     const int steps = data_bits + 6;
@@ -4453,8 +4472,12 @@ void DrmDecoder::initOfdm()
     frame_symbol_ = 0;
     fac_cells_.clear();
     sdc_cells_.clear();
+    frame_msc_cells_.clear();
+    superframe_msc_cells_.clear();
+    frame_identity_ = -1;
     fac_info_ = DrmFacInfo {};
     sdc_info_ = DrmSdcInfo {};
+    msc_info_ = DrmMscInfo {};
 }
 
 std::complex<float> DrmDecoder::ofdmAtAge(size_t age) const
@@ -4634,6 +4657,7 @@ void DrmDecoder::handleOfdmSymbol()
     if (s == 0) {
         fac_cells_.clear();
         sdc_cells_.clear();
+        frame_msc_cells_.clear();
     }
     if (s == 0 || s == 1) {
         std::vector<int> carriers;
@@ -4647,17 +4671,45 @@ void DrmDecoder::handleOfdmSymbol()
         }
         extractEqualizedCells(s, carriers.data(), carriers.size(), &sdc_cells_);
     }
-    if (s >= 2 && s <= 13) {
-        const int* carriers = nullptr;
-        const size_t count = drmModeBFacCarriers(s, &carriers);
-        extractEqualizedCells(s, carriers, count, &fac_cells_);
+    if (s >= 2) {
+        const int* fac_carriers = nullptr;
+        size_t fac_count = 0;
+        if (s <= 13) {
+            fac_count = drmModeBFacCarriers(s, &fac_carriers);
+        }
+        std::vector<int> msc_carriers;
+        msc_carriers.reserve(170);
+        for (int k = -103; k <= 103; ++k) {
+            std::complex<double> dummy;
+            if (k == 0 || drmModeBPilot(s, k, &dummy)) {
+                continue;
+            }
+            bool is_fac = false;
+            for (size_t i = 0; i < fac_count; ++i) {
+                if (fac_carriers[i] == k) {
+                    is_fac = true;
+                    break;
+                }
+            }
+            if (is_fac) {
+                continue;
+            }
+            msc_carriers.push_back(k);
+        }
+        extractEqualizedCells(s, msc_carriers.data(), msc_carriers.size(), &frame_msc_cells_);
+        if (s <= 13) {
+            extractEqualizedCells(s, fac_carriers, fac_count, &fac_cells_);
+        }
     }
     if (s == 13) {
         decodeFacFrame();
-        if (fac_info_.valid && (fac_info_.identity == 0 || fac_info_.identity == 3) &&
+        if (frame_identity_ >= 0 && (frame_identity_ == 0 || frame_identity_ == 3) &&
             fac_info_.sdc_mode == 1 && fac_info_.spectrum_occupancy == 3) {
             decodeSdcFrame();
         }
+    }
+    if (s == 14) {
+        finishMscFrame();
     }
     frame_symbol_ = (s + 1) % 15;
 }
@@ -4710,6 +4762,7 @@ void DrmDecoder::extractEqualizedCells(int symbol, const int* carriers, size_t c
 
 void DrmDecoder::decodeFacFrame()
 {
+    frame_identity_ = -1;
     if (fac_cells_.size() != 65) {
         ++fac_info_.crc_errors;
         return;
@@ -4782,6 +4835,7 @@ void DrmDecoder::decodeFacFrame()
     info.frames_decoded = fac_info_.frames_decoded + 1;
     info.crc_errors = fac_info_.crc_errors;
     fac_info_ = info;
+    frame_identity_ = info.identity;
 }
 
 void DrmDecoder::decodeSdcFrame()
@@ -4908,6 +4962,48 @@ void DrmDecoder::decodeSdcFrame()
     info.blocks_decoded = sdc_info_.blocks_decoded + 1;
     info.crc_errors = sdc_info_.crc_errors;
     sdc_info_ = info;
+}
+
+void DrmDecoder::finishMscFrame()
+{
+    if (frame_identity_ < 0) {
+        return;
+    }
+    if (frame_identity_ == 0 || frame_identity_ == 3) {
+        superframe_msc_cells_.clear();
+        superframe_msc_cells_.insert(superframe_msc_cells_.end(),
+                                     frame_msc_cells_.begin(), frame_msc_cells_.end());
+        return;
+    }
+    // Intermediate/last frames carry MSC data in all symbols, including
+    // symbols 0/1 whose equalized cells were stored in sdc_cells_.
+    superframe_msc_cells_.insert(superframe_msc_cells_.end(),
+                                 sdc_cells_.begin(), sdc_cells_.end());
+    superframe_msc_cells_.insert(superframe_msc_cells_.end(),
+                                 frame_msc_cells_.begin(), frame_msc_cells_.end());
+    if (frame_identity_ != 2) {
+        return;
+    }
+    constexpr size_t useful_cells = 7011; // 3 * 2337 for Mode B 10 kHz.
+    constexpr size_t cells_per_frame = 2337;
+    if (superframe_msc_cells_.size() >= useful_cells) {
+        const std::vector<int> perm = drmCellInterleaver(static_cast<int>(cells_per_frame));
+        DrmMscInfo info;
+        info.valid = true;
+        info.cells_per_frame = cells_per_frame;
+        info.superframes_decoded = msc_info_.superframes_decoded + 1;
+        info.frames.resize(3);
+        for (size_t f = 0; f < 3; ++f) {
+            info.frames[f].assign(cells_per_frame, std::complex<float>(0.0f, 0.0f));
+            const size_t base = f * cells_per_frame;
+            for (size_t i = 0; i < cells_per_frame; ++i) {
+                info.frames[f][static_cast<size_t>(perm[i])] =
+                    superframe_msc_cells_[base + i];
+            }
+        }
+        msc_info_ = std::move(info);
+    }
+    superframe_msc_cells_.clear();
 }
 
 void DrmDecoder::setSourceMode(DrmSourceMode mode)
@@ -5068,14 +5164,29 @@ DecoderStatus DrmDecoder::status() const
     const char* source = effective == DrmSourceMode::IqStereo
                              ? "DRM30 IQ stereo (L=I,R=Q)"
                              : "DRM30 low-IF 12 kHz real";
-    char buf[256];
+    char buf[384];
     if (!has_analysis_) {
         std::snprintf(buf, sizeof(buf), "%s: collecting IQ/IF...", source);
     } else if (ofdm_locked_) {
         if (fac_info_.valid) {
             const char* layer = fac_info_.base_layer ? "base" : "enh";
             const char* svc = fac_info_.audio_data ? "data" : "audio";
-            if (sdc_info_.valid) {
+            if (sdc_info_.valid && msc_info_.valid) {
+                std::snprintf(buf, sizeof(buf),
+                              "%s: 10 kHz OFDM detected, OFDM sync Mode B "
+                              "(%llu symbols, FAC ok occ=%d %s svc=%s, SDC ok afs=%d ent=%zu, "
+                              "MSC ok %zu cells)",
+                              source, static_cast<unsigned long long>(ofdm_symbols_),
+                              fac_info_.spectrum_occupancy, layer, svc, sdc_info_.afs_index,
+                              sdc_info_.entities.size(), msc_info_.cells_per_frame);
+            } else if (msc_info_.valid) {
+                std::snprintf(buf, sizeof(buf),
+                              "%s: 10 kHz OFDM detected, OFDM sync Mode B "
+                              "(%llu symbols, FAC ok occ=%d %s svc=%s, MSC ok %zu cells)",
+                              source, static_cast<unsigned long long>(ofdm_symbols_),
+                              fac_info_.spectrum_occupancy, layer, svc,
+                              msc_info_.cells_per_frame);
+            } else if (sdc_info_.valid) {
                 std::snprintf(buf, sizeof(buf),
                               "%s: 10 kHz OFDM detected, OFDM sync Mode B "
                               "(%llu symbols, FAC ok occ=%d %s svc=%s, SDC ok afs=%d ent=%zu)",

@@ -93,12 +93,20 @@ Work rules for each nightly slot:
       data-entity parsing (header/length/version/type/body bits, type-1 UTF-8
       labels); `DrmSdcInfo`/`sdcValid()`/`sdcInfo()` and status `SDC ok`;
       synthetic super-frame test with FAC + SDC decodes AFS/entities/label.
-- [ ] TODO: DRM30 full decoder — 16-QAM SDC mode 0, MSC channel decoding
-      (MSC symbol cell demapping, time/cell deinterleaving, multilevel
-      Viterbi for 16/64-QAM) and AAC/HE-AAC audio decode on the Mode B
-      OFDM/FAC/SDC front-end (needs ETSI ES 201 980 tables and a permissive
-      AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays external-SDR
-      only).
+- [x] DRM30 Mode B MSC super-frame cell front-end (10 kHz): extract all
+      available MSC cells from non-SDC/non-pilot/non-FAC symbol cells
+      (first super-frame FAC block uses symbols 0/1 for SDC, other frames use
+      them for MSC), concatenate 3-frame super-frame (7013 cells, 7011 useful
+      = 3x2337), implement Mode B cell deinterleaver (t0=5, NMUX=2337,
+      s=4096,q=1023) exposing 3 deinterleaved multiplex-frame cell vectors
+      via `DrmMscInfo`/`mscValid()`/`mscInfo()` and status `MSC ok`; synthetic
+      full super-frame test with distinct cell values verifies extraction
+      count and deinterleaving correlation.
+- [ ] TODO: DRM30 full decoder — 16-QAM SDC mode 0, MSC multilevel
+      demapping + Viterbi for 16/64-QAM (MSC cell -> soft bits -> logical
+      frames), and AAC/HE-AAC audio decode on the Mode B OFDM/FAC/SDC front-end
+      (needs ETSI ES 201 980 tables and a permissive AAC/HE-AAC decoder or
+      vendoring Dream/drmm; DRM+ stays external-SDR only).
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

@@ -764,6 +764,13 @@ struct DrmSdcInfo {
     uint64_t crc_errors = 0;
 };
 
+struct DrmMscInfo {
+    bool valid = false;
+    size_t cells_per_frame = 0;
+    uint64_t superframes_decoded = 0;
+    std::vector<std::vector<std::complex<float>>> frames;
+};
+
 // DRM30 front-end on stereo/IQ input: auto-detects L=I/R=Q complex IQ vs
 // 12 kHz low-IF real signal, downconverts low-IF to complex baseband, removes
 // DC, low-pass filters, measures 10 kHz in-band vs adjacent noise SNR, and
@@ -793,6 +800,9 @@ public:
     const DrmFacInfo& facInfo() const { return fac_info_; }
     bool sdcValid() const { return sdc_info_.valid; }
     const DrmSdcInfo& sdcInfo() const { return sdc_info_; }
+    bool mscValid() const { return msc_info_.valid; }
+    const DrmMscInfo& mscInfo() const { return msc_info_; }
+    static constexpr size_t mscModeBCellsPerFrame() { return 2337; }
     static constexpr size_t fftSize() { return 4096; }
     static constexpr size_t ofdmModeBFftSize() { return 256; }
     static constexpr size_t ofdmModeBGuardSamples() { return 64; }
@@ -808,6 +818,7 @@ private:
     void handleOfdmSymbol();
     void decodeFacFrame();
     void decodeSdcFrame();
+    void finishMscFrame();
     void extractEqualizedCells(int symbol, const int* carriers, size_t count,
                                std::vector<std::complex<float>>* out);
     std::complex<float> ofdmAtAge(size_t age) const;
@@ -862,8 +873,12 @@ private:
     int frame_symbol_ = 0;
     std::vector<std::complex<float>> fac_cells_;
     std::vector<std::complex<float>> sdc_cells_;
+    std::vector<std::complex<float>> frame_msc_cells_;
+    std::vector<std::complex<float>> superframe_msc_cells_;
+    int frame_identity_ = -1;
     DrmFacInfo fac_info_;
     DrmSdcInfo sdc_info_;
+    DrmMscInfo msc_info_;
 };
 
 // Owns all available decoders and routes audio to the selected one.

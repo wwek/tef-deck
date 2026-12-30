@@ -5643,6 +5643,62 @@ void testExtendedXdrProtocolUpgrades()
                   buildCompanionHttpAudioUrl("10.0.0.5", st_legacy) == "http://10.0.0.5/audio",
               "@CAP,net handles port 80, explicit empty audio_http, and legacy fallback");
 
+        // Security regression (L2 P1-1): reject cross-host SSRF, https://, malformed paths,
+        // userinfo '@', protocol-relative '//', and clamp out-of-range http_port to 80.
+        {
+            RadioState s = st;
+            s.cap_net_audio_http = "http://127.0.0.1:9000/internal";
+            const bool rej_loopback = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "http://169.254.169.254/latest/meta-data";
+            const bool rej_meta = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "https://192.168.1.50/audio";
+            const bool rej_https = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "//evil.example/audio";
+            const bool rej_proto_rel = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "relative/no-leading-slash";
+            const bool rej_no_slash = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "/audio\r\nX-Inject: 1";
+            const bool rej_crlf = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "/audio with space";
+            const bool rej_space = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            s.cap_net_audio_http = "http://user@192.168.1.50/audio";
+            const bool rej_at = buildCompanionHttpAudioUrl("192.168.1.50", s).empty();
+            // Strict same-host absolute http:// URL is allowed.
+            s.cap_net_audio_http = "http://192.168.1.50:8080/pcm";
+            const bool ok_same_host =
+                buildCompanionHttpAudioUrl("192.168.1.50", s) == "http://192.168.1.50:8080/pcm";
+            // Out-of-range ports safely fall back to port 80.
+            s.cap_net_audio_http = "/audio";
+            s.cap_net_http_port = -5;
+            const bool ok_neg_port =
+                buildCompanionHttpAudioUrl("192.168.1.50", s) == "http://192.168.1.50/audio";
+            s.cap_net_http_port = 99999;
+            const bool ok_high_port =
+                buildCompanionHttpAudioUrl("192.168.1.50", s) == "http://192.168.1.50/audio";
+            check(rej_loopback && rej_meta && rej_https && rej_proto_rel && rej_no_slash &&
+                      rej_crlf && rej_space && rej_at && ok_same_host && ok_neg_port &&
+                      ok_high_port,
+                  "buildCompanionHttpAudioUrl rejects cross-host SSRF/https/malformed paths and clamps ports");
+
+            // Switching to a new server with fresh RadioState{} must not inherit old cap_net.
+            check(buildCompanionHttpAudioUrl("10.10.10.2", RadioState {}) ==
+                      "http://10.10.10.2/audio",
+                  "Fresh server switch uses default RadioState without inheriting stale cap_net");
+        }
+
+        // Security regression (L2 P2-2): cap state_.capabilities map size against unknown-group flood.
+        {
+            for (int i = 0; i < 200; ++i) {
+                raw->queueRx("@CAP,unk" + std::to_string(i) + ",k1=v1,k2=v2");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            const auto flooded = controller.snapshot();
+            check(flooded.capabilities.size() <= 256U && flooded.cap_has_net &&
+                      flooded.cap_net_http_port == 8080 && flooded.cap_net_audio_http == "/pcm",
+                  "@CAP unknown-group flood is bounded at <= 256 entries without corrupting typed caps",
+                  "size=" + std::to_string(flooded.capabilities.size()));
+        }
+
         // 3. P0-5 + P1-1: With has_capabilities == true, smart helpers emit @ commands and requestStateDump sends 'x'.
         raw->takeTx();
         check(controller.setBandSmart(protocol::Band::SW) &&

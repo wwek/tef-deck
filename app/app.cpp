@@ -1193,13 +1193,15 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
     });
 
     // Apply companion network audio mode from the server profile.
+    // Never reuse stale cap_net from a previous server; use fresh default state until
+    // the new server advertises its own @CAP,net.
     active_profile_has_custom_audio_url_ = !profile.audio_stream_url.empty();
     applied_cap_net_endpoints_ = false;
     audio::NetAudioMode amode = audio::NetAudioMode::None;
     (void)audio::parseNetAudioMode(profile.audio_mode, &amode);
     const std::string effective_url =
         profile.audio_stream_url.empty()
-            ? engine::buildCompanionHttpAudioUrl(profile.host, radio_)
+            ? engine::buildCompanionHttpAudioUrl(profile.host, engine::RadioState {})
             : profile.audio_stream_url;
     std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s", effective_url.c_str());
     net_audio_rtp_port_ = profile.rtp_port > 0 ? profile.rtp_port : 5004;

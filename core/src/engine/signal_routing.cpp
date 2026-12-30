@@ -1,5 +1,6 @@
 #include "tefconsole/engine/signal_routing.h"
 
+#include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/engine/controller.h"
 
 #include <algorithm>
@@ -408,34 +409,79 @@ std::string buildCompanionHttpAudioUrl(const std::string& host, const RadioState
     if (host.empty()) {
         return {};
     }
-    const bool is_ipv6 = host.find(':') != std::string::npos && host.front() != '[';
-    const std::string host_part = is_ipv6 ? ("[" + host + "]") : host;
+    auto hasUnsafeChars = [](const std::string& s) {
+        for (unsigned char ch : s) {
+            if (ch <= 0x20U || ch == 0x7FU || ch == '@') {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (hasUnsafeChars(host) || host.find('/') != std::string::npos) {
+        return {};
+    }
 
+    std::string bare_host = host;
+    if (bare_host.size() >= 2 && bare_host.front() == '[' && bare_host.back() == ']') {
+        bare_host = bare_host.substr(1, bare_host.size() - 2);
+    }
+    if (bare_host.empty()) {
+        return {};
+    }
+    const std::string norm_host = toLowerAscii(bare_host);
+    const bool is_ipv6 = bare_host.find(':') != std::string::npos;
+    const std::string host_part = is_ipv6 ? ("[" + bare_host + "]") : bare_host;
+
+    std::string candidate;
     if (cap_state.cap_has_net) {
-        if (cap_state.cap_net_audio_http.empty()) {
+        const std::string& raw = cap_state.cap_net_audio_http;
+        if (raw.empty()) {
             // Firmware explicitly advertised @CAP,net with no HTTP audio endpoint.
             return {};
         }
-        if (cap_state.cap_net_audio_http.rfind("http://", 0) == 0 ||
-            cap_state.cap_net_audio_http.rfind("https://", 0) == 0) {
-            return cap_state.cap_net_audio_http;
+        if (hasUnsafeChars(raw)) {
+            return {};
         }
-        const int port =
-            (cap_state.cap_net_http_port > 0 && cap_state.cap_net_http_port <= 65535)
-                ? cap_state.cap_net_http_port
-                : 80;
-        std::string path = cap_state.cap_net_audio_http;
-        if (path.front() != '/') {
-            path.insert(path.begin(), '/');
+        const std::string raw_lower = toLowerAscii(raw);
+        if (raw_lower.rfind("http://", 0) == 0) {
+            // Only permit an absolute http:// URL if it strictly matches the connected XDR host
+            // (prevents cross-host / loopback / link-local SSRF from untrusted servers).
+            audio::ParsedAudioUrl parsed;
+            if (!audio::parseSafeHttpAudioUrl(raw, &parsed)) {
+                return {};
+            }
+            if (toLowerAscii(parsed.host) != norm_host) {
+                return {};
+            }
+            candidate = raw;
+        } else {
+            // Reject https://, any other scheme, protocol-relative //host, or non-root paths.
+            if (raw.find("://") != std::string::npos || raw.rfind("//", 0) == 0 ||
+                raw.front() != '/') {
+                return {};
+            }
+            const int port =
+                (cap_state.cap_net_http_port > 0 && cap_state.cap_net_http_port <= 65535)
+                    ? cap_state.cap_net_http_port
+                    : 80;
+            if (port == 80) {
+                candidate = "http://" + host_part + raw;
+            } else {
+                candidate = "http://" + host_part + ":" + std::to_string(port) + raw;
+            }
         }
-        if (port == 80) {
-            return "http://" + host_part + path;
-        }
-        return "http://" + host_part + ":" + std::to_string(port) + path;
+    } else {
+        // Legacy fallback when peer did not advertise @CAP,net.
+        candidate = "http://" + host_part + "/audio";
     }
 
-    // Legacy fallback when peer did not advertise @CAP,net.
-    return "http://" + host_part + "/audio";
+    // Final egress gate: must pass strict HTTP audio URL validation and stay on the same host.
+    audio::ParsedAudioUrl verified;
+    if (!audio::parseSafeHttpAudioUrl(candidate, &verified) ||
+        toLowerAscii(verified.host) != norm_host) {
+        return {};
+    }
+    return candidate;
 }
 
 uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback)

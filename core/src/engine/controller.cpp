@@ -716,6 +716,18 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         return false;
     };
 
+    // Bound total entries stored in state_.capabilities so untrusted servers emitting
+    // many unknown @CAP groups cannot grow the map unboundedly across snapshots.
+    constexpr size_t kMaxCapabilityEntries = 256;
+    auto putCap = [&](const std::string& key, const std::string& val) {
+        auto it = state_.capabilities.find(key);
+        if (it != state_.capabilities.end()) {
+            it->second = val;
+        } else if (state_.capabilities.size() < kMaxCapabilityEntries) {
+            state_.capabilities.emplace(key, val);
+        }
+    };
+
     const std::string group_lower = toLower(ev.cap_group);
 
     // Case 1: Explicit terminator "@CAP,END" completes a multi-line capability block.
@@ -740,7 +752,7 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         resetCapabilitiesLocked();
         cap_multipart_in_progress_ = true;
         for (const auto& entry : ev.fields) {
-            state_.capabilities[entry.first] = entry.second;
+            putCap(entry.first, entry.second);
             if (entry.first == "proto") state_.cap_proto_version = parseIntSafe(entry.second);
             else if (entry.first == "fw" || entry.first == "version") state_.firmware_version = entry.second;
             else if (entry.first == "board") state_.board_id = entry.second;
@@ -754,8 +766,8 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     if (!group_lower.empty()) {
         // Segmented group line "@CAP,<group>,k=v,...": incrementally merge without clearing.
         for (const auto& entry : ev.fields) {
-            state_.capabilities[group_lower + "." + entry.first] = entry.second;
-            state_.capabilities[entry.first] = entry.second;
+            putCap(group_lower + "." + entry.first, entry.second);
+            putCap(entry.first, entry.second);
         }
         auto getEv = [&](const char* key) -> std::optional<std::string> {
             for (const auto& entry : ev.fields) {
@@ -858,7 +870,7 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     resetCapabilitiesLocked();
     state_.has_capabilities = true;
     for (const auto& entry : ev.fields) {
-        state_.capabilities[entry.first] = entry.second;
+        putCap(entry.first, entry.second);
     }
     auto get = [&](const char* key) -> std::string {
         auto it = state_.capabilities.find(key);

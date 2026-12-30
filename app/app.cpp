@@ -1290,10 +1290,15 @@ void DesktopApp::handleShortcuts()
             engine_.stopRecording();
         } else {
             audio_error_.clear();
+            const auto fmt = static_cast<audio::RecordingFormat>(std::clamp(rec_format_index_, 0, 2));
+            const std::string out_path =
+                fmt == audio::RecordingFormat::Wav ? "tef-console-recording.wav"
+                                                   : "tef-console-recording.mp3";
+            std::snprintf(record_path_, sizeof(record_path_), "%s", out_path.c_str());
             engine_.recorder().configureGate(rec_gate_enabled_,
                                              static_cast<double>(rec_gate_threshold_db_),
                                              static_cast<double>(rec_gate_hold_sec_) * 1000.0);
-            if (!engine_.startRecording(record_path_)) {
+            if (!engine_.startRecording(record_path_, fmt)) {
                 audio_error_ = engine_.recorder().lastError();
             }
         }
@@ -1430,13 +1435,42 @@ void DesktopApp::pollEngine()
             wefax_gallery_.erase(wefax_gallery_.begin());
         }
     }
-    if (decoder_auto_save_) {
-        const uint64_t interval =
-            static_cast<uint64_t>(std::max(5, decoder_auto_save_sec_)) * 1000U;
-        if (last_auto_save_ms_ == 0 || now - last_auto_save_ms_ >= interval) {
-            last_auto_save_ms_ = now;
-            if (!engine_.decoders().text().empty()) {
-                exportDecoderText(0);
+
+    // Poll WEFAX UTC scheduler once per second (handles midnight wraparound safely).
+    const uint64_t now_utc_sec = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    if (now_utc_sec != last_wefax_sched_poll_sec_) {
+        last_wefax_sched_poll_sec_ = now_utc_sec;
+        const auto ev = engine_.wefaxScheduler().tick(now_utc_sec);
+        if (ev.type == engine::WefaxScheduleEventType::Start) {
+            engine_.decoders().configureWefaxLpm(ev.entry.lpm);
+            engine_.decoders().configureWefaxSlant(wefax_auto_slant_,
+                                                   static_cast<double>(wefax_manual_slant_ppm_));
+            engine_.decoders().selectMode(decode::DecoderMode::WEFAX);
+            if (radio_.session_ready && radio_.auth_role != engine::AuthRole::Guest &&
+                ev.entry.freq_hz > 0) {
+                engine_.radio().tune(static_cast<uint32_t>(ev.entry.freq_hz / 1000ULL));
+            }
+            if (!engine_.audio().isRunning()) {
+                (void)engine_.startAudio(audio_prefs_.input_id, audio_prefs_.output_id);
+            }
+            status_message_ = std::string(tr("WEFAX schedule started: ", "WEFAX 定时接收已启动: ")) +
+                              ev.entry.name;
+        } else if (ev.type == engine::WefaxScheduleEventType::Stop) {
+            if (ev.entry.auto_save_image) {
+                const decode::WefaxImage& img = engine_.decoders().wefaxImage();
+                if (img.width > 0 && img.lines > 0) {
+                    const std::string png_name =
+                        "wefax-sched-" + std::to_string(now_utc_sec) + ".png";
+                    std::string save_err;
+                    if (engine::saveWefaxImagePng(img, png_name, &save_err)) {
+                        status_message_ =
+                            std::string(tr("WEFAX scheduled image saved: ", "WEFAX 定时图像已保存: ")) +
+                            png_name;
+                    }
+                }
             }
         }
     }
@@ -2646,17 +2680,28 @@ void DesktopApp::drawSpectrumTab()
     ImGui::SameLine(0, 8);
     if (engine_.isRecording()) {
         const std::string t = formatRecTime(engine_.recorder().elapsedSeconds());
-        std::string lbl = std::string(tr("● Stop ", "● 停止 ")) + t;
+        std::string lbl = std::string(tr("● Stop ", "● 停止 ")) +
+                          audio::recordingFormatName(engine_.recorder().format()) + " " + t;
         if (dangerButton(lbl.c_str(), pal)) {
             engine_.stopRecording();
         }
     } else {
-        if (ImGui::Button(tr("● Record WAV", "● 录制 WAV"))) {
+        static const char* const kRecFormats[] = {"WAV", "MP3 128k", "MP3 192k"};
+        rec_format_index_ = std::clamp(rec_format_index_, 0, 2);
+        ImGui::SetNextItemWidth(92.0f);
+        ImGui::Combo("##rec_fmt", &rec_format_index_, kRecFormats, 3);
+        ImGui::SameLine(0, 4);
+        if (ImGui::Button(tr("● Record", "● 录制"))) {
             audio_error_.clear();
+            const auto fmt = static_cast<audio::RecordingFormat>(rec_format_index_);
+            const std::string out_path =
+                fmt == audio::RecordingFormat::Wav ? "tef-console-recording.wav"
+                                                   : "tef-console-recording.mp3";
+            std::snprintf(record_path_, sizeof(record_path_), "%s", out_path.c_str());
             engine_.recorder().configureGate(rec_gate_enabled_,
                                              static_cast<double>(rec_gate_threshold_db_),
                                              static_cast<double>(rec_gate_hold_sec_) * 1000.0);
-            if (!engine_.startRecording(record_path_)) {
+            if (!engine_.startRecording(record_path_, fmt)) {
                 audio_error_ = engine_.recorder().lastError();
             }
         }
@@ -3252,44 +3297,16 @@ void DesktopApp::drawScanTab()
 
 void DesktopApp::exportDecoderText(int format)
 {
-    const decode::DecoderMode mode = engine_.decoders().activeMode();
-    const std::string text = engine_.decoders().text();
+    const engine::DecodeExportFormat fmt =
+        format == 0 ? engine::DecodeExportFormat::Txt
+                    : (format == 1 ? engine::DecodeExportFormat::Csv
+                                   : engine::DecodeExportFormat::Json);
     const std::string path = format == 0 ? "tef-console-decode.txt"
                            : format == 1 ? "tef-console-decode.csv"
                                          : "tef-console-decode.json";
-    std::string content;
-    if (format == 0) {
-        content = std::string("# decoder: ") + decode::decoderModeId(mode) + "\n" + text;
-        if (!radio_.decoder_text.empty()) {
-            content += "\n# firmware @DEC (" + radio_.decoder_mode + ")\n" + radio_.decoder_text;
-        }
-    } else if (format == 1) {
-        content = "source,text\n";
-        auto addLines = [&content](const std::string& source, const std::string& block) {
-            size_t start = 0;
-            while (start <= block.size()) {
-                size_t end = block.find('\n', start);
-                if (end == std::string::npos) end = block.size();
-                const std::string line = block.substr(start, end - start);
-                if (!line.empty()) {
-                    content += csvEscape(source) + "," + csvEscape(line) + "\n";
-                }
-                if (end == block.size()) break;
-                start = end + 1;
-            }
-        };
-        addLines(std::string("decoder:") + decode::decoderModeId(mode), text);
-        if (!radio_.decoder_text.empty()) {
-            addLines(std::string("firmware:") + radio_.decoder_mode, radio_.decoder_text);
-        }
-    } else {
-        content = "{\n  \"decoder_mode\": \"" + jsonEscape(decode::decoderModeId(mode)) +
-                  "\",\n  \"text\": \"" + jsonEscape(text) +
-                  "\",\n  \"firmware_text\": \"" + jsonEscape(radio_.decoder_text) + "\"\n}\n";
-    }
-    status_message_ = writeTextFile(path, content)
-                          ? (std::string(tr("Exported ", "已导出 ")) + path)
-                          : (std::string(tr("Export failed: ", "导出失败: ")) + path);
+    // Non-blocking background export via DecodeLogStore (RFC 4180 + formula-safe CSV).
+    engine_.decodeLogs().enqueueExport(path, fmt);
+    status_message_ = std::string(tr("Queued export: ", "已加入后台导出: ")) + path;
 }
 
 void DesktopApp::drawDecoderParameters(decode::DecoderMode mode)
@@ -3354,9 +3371,66 @@ void DesktopApp::drawDecoderParameters(decode::DecoderMode mode)
         static const char* const kLpmNames[] = {"60 LPM", "120 LPM", "240 LPM"};
         static const int kLpmValues[] = {60, 120, 240};
         wefax_lpm_index_ = std::clamp(wefax_lpm_index_, 0, 2);
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(105);
         if (ImGui::Combo("LPM", &wefax_lpm_index_, kLpmNames, 3)) {
             engine_.decoders().configureWefaxLpm(kLpmValues[wefax_lpm_index_]);
+        }
+        ImGui::SameLine(0, 10);
+        bool slant_changed = ImGui::Checkbox(tr("Auto slant", "自动倾斜校正"), &wefax_auto_slant_);
+        ImGui::SameLine(0, 10);
+        ImGui::SetNextItemWidth(130);
+        slant_changed |= ImGui::SliderInt(tr("Slant ppm", "手动微调 ppm"),
+                                          &wefax_manual_slant_ppm_, -2000, 2000);
+        if (slant_changed) {
+            engine_.decoders().configureWefaxSlant(wefax_auto_slant_,
+                                                   static_cast<double>(wefax_manual_slant_ppm_));
+        }
+        ImGui::SameLine(0, 10);
+        ImGui::TextDisabled("Est: %+.0f ppm", engine_.decoders().wefax().estimatedSlantPpm());
+
+        if (ImGui::CollapsingHeader(tr("WEFAX UTC Schedule", "WEFAX UTC 定时接收计划"))) {
+            ImGui::SetNextItemWidth(110);
+            ImGui::InputText("##wf_name", wefax_sched_name_, sizeof(wefax_sched_name_));
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(48);
+            ImGui::InputInt("H##wf_h", &wefax_sched_hour_, 0, 0);
+            wefax_sched_hour_ = std::clamp(wefax_sched_hour_, 0, 23);
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(48);
+            ImGui::InputInt("M##wf_m", &wefax_sched_min_, 0, 0);
+            wefax_sched_min_ = std::clamp(wefax_sched_min_, 0, 59);
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(54);
+            ImGui::InputInt("Min##wf_d", &wefax_sched_dur_, 0, 0);
+            wefax_sched_dur_ = std::clamp(wefax_sched_dur_, 1, 180);
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(78);
+            ImGui::InputInt("kHz##wf_f", &wefax_sched_freq_khz_, 0, 0);
+            wefax_sched_freq_khz_ = std::clamp(wefax_sched_freq_khz_, 100, 30000);
+            ImGui::SameLine(0, 6);
+            if (ImGui::Button(tr("+ Add UTC", "+ 添加计划"))) {
+                engine::WefaxScheduleEntry e;
+                e.name = wefax_sched_name_[0] ? wefax_sched_name_ : "WEFAX";
+                e.start_hour_utc = wefax_sched_hour_;
+                e.start_minute_utc = wefax_sched_min_;
+                e.duration_min = wefax_sched_dur_;
+                e.freq_hz = static_cast<uint64_t>(wefax_sched_freq_khz_) * 1000ULL;
+                e.lpm = kLpmValues[wefax_lpm_index_];
+                e.auto_save_image = true;
+                engine_.wefaxScheduler().addOrUpdate(e);
+            }
+            const auto scheds = engine_.wefaxScheduler().entries();
+            for (const auto& s : scheds) {
+                ImGui::PushID(s.id.c_str());
+                ImGui::Text("%02d:%02d UTC (%dm) · %.1f kHz · %d LPM · %s",
+                            s.start_hour_utc, s.start_minute_utc, s.duration_min,
+                            static_cast<double>(s.freq_hz) / 1000.0, s.lpm, s.name.c_str());
+                ImGui::SameLine(0, 8);
+                if (ImGui::SmallButton(tr("Remove", "删除"))) {
+                    engine_.wefaxScheduler().remove(s.id);
+                }
+                ImGui::PopID();
+            }
         }
     }
 }
@@ -3455,9 +3529,22 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
     if (sstv_shown != nullptr && ImGui::Button(tr("Save PPM", "保存 PPM"))) {
         writePpmFile("tef-console-sstv.ppm", sstv_shown->width, sstv_shown->height,
                      sstv_shown->rgb.data());
-    } else if (wefax_shown != nullptr && ImGui::Button(tr("Save PGM", "保存 PGM"))) {
-        writePgmFile("tef-console-wefax.pgm", wefax_shown->width, wefax_shown->lines,
-                     wefax_shown->gray.data());
+    } else if (wefax_shown != nullptr) {
+        if (ImGui::Button(tr("Save PNG", "保存 PNG"))) {
+            std::string err;
+            status_message_ = engine::saveWefaxImagePng(*wefax_shown, "tef-console-wefax.png", &err)
+                                  ? tr("Saved tef-console-wefax.png", "已保存 tef-console-wefax.png")
+                                  : ("PNG error: " + err);
+        }
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button(tr("Save PGM", "保存 PGM"))) {
+            writePgmFile("tef-console-wefax.pgm", wefax_shown->width, wefax_shown->lines,
+                         wefax_shown->gray.data());
+        }
+        if (std::fabs(wefax_shown->applied_slant_ppm) >= 0.5) {
+            ImGui::SameLine(0, 8);
+            ImGui::TextDisabled("Slant corrected: %+.0f ppm", wefax_shown->applied_slant_ppm);
+        }
     }
 }
 
@@ -3504,7 +3591,10 @@ void DesktopApp::drawDecoderTab()
         ImGui::TextColored(pal.text_secondary, "%s", hint_text);
     }
 
-    if (ImGui::Button(tr("Clear", "清空"))) engine_.decoders().clearText();
+    if (ImGui::Button(tr("Clear", "清空"))) {
+        engine_.decoders().clearText();
+        engine_.decodeLogs().clear();
+    }
     ImGui::SameLine(0, 8);
     ImGui::Checkbox(tr("Auto-scroll", "自动滚动"), &decoder_auto_scroll_);
     ImGui::SameLine(0, 8);
@@ -3516,7 +3606,49 @@ void DesktopApp::drawDecoderTab()
     ImGui::SameLine(0, 4);
     if (ImGui::Button("JSON")) exportDecoderText(2);
     ImGui::SameLine(0, 8);
-    ImGui::Checkbox(tr("Auto-save", "自动保存"), &decoder_auto_save_);
+    static const char* const kAutoSaveLabels[] = {"Auto: Off", "Auto: 1m", "Auto: 5m", "Auto: 15m"};
+    static const int kAutoSaveSecs[] = {0, 60, 300, 900};
+    decoder_autosave_idx_ = std::clamp(decoder_autosave_idx_, 0, 3);
+    ImGui::SetNextItemWidth(104.0f);
+    if (ImGui::Combo("##autosave_int", &decoder_autosave_idx_, kAutoSaveLabels, 4)) {
+        engine::AutoSaveConfig acfg;
+        acfg.enabled = (decoder_autosave_idx_ > 0);
+        acfg.interval_sec = kAutoSaveSecs[decoder_autosave_idx_];
+        acfg.path = "tef-console-decode-autosave.json";
+        acfg.format = engine::DecodeExportFormat::Json;
+        engine_.decodeLogs().setAutoSaveConfig(acfg);
+    }
+
+    // Keyword & NAVTEX urgent alert bar.
+    ImGui::SetNextItemWidth(220.0f);
+    bool alert_cfg_changed = false;
+    ImGui::InputTextWithHint("##alert_kw", tr("Alert keywords (e.g. MAYDAY,BA1AA)", "告警关键词（逗号分隔，如 MAYDAY,BA1AA）"),
+                             alert_keywords_buf_, sizeof(alert_keywords_buf_));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        alert_cfg_changed = true;
+    }
+    ImGui::SameLine(0, 8);
+    if (ImGui::Checkbox(tr("NAVTEX Urgent (A/B/D/L)", "NAVTEX 紧急告警(A/B/D/L)"),
+                        &navtex_urgent_alert_)) {
+        alert_cfg_changed = true;
+    }
+    if (alert_cfg_changed) {
+        engine::DecodeAlertConfig ac;
+        ac.keywords_csv = alert_keywords_buf_;
+        ac.navtex_urgent_alert = navtex_urgent_alert_;
+        engine_.decodeLogs().setAlertConfig(ac);
+    }
+    const uint64_t alerts = engine_.decodeLogs().alertCount();
+    if (alerts > 0) {
+        ImGui::SameLine(0, 10);
+        ImGui::TextColored(pal.danger, "%s (%llu): %s",
+                           tr("ALERT", "告警"), static_cast<unsigned long long>(alerts),
+                           engine_.decodeLogs().lastAlertSummary().c_str());
+    }
+    const std::string save_st = engine_.decodeLogs().lastSaveStatus();
+    if (!save_st.empty()) {
+        ImGui::TextColored(pal.text_secondary, "%s", save_st.c_str());
+    }
 
     drawDecoderParameters(current);
     drawDecoderImages(current);
@@ -3538,6 +3670,260 @@ void DesktopApp::drawDecoderTab()
         if (font_mono_ != nullptr) ImGui::PopFont();
     }
     ImGui::EndChild();
+}
+
+void DesktopApp::drawMapTab()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    const engine::RadioMapSnapshot snap = engine_.radioMap().snapshot();
+
+    // Top control strip: Home QTH Maidenhead grid, zoom, Grayline & Grid toggles.
+    ImGui::TextColored(pal.text_secondary, "%s", tr("QTH Grid:", "本台网格:"));
+    ImGui::SameLine(0, 6);
+    ImGui::SetNextItemWidth(82.0f);
+    ImGui::InputText("##map_qth", map_qth_buf_, sizeof(map_qth_buf_),
+                     ImGuiInputTextFlags_CharsUppercase);
+    ImGui::SameLine(0, 4);
+    if (ImGui::Button(tr("Set QTH", "设置"))) {
+        if (engine_.radioMap().setHomeGrid(map_qth_buf_)) {
+            const auto pt = engine_.radioMap().homePoint();
+            map_center_lat_ = static_cast<float>(pt.lat);
+            map_center_lon_ = static_cast<float>(pt.lon);
+        }
+    }
+    ImGui::SameLine(0, 10);
+    if (ImGui::Button("-##mz")) map_zoom_ = std::max(1.0f, map_zoom_ * 0.75f);
+    ImGui::SameLine(0, 3);
+    if (ImGui::Button("1x##mz")) {
+        map_zoom_ = 1.0f;
+        map_center_lon_ = 105.0f;
+        map_center_lat_ = 25.0f;
+    }
+    ImGui::SameLine(0, 3);
+    if (ImGui::Button("+##mz")) map_zoom_ = std::min(12.0f, map_zoom_ * 1.35f);
+    ImGui::SameLine(0, 10);
+    ImGui::Checkbox(tr("Grayline", "晨昏线"), &map_show_grayline_);
+    ImGui::SameLine(0, 8);
+    ImGui::Checkbox(tr("Maidenhead", "网格"), &map_show_grid_);
+    ImGui::SameLine(0, 10);
+    if (ImGui::Button(tr("Clear Map", "清空轨迹"))) {
+        engine_.radioMap().clear();
+    }
+    ImGui::SameLine(0, 12);
+    ImGui::TextDisabled("%s", tr("Offline natural coastlines · DXCC Entity/Region (no political borders)",
+                                 "离线纯自然海岸线 · DXCC 实体/地区（不含政治国界）"));
+
+    // Interactive Equirectangular offline map canvas.
+    const float canvas_w = std::max(320.0f, ImGui::GetContentRegionAvail().x);
+    const float canvas_h = std::clamp(ImGui::GetContentRegionAvail().y * 0.62f, 220.0f, 440.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 br(origin.x + canvas_w, origin.y + canvas_h);
+    ImGui::InvisibleButton("radio_map_canvas", ImVec2(canvas_w, canvas_h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+
+    if (hovered) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel > 0.0f) map_zoom_ = std::min(12.0f, map_zoom_ * 1.2f);
+        else if (wheel < 0.0f) map_zoom_ = std::max(1.0f, map_zoom_ / 1.2f);
+    }
+    if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+        const float span_lon = 360.0f / map_zoom_;
+        const float span_lat = 180.0f / map_zoom_;
+        map_center_lon_ -= delta.x / canvas_w * span_lon;
+        map_center_lat_ += delta.y / canvas_h * span_lat;
+        if (map_center_lon_ < -180.0f) map_center_lon_ += 360.0f;
+        if (map_center_lon_ > 180.0f) map_center_lon_ -= 360.0f;
+        map_center_lat_ = std::clamp(map_center_lat_, -75.0f, 75.0f);
+    }
+
+    const float span_lon = 360.0f / map_zoom_;
+    const float span_lat = 180.0f / map_zoom_;
+    auto project = [&](double lat, double lon) -> ImVec2 {
+        double dl = lon - static_cast<double>(map_center_lon_);
+        while (dl > 180.0) dl -= 360.0;
+        while (dl < -180.0) dl += 360.0;
+        const float x = origin.x + static_cast<float>((dl / span_lon + 0.5) * canvas_w);
+        const float y = origin.y +
+                        static_cast<float>((0.5 - (lat - map_center_lat_) / span_lat) * canvas_h);
+        return ImVec2(x, y);
+    };
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(origin, br, true);
+    const ImU32 ocean_col = ui_light_ ? IM_COL32(226, 236, 245, 255) : IM_COL32(12, 20, 30, 255);
+    const ImU32 grid_col = ui_light_ ? IM_COL32(180, 196, 212, 110) : IM_COL32(42, 62, 82, 120);
+    const ImU32 coast_col = ui_light_ ? IM_COL32(55, 86, 110, 235) : IM_COL32(105, 165, 198, 220);
+    const ImU32 night_col = ui_light_ ? IM_COL32(22, 34, 54, 48) : IM_COL32(4, 8, 16, 115);
+    const ImU32 term_col = IM_COL32(245, 185, 66, 200);
+    dl->AddRectFilled(origin, br, ocean_col, 4.0f);
+
+    // Lat/Lon & Maidenhead field graticule (every 20 deg lon / 10 deg lat for Maidenhead fields).
+    if (map_show_grid_) {
+        for (int lon = -180; lon <= 180; lon += 20) {
+            const ImVec2 a = project(85.0, lon);
+            const ImVec2 b = project(-85.0, lon);
+            if (a.x >= origin.x && a.x <= br.x) {
+                dl->AddLine(a, b, grid_col, 1.0f);
+            }
+        }
+        for (int lat = -80; lat <= 80; lat += 10) {
+            const ImVec2 a = project(lat, map_center_lon_ - span_lon * 0.49f);
+            const ImVec2 b = project(lat, map_center_lon_ + span_lon * 0.49f);
+            if (a.y >= origin.y && a.y <= br.y) {
+                dl->AddLine(ImVec2(origin.x, a.y), ImVec2(br.x, a.y), grid_col, 1.0f);
+            }
+        }
+    }
+
+    // Real-time Solar Terminator (Grayline).
+    if (map_show_grayline_) {
+        const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+        const auto term = engine::computeSolarTerminator(now_sec, 72);
+        const bool north_night = term.subsolar_lat < 0.0;
+        const float night_edge_y = north_night ? origin.y : br.y;
+        for (size_t i = 1; i < term.curve.size(); ++i) {
+            const ImVec2 p0 = project(term.curve[i - 1].lat, term.curve[i - 1].lon);
+            const ImVec2 p1 = project(term.curve[i].lat, term.curve[i].lon);
+            if (std::fabs(p1.x - p0.x) < canvas_w * 0.5f) {
+                dl->AddQuadFilled(p0, p1, ImVec2(p1.x, night_edge_y), ImVec2(p0.x, night_edge_y),
+                                  night_col);
+                dl->AddLine(p0, p1, term_col, 1.6f);
+            }
+        }
+    }
+
+    // Pure natural geographic coastlines (continents + Taiwan Island + Hainan Island + major islands).
+    for (const auto& feat : engine::naturalCoastlines()) {
+        if (feat.count < 2) continue;
+        for (size_t i = 1; i < feat.count; ++i) {
+            const ImVec2 p0 = project(feat.points[i - 1].lat, feat.points[i - 1].lon);
+            const ImVec2 p1 = project(feat.points[i].lat, feat.points[i].lon);
+            if (std::fabs(p1.x - p0.x) < canvas_w * 0.45f) {
+                dl->AddLine(p0, p1, coast_col, 1.25f);
+            }
+        }
+        if (feat.closed) {
+            const ImVec2 p0 = project(feat.points[feat.count - 1].lat, feat.points[feat.count - 1].lon);
+            const ImVec2 p1 = project(feat.points[0].lat, feat.points[0].lon);
+            if (std::fabs(p1.x - p0.x) < canvas_w * 0.45f) {
+                dl->AddLine(p0, p1, coast_col, 1.25f);
+            }
+        }
+    }
+
+    // FT8 / WSPR great-circle arcs + markers.
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const engine::MapContact* hovered_contact = nullptr;
+    float best_hover_dist = 14.0f;
+
+    for (const auto& c : snap.contacts) {
+        const ImU32 col = c.mode == "WSPR" ? IM_COL32(245, 166, 35, 220)
+                        : c.mode == "APRS" ? IM_COL32(52, 211, 153, 230)
+                                           : IM_COL32(56, 189, 248, 220);
+        if (snap.has_home && (c.mode == "FT8" || c.mode == "WSPR")) {
+            const auto chains =
+                engine::sampleGreatCirclePath(snap.home.lat, snap.home.lon, c.lat, c.lon, 24);
+            for (const auto& ch : chains) {
+                for (size_t i = 1; i < ch.size(); ++i) {
+                    const ImVec2 p0 = project(ch[i - 1].lat, ch[i - 1].lon);
+                    const ImVec2 p1 = project(ch[i].lat, ch[i].lon);
+                    if (std::fabs(p1.x - p0.x) < canvas_w * 0.45f) {
+                        dl->AddLine(p0, p1, col, 1.3f);
+                    }
+                }
+            }
+        }
+        const ImVec2 pt = project(c.lat, c.lon);
+        dl->AddCircleFilled(pt, 4.0f, col);
+        const float md = std::hypot(mouse.x - pt.x, mouse.y - pt.y);
+        if (hovered && md < best_hover_dist) {
+            best_hover_dist = md;
+            hovered_contact = &c;
+        }
+    }
+
+    // APRS tracks & station markers.
+    for (const auto& st : snap.aprs_stations) {
+        const ImU32 trk_col = IM_COL32(52, 211, 153, 200);
+        for (size_t i = 1; i < st.track.size(); ++i) {
+            const ImVec2 p0 = project(st.track[i - 1].lat, st.track[i - 1].lon);
+            const ImVec2 p1 = project(st.track[i].lat, st.track[i].lon);
+            if (std::fabs(p1.x - p0.x) < canvas_w * 0.45f) {
+                dl->AddLine(p0, p1, trk_col, 2.0f);
+            }
+        }
+        const ImVec2 pt = project(st.lat, st.lon);
+        dl->AddCircleFilled(pt, 5.0f, trk_col);
+        dl->AddText(ImVec2(pt.x + 7.0f, pt.y - 7.0f), trk_col, st.callsign.c_str());
+    }
+
+    // Home QTH marker.
+    if (snap.has_home) {
+        const ImVec2 hp = project(snap.home.lat, snap.home.lon);
+        dl->AddCircle(hp, 7.0f, IM_COL32(251, 191, 36, 255), 0, 2.0f);
+        dl->AddCircleFilled(hp, 3.0f, IM_COL32(251, 191, 36, 255));
+        dl->AddText(ImVec2(hp.x + 9.0f, hp.y - 7.0f), IM_COL32(251, 191, 36, 255),
+                    snap.home_grid.c_str());
+    }
+    dl->AddRect(origin, br, pal.u32_border, 4.0f);
+    dl->PopClipRect();
+
+    if (hovered_contact != nullptr) {
+        ImGui::BeginTooltip();
+        ImGui::Text("%s [%s] %s", hovered_contact->callsign.c_str(),
+                    hovered_contact->mode.c_str(), hovered_contact->grid.c_str());
+        if (!hovered_contact->dxcc_entity.empty()) {
+            ImGui::Text("DXCC Entity / Region: %s", hovered_contact->dxcc_entity.c_str());
+        }
+        ImGui::Text("%.0f km · %.0f deg · SNR %.1f dB", hovered_contact->distance_km,
+                    hovered_contact->bearing_deg, hovered_contact->snr_db);
+        ImGui::EndTooltip();
+    }
+
+    // Bottom split: Contacts table + APRS Stations / Weather / Messages.
+    if (ImGui::BeginTable("map_bottom_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextColored(pal.text_secondary, "%s (%zu)",
+                           tr("FT8 / WSPR / APRS Contacts", "通联与台站记录"), snap.contacts.size());
+        ImGui::BeginChild("map_contacts_list", ImVec2(0, -FLT_MIN), ImGuiChildFlags_Border);
+        for (auto it = snap.contacts.rbegin(); it != snap.contacts.rend(); ++it) {
+            ImGui::Text("[%s] %-10s %-6s %5.0f km %3.0f°  %s",
+                        it->mode.c_str(), it->callsign.c_str(), it->grid.c_str(),
+                        it->distance_km, it->bearing_deg, it->dxcc_entity.c_str());
+        }
+        ImGui::EndChild();
+
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextColored(pal.text_secondary, "%s (%zu / %zu)",
+                           tr("APRS Stations / Weather / Messages", "APRS 站点 / 气象 / 消息"),
+                           snap.aprs_stations.size(), snap.aprs_messages.size());
+        ImGui::BeginChild("map_aprs_list", ImVec2(0, -FLT_MIN), ImGuiChildFlags_Border);
+        for (const auto& st : snap.aprs_stations) {
+            ImGui::TextColored(pal.good, "%s (%s, %.0f km, %zu pts)",
+                               st.callsign.c_str(), st.grid.c_str(), st.distance_km, st.track.size());
+            if (st.weather.valid) {
+                ImGui::SameLine(0, 8);
+                ImGui::Text("WX %.1fC %d%% %.1fhPa",
+                            st.weather.has_temp_c ? st.weather.temp_c : 0.0,
+                            st.weather.has_humidity ? st.weather.humidity : 0,
+                            st.weather.has_pressure_hpa ? st.weather.pressure_hpa : 0.0);
+            }
+        }
+        if (!snap.aprs_messages.empty()) {
+            ImGui::Separator();
+            for (auto it = snap.aprs_messages.rbegin(); it != snap.aprs_messages.rend(); ++it) {
+                ImGui::TextWrapped("%s -> %s: %s", it->from.c_str(), it->to.c_str(),
+                                   it->text.c_str());
+            }
+        }
+        ImGui::EndChild();
+        ImGui::EndTable();
+    }
 }
 
 void DesktopApp::drawRdsTab()
@@ -4077,7 +4463,7 @@ void DesktopApp::drawAboutModal()
             row("[ / ]", tr("Step tune down / up", "按步进降频 / 升频"));
             row("Wheel", tr("Scroll over frequency to tune", "频率大屏滚轮调频"));
             row("F2 / M", tr("Audio capture / Mute monitor", "音频采集 / 静音监听"));
-            row("F5 / F6", tr("Band scan / WAV record", "波段扫描 / WAV 录音"));
+            row("F5 / F6", tr("Band scan / WAV & MP3 record", "波段扫描 / WAV & MP3 录音"));
             row("Ctrl+L", tr("Toggle Dark / Light theme", "切换深色 / 浅色主题"));
             row("Ctrl+G", tr("Toggle English / Chinese", "切换中英文界面"));
             ImGui::EndTable();
@@ -4139,13 +4525,18 @@ void DesktopApp::drawUi()
             drawDecoderTab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("RDS", nullptr, tabFlags(3))) {
+        if (ImGui::BeginTabItem(tr("Map", "通联地图"), nullptr, tabFlags(3))) {
             active_tab_ = 3;
+            drawMapTab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RDS", nullptr, tabFlags(4))) {
+            active_tab_ = 4;
             drawRdsTab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(tr("Advanced & Log", "高级与日志"), nullptr, tabFlags(4))) {
-            active_tab_ = 4;
+        if (ImGui::BeginTabItem(tr("Advanced & Log", "高级与日志"), nullptr, tabFlags(5))) {
+            active_tab_ = 5;
             drawAdvancedTab();
             ImGui::EndTabItem();
         }

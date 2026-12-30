@@ -44,6 +44,7 @@ private:
     void drawSpectrumTab();
     void drawScanTab();
     void drawDecoderTab();
+    void drawMapTab();
     void drawRdsTab();
     void drawAdvancedTab();
     void drawDecoderParameters(decode::DecoderMode mode);
@@ -216,6 +217,7 @@ private:
     float monitor_volume_ = 0.8f;
     bool monitor_enabled_ = true;
     char record_path_[512] = "tef-console-recording.wav";
+    int rec_format_index_ = 0; // 0=WAV, 1=MP3 128k, 2=MP3 192k
     bool rec_gate_enabled_ = false;
     int rec_gate_threshold_db_ = -40;
     float rec_gate_hold_sec_ = 0.5f;
@@ -227,14 +229,32 @@ private:
     bool ui_chinese_ = false;
     bool ui_light_ = false;
     float ui_scale_ = 1.0f;
-    int active_tab_ = 0; // 0=Spectrum, 1=Scan, 2=Decoders, 3=RDS, 4=Advanced
+    int active_tab_ = 0; // 0=Spectrum, 1=Scan, 2=Decoders, 3=Map, 4=RDS, 5=Advanced
     int requested_tab_ = -1;
     bool about_open_requested_ = false;
     bool decoder_auto_scroll_ = true;
     bool decoder_highlight_ = true;
-    bool decoder_auto_save_ = false;
-    int decoder_auto_save_sec_ = 60;
-    uint64_t last_auto_save_ms_ = 0;
+    int decoder_autosave_idx_ = 0; // 0=Off, 1=1m, 2=5m, 3=15m
+    char alert_keywords_buf_[256] = {};
+    bool navtex_urgent_alert_ = true;
+
+    // Offline radio map viewport & QTH state.
+    char map_qth_buf_[16] = "OM91";
+    float map_zoom_ = 1.0f;
+    float map_center_lon_ = 105.0f;
+    float map_center_lat_ = 25.0f;
+    bool map_show_grayline_ = true;
+    bool map_show_grid_ = true;
+
+    // WEFAX slant & UTC scheduler UI state.
+    bool wefax_auto_slant_ = true;
+    int wefax_manual_slant_ppm_ = 0;
+    char wefax_sched_name_[64] = "JMH Tokyo";
+    int wefax_sched_hour_ = 0;
+    int wefax_sched_min_ = 0;
+    int wefax_sched_dur_ = 15;
+    int wefax_sched_freq_khz_ = 7795;
+    uint64_t last_wefax_sched_poll_sec_ = 0;
 
     // Decoder parameter state.
     int cw_tone_hz_ = 700;

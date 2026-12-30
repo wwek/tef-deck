@@ -1,12 +1,12 @@
-name: TEF Deck CI
+name: TEF Deck Manual Build Check
 
+# Heavy multi-platform builds run on v* tags via release.yml.
+# This workflow is manual-only (workflow_dispatch) to conserve GitHub Actions quota.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: tef-deck-${{ github.workflow }}-${{ github.ref }}
+  group: tef-deck-manual-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

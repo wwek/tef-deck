@@ -15,6 +15,7 @@ build_dir="${TEF_CONSOLE_BUILD_DIR:-$repo_root/build/package-macos}"
 dist_dir="${TEF_CONSOLE_DIST_DIR:-$repo_root/dist}"
 do_build=1
 do_sign=1
+app_version="0.1.0"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -24,6 +25,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --dist)
             dist_dir="$2"
+            shift 2
+            ;;
+        --version)
+            app_version="$2"
             shift 2
             ;;
         --no-build)
@@ -94,16 +99,16 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     rm -rf "$iconset"
 fi
 
-cat > "$contents/Info.plist" <<'PLIST'
+cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>TEF668X Console</string>
+  <string>TEF Deck</string>
   <key>CFBundleDisplayName</key>
-  <string>TEF668X Console</string>
+  <string>TEF Deck</string>
   <key>CFBundleIdentifier</key>
   <string>cn.tefconsole.app</string>
   <key>CFBundleExecutable</key>
@@ -111,9 +116,9 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${app_version}</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${app_version}</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -121,7 +126,7 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>TEF668X Console captures radio audio for spectrum, waterfall and decoders.</string>
+  <string>TEF Deck captures radio audio for spectrum, waterfall and digital decoders.</string>
 </dict>
 </plist>
 PLIST

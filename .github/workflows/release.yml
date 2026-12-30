@@ -1,0 +1,255 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override for dry-run test builds (manual runs never publish a release)"
+        required: false
+        default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-24.04
+    outputs:
+      ver: ${{ steps.v.outputs.ver }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      should_publish: ${{ steps.v.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          INPUT_VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            ver="${tag#v}"
+            should_publish="true"
+          else
+            base=$(grep -m1 'project(' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+            ver="${INPUT_VER:-$base}"
+            ver="${ver#v}"
+            tag="v${ver}"
+            should_publish="false"
+          fi
+          if [[ "$ver" == *-* ]]; then
+            prerelease="true"
+          else
+            prerelease="false"
+          fi
+          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${should_publish}" >> "$GITHUB_OUTPUT"
+          echo "Resolved ver=${ver} tag=${tag} prerelease=${prerelease} publish=${should_publish}"
+
+  macos:
+    name: macOS arm64 (.zip)
+    needs: meta
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install cmake pkg-config sdl2-compat
+      - name: Build & test Release
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DTEF_DECK_VERSION="${{ needs.meta.outputs.ver }}"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+      - name: Package macOS bundle
+        run: |
+          bash scripts/package_macos.sh --no-build --build-dir build --dist dist \
+            --version "${{ needs.meta.outputs.ver }}"
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/TEF668X Console.app" \
+            "out/tef-deck-${{ needs.meta.outputs.ver }}-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: out/tef-deck-*-macos-arm64.zip
+
+  linux:
+    name: Linux x86_64 (.tar.gz)
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config libsdl2-dev libgl1-mesa-dev
+      - name: Build & test Release
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DTEF_DECK_VERSION="${{ needs.meta.outputs.ver }}"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+      - name: Package Linux archive
+        run: |
+          bash scripts/package_linux.sh --no-build --build-dir build --dist dist
+          mkdir -p out
+          cp dist/tef-console-linux-*.tar.gz \
+            "out/tef-deck-${{ needs.meta.outputs.ver }}-linux-x86_64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: out/tef-deck-*-linux-x86_64.tar.gz
+
+  windows:
+    name: Windows x64 (.zip)
+    needs: meta
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download SDL2 VC development package
+        shell: pwsh
+        run: |
+          $sdlVer = "2.30.10"
+          $zip = "$env:RUNNER_TEMP\SDL2-devel-$sdlVer-VC.zip"
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-$sdlVer/SDL2-devel-$sdlVer-VC.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\sdl2" -Force
+          $sdlRoot = "$env:RUNNER_TEMP\sdl2\SDL2-$sdlVer"
+          "SDL2_DIR=$sdlRoot\cmake" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SDL2_ROOT=$sdlRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build & test Release
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 `
+            -DSDL2_DIR="$env:SDL2_DIR" `
+            -DTEF_DECK_VERSION="${{ needs.meta.outputs.ver }}"
+          cmake --build build --config Release --parallel
+          Copy-Item "$env:SDL2_ROOT\lib\x64\SDL2.dll" -Destination "build\Release\SDL2.dll" -Force
+          ctest --test-dir build -C Release --output-on-failure
+      - name: Package Windows portable zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.meta.outputs.ver }}"
+          $stage = "dist\tef-deck-$ver-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build\Release\tef_console.exe" "$stage\tef-deck.exe"
+          Copy-Item "build\Release\tef_console_cli.exe" "$stage\tef-deck-cli.exe"
+          Copy-Item "$env:SDL2_ROOT\lib\x64\SDL2.dll" "$stage\SDL2.dll"
+          Copy-Item "README.md" "$stage\README.md"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+          New-Item -ItemType Directory -Force -Path "out" | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "out\tef-deck-$ver-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: out/tef-deck-*-windows-x64.zip
+
+  android:
+    name: Android arm64-v8a (.apk)
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 35 & NDK 27
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+      - name: Prepare optional release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.TEF_RELEASE_KEYSTORE_B64 }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "TEF_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Test, Lint & Build APK
+        env:
+          TEF_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.TEF_RELEASE_KEYSTORE_PASSWORD }}
+          TEF_RELEASE_KEY_ALIAS: ${{ secrets.TEF_RELEASE_KEY_ALIAS }}
+          TEF_RELEASE_KEY_PASSWORD: ${{ secrets.TEF_RELEASE_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease \
+            -PversionName="${{ needs.meta.outputs.ver }}" \
+            -PversionCode="${{ github.run_number }}" \
+            --no-daemon
+      - name: Package Android APK
+        run: |
+          mkdir -p out
+          apk=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "$apk" "out/tef-deck-${{ needs.meta.outputs.ver }}-android-arm64-v8a.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: out/tef-deck-*-android-arm64-v8a.apk
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, macos, linux, windows, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Build bilingual release notes from CHANGELOG
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          python3 scripts/extract_release_notes.py --tag "$TAG" --out release-notes.md
+          cat release-notes.md
+      - name: Upload checksum & notes artifacts (dry-run visibility)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-notes.md
+      - name: Create or update GitHub Release
+        if: needs.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            edit_flags=(--notes-file release-notes.md)
+            if [[ "$PRERELEASE" == "true" ]]; then
+              edit_flags+=(--prerelease)
+            else
+              edit_flags+=(--prerelease=false)
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${edit_flags[@]}"
+          else
+            flags=(--notes-file release-notes.md --title "TEF Deck $TAG")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          fi

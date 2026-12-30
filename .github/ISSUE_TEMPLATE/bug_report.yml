@@ -1,0 +1,71 @@
+name: Bug Report / 问题反馈
+description: Report a crash, protocol bug, UI issue, or build failure in TEF Deck
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing TEF Deck! Please include your platform, connection mode, and tuner firmware so we can reproduce quickly.
+        感谢测试 TEF Deck！请提供运行平台、连接方式与固件信息，方便我们快速定位复现。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 运行平台
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows (x64)
+        - Linux (x86_64 / arm64)
+        - Android 7.0–11 (API 24–30)
+        - Android 12–15+ (API 31–35+)
+        - Headless CLI
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection Mode / 连接方式
+      options:
+        - Local USB CDC / Serial (+ USB UAC Audio)
+        - XDR-GTK / xdrd TCP (Owner with password)
+        - XDR-GTK / xdrd TCP (Guest read-only)
+        - Offline / Standby (no hardware connected)
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: TEF Deck Version / 软件版本
+      placeholder: "e.g. v0.1.0 or commit SHA"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Tuner Hardware & Firmware / 硬件与固件版本
+      placeholder: "e.g. TEF6686 + wwek/tef6686-esp32-idf, PE5PVB v2.x, xdrd"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open TEF Deck and select ...
+        2. Connect via ...
+        3. Observed behavior vs expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (REDACT PASSWORDS!) / 日志与截图（请先脱敏密码）
+      description: Paste protocol logs or crash stack traces. Remove any private IPs or passwords before posting.
+      render: text

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report) / 安全漏洞私密报告
+    url: https://github.com/wwek/tef-deck/security/advisories/new
+    about: Report security issues privately via GitHub Security Advisories instead of public issues.
+  - name: Companion ESP32-S3 Firmware / 配套 ESP32-S3 固件仓
+    url: https://github.com/wwek/tef6686-esp32-idf/issues
+    about: Issues specific to ESP-IDF firmware, I2C wiring, USB descriptors, or tuner patches.

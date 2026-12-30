@@ -1,0 +1,39 @@
+name: Feature Request / 功能建议
+description: Propose a new feature, UX improvement, or decoder enhancement for TEF Deck
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: TEF Deck is strictly **receive-only (RX-Only)** and ships without built-in third-party public server directories.
+        注意：TEF Deck 严格定位为**纯接收（RX-Only）**控制台，且不内置第三方公网服务器列表。
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Target Scope / 涉及端
+      options:
+        - Shared Core (`core/`)
+        - Desktop App (macOS / Windows / Linux)
+        - Android App
+        - Desktop + Android (Cross-platform)
+        - CLI / Build / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Use Case / 场景与痛点
+      placeholder: Describe what you are trying to do while tuning/DXing and what is missing or awkward today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behavior / 期望行为
+      placeholder: Describe the desired workflow, protocol command, or UI behavior.
+    validations:
+      required: true

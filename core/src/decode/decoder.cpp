@@ -4279,14 +4279,13 @@ bool drmViterbiFac(const std::vector<float>& llr, uint8_t out_bits[72])
     return true;
 }
 
-std::vector<int> drmBitInterleaver(int xin)
+std::vector<int> drmBitInterleaver(int xin, int t = 21)
 {
     int s = 1;
     while (s < xin) {
         s <<= 1;
     }
     const int q = s / 4 - 1;
-    const int t = 21; // 4-QAM
     std::vector<int> perm(static_cast<size_t>(xin), 0);
     for (int i = 1; i < xin; ++i) {
         int value = (t * perm[static_cast<size_t>(i - 1)] + q) % s;
@@ -4375,6 +4374,110 @@ bool drmViterbiRateHalf(const std::vector<float>& llr, int data_bits, uint8_t* o
     return true;
 }
 
+bool drmViterbiSdc16Level(const std::vector<float>& llr, int data_bits, bool one_third,
+                          uint8_t* out_bits)
+{
+    const int steps = data_bits + 6;
+    constexpr int states = 64;
+    const float neg_inf = -1e30f;
+    float metric[states];
+    float next_metric[states];
+    std::vector<int> prev_state(static_cast<size_t>(steps * states), 0);
+    std::vector<uint8_t> dec_bit(static_cast<size_t>(steps * states), 0);
+    for (int s = 0; s < states; ++s) {
+        metric[s] = neg_inf;
+    }
+    metric[0] = 0.0f;
+    auto bit_at = [](int state, int bit) { return (state >> bit) & 1; };
+    size_t r = 0;
+    for (int i = 0; i < steps; ++i) {
+        for (int s = 0; s < states; ++s) {
+            next_metric[s] = neg_inf;
+            prev_state[static_cast<size_t>(i * states + s)] = 0;
+            dec_bit[static_cast<size_t>(i * states + s)] = 0;
+        }
+        float l0 = 0.0f;
+        float l1 = 0.0f;
+        float l2 = 0.0f;
+        bool has0 = false;
+        bool has1 = false;
+        bool has2 = false;
+        if (i < data_bits) {
+            if (one_third) {
+                if (r + 3 > llr.size()) return false;
+                l0 = llr[r];
+                l1 = llr[r + 1];
+                l2 = llr[r + 2];
+                r += 3;
+                has0 = has1 = has2 = true;
+            } else {
+                if (i % 2 == 0) {
+                    if (r + 2 > llr.size()) return false;
+                    l0 = llr[r];
+                    l1 = llr[r + 1];
+                    r += 2;
+                    has0 = has1 = true;
+                } else {
+                    if (r + 1 > llr.size()) return false;
+                    l0 = llr[r];
+                    ++r;
+                    has0 = true;
+                }
+            }
+        } else {
+            const int k = i - data_bits;
+            if (r + 2 > llr.size()) return false;
+            l0 = llr[r];
+            l1 = llr[r + 1];
+            r += 2;
+            has0 = has1 = true;
+            if (k == 0 || k == 3) {
+                if (r + 1 > llr.size()) return false;
+                l2 = llr[r];
+                ++r;
+                has2 = true;
+            }
+        }
+        for (int s = 0; s < states; ++s) {
+            if (metric[s] <= neg_inf * 0.5f) {
+                continue;
+            }
+            const int max_a = i >= data_bits ? 0 : 1;
+            for (int a = 0; a <= max_a; ++a) {
+                const int b0 = a ^ bit_at(s, 1) ^ bit_at(s, 2) ^ bit_at(s, 4) ^ bit_at(s, 5);
+                const int b1 = a ^ bit_at(s, 0) ^ bit_at(s, 1) ^ bit_at(s, 2) ^ bit_at(s, 5);
+                const int b2 = a ^ bit_at(s, 0) ^ bit_at(s, 3) ^ bit_at(s, 5);
+                float score = metric[s];
+                if (has0) score += b0 == 0 ? l0 : -l0;
+                if (has1) score += b1 == 0 ? l1 : -l1;
+                if (has2) score += b2 == 0 ? l2 : -l2;
+                const int ns = ((s << 1) & 0x3F) | a;
+                if (score > next_metric[ns]) {
+                    next_metric[ns] = score;
+                    prev_state[static_cast<size_t>(i * states + ns)] = s;
+                    dec_bit[static_cast<size_t>(i * states + ns)] = static_cast<uint8_t>(a);
+                }
+            }
+        }
+        for (int s = 0; s < states; ++s) {
+            metric[s] = next_metric[s];
+        }
+    }
+    if (r != llr.size()) {
+        return false;
+    }
+    int state = 0;
+    std::vector<uint8_t> decoded(static_cast<size_t>(steps), 0);
+    for (int i = steps - 1; i >= 0; --i) {
+        decoded[static_cast<size_t>(i)] = dec_bit[static_cast<size_t>(i * states + state)];
+        state = prev_state[static_cast<size_t>(i * states + state)];
+    }
+    for (int i = 0; i < data_bits; ++i) {
+        out_bits[i] = decoded[static_cast<size_t>(i)];
+    }
+    return true;
+}
+
 uint16_t drmCrc16(const uint8_t* bits, size_t count)
 {
     uint16_t crc = 0xFFFF;
@@ -4386,6 +4489,67 @@ uint16_t drmCrc16(const uint8_t* bits, size_t count)
         }
     }
     return static_cast<uint16_t>(~crc);
+}
+
+void drmParseSdcEntities(const uint8_t* data_bits, int data_bit_count,
+                         std::vector<DrmSdcEntity>& entities,
+                         std::vector<std::string>& labels)
+{
+    int bitpos = 0;
+    while (bitpos + 16 <= data_bit_count) {
+        bool any_one = false;
+        for (int i = bitpos; i < data_bit_count; ++i) {
+            if (data_bits[i]) {
+                any_one = true;
+                break;
+            }
+        }
+        if (!any_one) {
+            break;
+        }
+        int length = 0;
+        for (int i = 0; i < 7; ++i) {
+            length = (length << 1) | (data_bits[bitpos + i] ? 1 : 0);
+        }
+        const bool version = data_bits[bitpos + 7] != 0;
+        int type = 0;
+        for (int i = 0; i < 4; ++i) {
+            type = (type << 1) | (data_bits[bitpos + 8 + i] ? 1 : 0);
+        }
+        bitpos += 12;
+        const int body_bits_count = 4 + length * 8;
+        if (bitpos + body_bits_count > data_bit_count) {
+            break;
+        }
+        DrmSdcEntity entity;
+        entity.type = type;
+        entity.version = version;
+        entity.length = length;
+        entity.body_bits.reserve(static_cast<size_t>(body_bits_count));
+        for (int i = 0; i < body_bits_count; ++i) {
+            entity.body_bits.push_back(data_bits[bitpos + i] ? 1 : 0);
+        }
+        if (type == 1 && length > 0) {
+            std::string label;
+            for (int i = 0; i < length; ++i) {
+                int ch = 0;
+                for (int b = 0; b < 8; ++b) {
+                    ch = (ch << 1) | (data_bits[bitpos + 4 + i * 8 + b] ? 1 : 0);
+                }
+                if (ch != 0) {
+                    label.push_back(static_cast<char>(ch));
+                }
+            }
+            while (!label.empty() && (label.back() == ' ' || label.back() == '\0')) {
+                label.pop_back();
+            }
+            if (!label.empty()) {
+                labels.push_back(label);
+            }
+        }
+        entities.push_back(std::move(entity));
+        bitpos += body_bits_count;
+    }
 }
 
 } // namespace
@@ -4704,7 +4868,7 @@ void DrmDecoder::handleOfdmSymbol()
     if (s == 13) {
         decodeFacFrame();
         if (frame_identity_ >= 0 && (frame_identity_ == 0 || frame_identity_ == 3) &&
-            fac_info_.sdc_mode == 1 && fac_info_.spectrum_occupancy == 3) {
+            fac_info_.spectrum_occupancy == 3) {
             decodeSdcFrame();
         }
     }
@@ -4844,120 +5008,162 @@ void DrmDecoder::decodeSdcFrame()
         ++sdc_info_.crc_errors;
         return;
     }
-    std::vector<float> llr(644, 0.0f);
-    for (size_t i = 0; i < 322; ++i) {
-        llr[i * 2] = sdc_cells_[i].real();
-        llr[i * 2 + 1] = sdc_cells_[i].imag();
-    }
-    const std::vector<int> perm = drmBitInterleaver(644);
-    std::vector<float> v(644, 0.0f);
-    for (size_t i = 0; i < 644; ++i) {
-        v[static_cast<size_t>(perm[i])] = llr[i];
-    }
-    uint8_t decoded[316] = {};
-    if (!drmViterbiRateHalf(v, 316, decoded)) {
-        ++sdc_info_.crc_errors;
-        return;
-    }
-    uint16_t prbs = 0x1FF;
-    uint8_t bits[316] = {};
-    for (size_t i = 0; i < 316; ++i) {
-        const uint8_t p = drmNextPrbsBit(prbs);
-        bits[i] = static_cast<uint8_t>(decoded[i] ^ p);
-    }
-    int afs_index = 0;
-    for (int i = 0; i < 4; ++i) {
-        afs_index = (afs_index << 1) | (bits[i] ? 1 : 0);
-    }
-    uint16_t received_crc = 0;
-    for (int i = 0; i < 16; ++i) {
-        received_crc = static_cast<uint16_t>((received_crc << 1) | (bits[300 + i] ? 1u : 0u));
-    }
-    std::vector<uint8_t> crc_input;
-    crc_input.reserve(304);
-    crc_input.push_back(0);
-    crc_input.push_back(0);
-    crc_input.push_back(0);
-    crc_input.push_back(0);
-    for (int i = 0; i < 4; ++i) {
-        crc_input.push_back(bits[i]);
-    }
-    for (int i = 4; i < 300; ++i) {
-        crc_input.push_back(bits[i]);
-    }
-    const uint16_t expected_crc = drmCrc16(crc_input.data(), crc_input.size());
-    if (received_crc != expected_crc) {
-        ++sdc_info_.crc_errors;
-        return;
-    }
     DrmSdcInfo info;
-    info.valid = true;
-    info.afs_index = afs_index;
-    info.data.resize(37);
-    for (size_t i = 0; i < 37; ++i) {
-        uint8_t byte = 0;
-        for (int b = 0; b < 8; ++b) {
-            byte = static_cast<uint8_t>((byte << 1) | (bits[4 + i * 8 + static_cast<size_t>(b)] ? 1u : 0u));
+    const bool sdc16 = fac_info_.sdc_mode == 0;
+    if (!sdc16) {
+        std::vector<float> llr(644, 0.0f);
+        for (size_t i = 0; i < 322; ++i) {
+            llr[i * 2] = sdc_cells_[i].real();
+            llr[i * 2 + 1] = sdc_cells_[i].imag();
         }
-        info.data[i] = byte;
-    }
-    // Data entities are byte aligned: 12-bit header + 4-bit first field + length bytes.
-    const uint8_t* data_bits = bits + 4;
-    constexpr int data_bit_count = 37 * 8;
-    int bitpos = 0;
-    while (bitpos + 16 <= data_bit_count) {
-        bool any_one = false;
-        for (int i = bitpos; i < data_bit_count; ++i) {
-            if (data_bits[i]) {
-                any_one = true;
-                break;
-            }
+        const std::vector<int> perm = drmBitInterleaver(644);
+        std::vector<float> v(644, 0.0f);
+        for (size_t i = 0; i < 644; ++i) {
+            v[static_cast<size_t>(perm[i])] = llr[i];
         }
-        if (!any_one) {
-            break;
+        uint8_t decoded[316] = {};
+        if (!drmViterbiRateHalf(v, 316, decoded)) {
+            ++sdc_info_.crc_errors;
+            return;
         }
-        int length = 0;
-        for (int i = 0; i < 7; ++i) {
-            length = (length << 1) | (data_bits[bitpos + i] ? 1 : 0);
+        uint16_t prbs = 0x1FF;
+        uint8_t bits[316] = {};
+        for (size_t i = 0; i < 316; ++i) {
+            const uint8_t p = drmNextPrbsBit(prbs);
+            bits[i] = static_cast<uint8_t>(decoded[i] ^ p);
         }
-        const bool version = data_bits[bitpos + 7] != 0;
-        int type = 0;
+        int afs_index = 0;
         for (int i = 0; i < 4; ++i) {
-            type = (type << 1) | (data_bits[bitpos + 8 + i] ? 1 : 0);
+            afs_index = (afs_index << 1) | (bits[i] ? 1 : 0);
         }
-        bitpos += 12;
-        const int body_bits_count = 4 + length * 8;
-        if (bitpos + body_bits_count > data_bit_count) {
-            break;
+        uint16_t received_crc = 0;
+        for (int i = 0; i < 16; ++i) {
+            received_crc = static_cast<uint16_t>((received_crc << 1) | (bits[300 + i] ? 1u : 0u));
         }
-        DrmSdcEntity entity;
-        entity.type = type;
-        entity.version = version;
-        entity.length = length;
-        entity.body_bits.reserve(static_cast<size_t>(body_bits_count));
-        for (int i = 0; i < body_bits_count; ++i) {
-            entity.body_bits.push_back(data_bits[bitpos + i] ? 1 : 0);
+        std::vector<uint8_t> crc_input;
+        crc_input.reserve(304);
+        for (int i = 0; i < 4; ++i) crc_input.push_back(0);
+        for (int i = 0; i < 300; ++i) crc_input.push_back(bits[i]);
+        const uint16_t expected_crc = drmCrc16(crc_input.data(), crc_input.size());
+        if (received_crc != expected_crc) {
+            ++sdc_info_.crc_errors;
+            return;
         }
-        if (type == 1 && length > 0) {
-            std::string label;
-            for (int i = 0; i < length; ++i) {
-                int ch = 0;
-                for (int b = 0; b < 8; ++b) {
-                    ch = (ch << 1) | (data_bits[bitpos + 4 + i * 8 + b] ? 1 : 0);
-                }
-                if (ch != 0) {
-                    label.push_back(static_cast<char>(ch));
-                }
+        info.valid = true;
+        info.afs_index = afs_index;
+        info.data.resize(37);
+        for (size_t i = 0; i < 37; ++i) {
+            uint8_t byte = 0;
+            for (int b = 0; b < 8; ++b) {
+                byte = static_cast<uint8_t>((byte << 1) |
+                    (bits[4 + i * 8 + static_cast<size_t>(b)] ? 1u : 0u));
             }
-            while (!label.empty() && (label.back() == ' ' || label.back() == '\0')) {
-                label.pop_back();
-            }
-            if (!label.empty()) {
-                info.labels.push_back(label);
-            }
+            info.data[i] = byte;
         }
-        info.entities.push_back(std::move(entity));
-        bitpos += body_bits_count;
+        const uint8_t* data_bits = bits + 4;
+        drmParseSdcEntities(data_bits, 37 * 8, info.entities, info.labels);
+    } else {
+        // 16-QAM SDC mode 0: two levels (level 0 rate 1/3, level 1 rate 2/3).
+        std::vector<float> inter0(644, 0.0f);
+        std::vector<float> inter1(644, 0.0f);
+        const double a = 1.0 / std::sqrt(10.0);
+        const double re_levels[4] = {-3.0 * a, -1.0 * a, 1.0 * a, 3.0 * a};
+        const int re_i0[4] = {1, 0, 1, 0};
+        const int re_i1[4] = {1, 1, 0, 0};
+        const double im_levels[4] = {3.0 * a, 1.0 * a, -1.0 * a, -3.0 * a};
+        const int im_q0[4] = {0, 1, 0, 1};
+        const int im_q1[4] = {0, 0, 1, 1};
+        for (size_t m = 0; m < 322; ++m) {
+            const double r = sdc_cells_[m].real();
+            const double im = sdc_cells_[m].imag();
+            double re_metric[4];
+            double im_metric[4];
+            for (int j = 0; j < 4; ++j) {
+                const double dr = r - re_levels[j];
+                const double di = im - im_levels[j];
+                re_metric[j] = -dr * dr;
+                im_metric[j] = -di * di;
+            }
+            double i0_0 = -1e30;
+            double i0_1 = -1e30;
+            double i1_0 = -1e30;
+            double i1_1 = -1e30;
+            for (int j = 0; j < 4; ++j) {
+                if (re_i0[j] == 0) i0_0 = std::max(i0_0, re_metric[j]);
+                else i0_1 = std::max(i0_1, re_metric[j]);
+                if (re_i1[j] == 0) i1_0 = std::max(i1_0, re_metric[j]);
+                else i1_1 = std::max(i1_1, re_metric[j]);
+            }
+            double q0_0 = -1e30;
+            double q0_1 = -1e30;
+            double q1_0 = -1e30;
+            double q1_1 = -1e30;
+            for (int j = 0; j < 4; ++j) {
+                if (im_q0[j] == 0) q0_0 = std::max(q0_0, im_metric[j]);
+                else q0_1 = std::max(q0_1, im_metric[j]);
+                if (im_q1[j] == 0) q1_0 = std::max(q1_0, im_metric[j]);
+                else q1_1 = std::max(q1_1, im_metric[j]);
+            }
+            inter0[m * 2] = static_cast<float>(i0_0 - i0_1);
+            inter0[m * 2 + 1] = static_cast<float>(q0_0 - q0_1);
+            inter1[m * 2] = static_cast<float>(i1_0 - i1_1);
+            inter1[m * 2 + 1] = static_cast<float>(q1_0 - q1_1);
+        }
+        const std::vector<int> perm0 = drmBitInterleaver(644, 13);
+        const std::vector<int> perm1 = drmBitInterleaver(644, 21);
+        std::vector<float> v0(644, 0.0f);
+        std::vector<float> v1(644, 0.0f);
+        for (size_t i = 0; i < 644; ++i) {
+            v0[static_cast<size_t>(perm0[i])] = inter0[i];
+            v1[static_cast<size_t>(perm1[i])] = inter1[i];
+        }
+        uint8_t l0[210] = {};
+        uint8_t l1[420] = {};
+        if (!drmViterbiSdc16Level(v0, 210, true, l0) ||
+            !drmViterbiSdc16Level(v1, 420, false, l1)) {
+            ++sdc_info_.crc_errors;
+            return;
+        }
+        uint8_t scrambled[630] = {};
+        for (int i = 0; i < 210; ++i) scrambled[i] = l0[i];
+        for (int i = 0; i < 420; ++i) scrambled[210 + i] = l1[i];
+        uint16_t prbs = 0x1FF;
+        uint8_t bits[630] = {};
+        for (size_t i = 0; i < 630; ++i) {
+            const uint8_t p = drmNextPrbsBit(prbs);
+            bits[i] = static_cast<uint8_t>(scrambled[i] ^ p);
+        }
+        int afs_index = 0;
+        for (int i = 0; i < 4; ++i) {
+            afs_index = (afs_index << 1) | (bits[i] ? 1 : 0);
+        }
+        uint16_t received_crc = 0;
+        for (int i = 0; i < 16; ++i) {
+            received_crc = static_cast<uint16_t>((received_crc << 1) |
+                (bits[612 + i] ? 1u : 0u));
+        }
+        std::vector<uint8_t> crc_input;
+        crc_input.reserve(616);
+        for (int i = 0; i < 4; ++i) crc_input.push_back(0);
+        for (int i = 0; i < 612; ++i) crc_input.push_back(bits[i]);
+        const uint16_t expected_crc = drmCrc16(crc_input.data(), crc_input.size());
+        if (received_crc != expected_crc) {
+            ++sdc_info_.crc_errors;
+            return;
+        }
+        info.valid = true;
+        info.afs_index = afs_index;
+        info.data.resize(76);
+        for (size_t i = 0; i < 76; ++i) {
+            uint8_t byte = 0;
+            for (int b = 0; b < 8; ++b) {
+                byte = static_cast<uint8_t>((byte << 1) |
+                    (bits[4 + i * 8 + static_cast<size_t>(b)] ? 1u : 0u));
+            }
+            info.data[i] = byte;
+        }
+        const uint8_t* data_bits = bits + 4;
+        drmParseSdcEntities(data_bits, 76 * 8, info.entities, info.labels);
     }
     info.blocks_decoded = sdc_info_.blocks_decoded + 1;
     info.crc_errors = sdc_info_.crc_errors;

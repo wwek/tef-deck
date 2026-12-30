@@ -1515,7 +1515,7 @@ void testDrmFacDecode()
         *b1 = a ^ (state & 1) ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
               ((state >> 5) & 1);
     };
-    auto make_fac_cells = [&](int identity) {
+    auto make_fac_cells = [&](int identity, int sdc_mode) {
         std::vector<int> data;
         auto push_bits = [&](uint32_t value, int count) {
             for (int i = count - 1; i >= 0; --i) {
@@ -1528,7 +1528,7 @@ void testDrmFacDecode()
         push_bits(3, 3);
         push_bits(1, 1);
         push_bits(1, 2);
-        push_bits(1, 1);  // SDC mode 1 = 4-QAM rate 1/2
+        push_bits(static_cast<uint32_t>(sdc_mode), 1);
         push_bits(4, 4);
         push_bits(0, 3);
         push_bits(0, 1);
@@ -1664,6 +1664,128 @@ void testDrmFacDecode()
         }
         return cells;
     };
+    auto make_sdc16_cells = [&]() {
+        std::vector<int> data_bits;
+        auto push = [&](uint32_t value, int count) {
+            for (int i = count - 1; i >= 0; --i) {
+                data_bits.push_back(static_cast<int>((value >> i) & 1u));
+            }
+        };
+        push(9, 7);
+        push(0, 1);
+        push(0, 4);
+        push(0, 2);
+        push(1, 2);
+        push(100, 12);
+        push(200, 12);
+        push(0, 12);
+        push(50, 12);
+        push(10, 12);
+        push(0, 12);
+        push(6, 7);
+        push(0, 1);
+        push(1, 4);
+        push(1, 2);
+        push(0, 2);
+        const char* label = "DRM16";
+        for (int i = 0; i < 6; ++i) {
+            push(i < 5 ? static_cast<uint32_t>(label[i]) : 0u, 8);
+        }
+        data_bits.resize(76 * 8, 0);
+        std::vector<int> crc_bits = {0, 0, 0, 0, 0, 1, 0, 1}; // AFS index 5
+        crc_bits.insert(crc_bits.end(), data_bits.begin(), data_bits.end());
+        const unsigned crc = crc16(crc_bits);
+        std::vector<int> block = {0, 1, 0, 1}; // AFS = 5 (4 bits)
+        block.insert(block.end(), data_bits.begin(), data_bits.end());
+        for (int i = 15; i >= 0; --i) {
+            block.push_back(static_cast<int>((crc >> i) & 1u));
+        }
+        block.resize(630, 0); // AFS4 + 76-byte data + CRC16 + 2 padding bits
+        check(block.size() == 630, "DRM SDC 16QAM block length", std::to_string(block.size()));
+        uint16_t prbs = 0x1FF;
+        std::vector<int> scrambled(630);
+        for (int i = 0; i < 630; ++i) {
+            scrambled[static_cast<size_t>(i)] = block[static_cast<size_t>(i)] ^ next_prbs(prbs);
+        }
+        auto encode_level = [&](const std::vector<int>& x, bool one_third) {
+            std::vector<int> out;
+            int state = 0;
+            const int data_bits_count = static_cast<int>(x.size());
+            for (int i = 0; i < data_bits_count + 6; ++i) {
+                const int a = i < data_bits_count ? x[static_cast<size_t>(i)] : 0;
+                const int b0 = a ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
+                               ((state >> 4) & 1) ^ ((state >> 5) & 1);
+                const int b1 = a ^ (state & 1) ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
+                               ((state >> 5) & 1);
+                const int b2 = a ^ (state & 1) ^ ((state >> 3) & 1) ^ ((state >> 5) & 1);
+                state = ((state << 1) & 0x3F) | a;
+                if (i < data_bits_count) {
+                    if (one_third) {
+                        out.push_back(b0);
+                        out.push_back(b1);
+                        out.push_back(b2);
+                    } else if (i % 2 == 0) {
+                        out.push_back(b0);
+                        out.push_back(b1);
+                    } else {
+                        out.push_back(b0);
+                    }
+                } else {
+                    const int k = i - data_bits_count;
+                    out.push_back(b0);
+                    out.push_back(b1);
+                    if (k == 0 || k == 3) out.push_back(b2);
+                }
+            }
+            return out;
+        };
+        std::vector<int> x0(scrambled.begin(), scrambled.begin() + 210);
+        std::vector<int> x1(scrambled.begin() + 210, scrambled.end());
+        std::vector<int> enc0 = encode_level(x0, true);
+        std::vector<int> enc1 = encode_level(x1, false);
+        check(enc0.size() == 644 && enc1.size() == 644,
+              "DRM SDC 16QAM coded lengths",
+              std::to_string(enc0.size()) + "/" + std::to_string(enc1.size()));
+        auto interleave = [](const std::vector<int>& enc, int t) {
+            int s = 1;
+            while (s < 644) s <<= 1;
+            const int q = s / 4 - 1;
+            std::vector<int> perm(644, 0);
+            for (int i = 1; i < 644; ++i) {
+                int v = (t * perm[static_cast<size_t>(i - 1)] + q) % s;
+                while (v >= 644) v = (t * v + q) % s;
+                perm[static_cast<size_t>(i)] = v;
+            }
+            std::vector<int> out(644, 0);
+            for (int i = 0; i < 644; ++i) {
+                out[static_cast<size_t>(i)] =
+                    enc[static_cast<size_t>(perm[static_cast<size_t>(i)])];
+            }
+            return out;
+        };
+        const std::vector<int> y0 = interleave(enc0, 13);
+        const std::vector<int> y1 = interleave(enc1, 21);
+        std::vector<std::complex<float>> cells;
+        const double a = 1.0 / std::sqrt(10.0);
+        for (int m = 0; m < 322; ++m) {
+            const int i0 = y0[static_cast<size_t>(m * 2)];
+            const int i1 = y1[static_cast<size_t>(m * 2)];
+            const int q0 = y0[static_cast<size_t>(m * 2 + 1)];
+            const int q1 = y1[static_cast<size_t>(m * 2 + 1)];
+            double re = 0.0;
+            if (i0 == 1 && i1 == 1) re = -3.0 * a;
+            else if (i0 == 0 && i1 == 1) re = -1.0 * a;
+            else if (i0 == 1 && i1 == 0) re = 1.0 * a;
+            else re = 3.0 * a;
+            double im = 0.0;
+            if (q0 == 0 && q1 == 0) im = 3.0 * a;
+            else if (q0 == 1 && q1 == 0) im = 1.0 * a;
+            else if (q0 == 0 && q1 == 1) im = -1.0 * a;
+            else im = -3.0 * a;
+            cells.emplace_back(static_cast<float>(re), static_cast<float>(im));
+        }
+        return cells;
+    };
     static const int fac_lists[12][6] = {
         {13, 25, 43, 55, 67, 0}, {15, 27, 45, 57, 69, 0},
         {17, 29, 47, 59, 71, 0}, {19, 31, 49, 61, 73, 0},
@@ -1675,11 +1797,14 @@ void testDrmFacDecode()
     static const int fac_counts[12] = {5, 5, 5, 5, 6, 6, 6, 6, 6, 5, 5, 5};
     const std::vector<std::complex<float>> sdc_cells = make_sdc_cells();
     check(sdc_cells.size() == 322, "DRM SDC cell count", std::to_string(sdc_cells.size()));
-    // Generate 6 transmission frames (2 super frames) at 48 kHz IQ.
+    const std::vector<std::complex<float>> sdc16_cells = make_sdc16_cells();
+    check(sdc16_cells.size() == 322, "DRM SDC 16QAM cell count",
+          std::to_string(sdc16_cells.size()));
+    // Generate 9 transmission frames (3 super frames) at 48 kHz IQ.
     const size_t body = 1024;
     const size_t guard = 256;
     const size_t symbol = body + guard;
-    const int frames = 6;
+    const int frames = 9;
     std::vector<float> iq(static_cast<size_t>(frames) * 15 * symbol * 2);
     const float scale = 64.0f;
     auto msc_value = [](size_t idx) {
@@ -1691,7 +1816,10 @@ void testDrmFacDecode()
     for (int f = 0; f < frames; ++f) {
         const int identity = f % 3 == 0 ? 0 : (f % 3 == 1 ? 1 : 2);
         if (identity == 0) msc_tx_index = 0;
-        const std::vector<std::complex<float>> fac_cells = make_fac_cells(identity);
+        const bool mode16 = (f >= 6);
+        const std::vector<std::complex<float>> fac_cells =
+            make_fac_cells(identity, mode16 ? 0 : 1);
+        const auto& sdc_cells_frame = mode16 ? sdc16_cells : sdc_cells;
         const bool has_sdc = (identity == 0);
         size_t fac_index = 0;
         for (int s = 0; s < 15; ++s) {
@@ -1717,8 +1845,9 @@ void testDrmFacDecode()
                 for (int k = -103; k <= 103; ++k) {
                     std::complex<double> dummy;
                     if (k == 0 || pilot_at(s, k, &dummy)) continue;
-                    if (idx < sdc_cells.size()) {
-                        bins[static_cast<size_t>((k + 1024) % 1024)] = sdc_cells[idx] * scale;
+                    if (idx < sdc_cells_frame.size()) {
+                        bins[static_cast<size_t>((k + 1024) % 1024)] =
+                            sdc_cells_frame[idx] * scale;
                     }
                     ++idx;
                 }
@@ -1768,7 +1897,8 @@ void testDrmFacDecode()
     }
     decode::DrmDecoder drm;
     drm.setSourceMode(decode::DrmSourceMode::IqStereo);
-    drm.processStereo(iq.data(), iq.size() / 2, 48000);
+    const size_t first_frames = 6 * 15 * symbol;
+    drm.processStereo(iq.data(), first_frames, 48000);
     const auto& fac = drm.facInfo();
     check(drm.ofdmLocked() && drm.facValid() && fac.frames_decoded >= 1 &&
               fac.crc_errors == 0 && fac.base_layer && fac.spectrum_occupancy == 3 &&
@@ -1839,6 +1969,27 @@ void testDrmFacDecode()
               " frames=" + std::to_string(msc.frames.size()) +
               " per_frame=" + std::to_string(msc.cells_per_frame) +
               " superframes=" + std::to_string(msc.superframes_decoded) +
+              " status=" + drm.status().status);
+    // Third super frame carries 16-QAM SDC mode 0 (76-byte data field).
+    const size_t second_frames = 3 * 15 * symbol;
+    drm.processStereo(iq.data() + first_frames * 2, second_frames, 48000);
+    const auto& sdc2 = drm.sdcInfo();
+    bool has_drm16 = false;
+    for (const auto& label2 : sdc2.labels) {
+        if (label2 == "DRM16") has_drm16 = true;
+    }
+    check(drm.sdcValid() && sdc2.data.size() == 76 && sdc2.blocks_decoded >= 2 &&
+              sdc2.crc_errors == 0 && sdc2.afs_index == 5 && has_drm16 &&
+              sdc2.entities.size() >= 2 && sdc2.entities[0].type == 0 &&
+              sdc2.entities[1].type == 1 && sdc2.entities[1].length == 6 &&
+              drm.mscInfo().superframes_decoded >= 2,
+          "DRM SDC 16-QAM mode 0 decode (2-level rate 1/3 + 2/3 + CRC16)",
+          "valid=" + std::to_string(sdc2.valid) +
+              " data=" + std::to_string(sdc2.data.size()) +
+              " blocks=" + std::to_string(sdc2.blocks_decoded) +
+              " crc_err=" + std::to_string(sdc2.crc_errors) +
+              " afs=" + std::to_string(sdc2.afs_index) +
+              " labels=" + std::to_string(sdc2.labels.size()) +
               " status=" + drm.status().status);
 }
 

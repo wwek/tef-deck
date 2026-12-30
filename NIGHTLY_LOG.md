@@ -287,6 +287,15 @@
   `mscValid()`/`mscInfo()` with status `MSC ok`; extended synthetic super
   frame test with distinct MSC cell values verifying counts and
   deinterleaving correlation. Desktop ctest 2/2 pass; Android debug/release
-  builds + APK smoke pass. Next: DRM30 16-QAM SDC mode 0 + MSC multilevel
-  demapping/Viterbi + AAC/HE-AAC audio decode; Phase 6 hardware validation
-  still requires human device testing.
+  builds + APK smoke pass.
+- 2026-12-30 slot 37: DRM30 Mode B SDC mode 0 (16-QAM, R0=1/3 R1=2/3,
+  76-byte data field): added 16-QAM soft demapper (figure 29 mapping),
+  two-level deinterleavers (t0=13/t1=21, xin=644), tail-punctured K=7
+  Viterbi decoders (rp=2 patterns with B2 at tail positions 0/3) for both
+  rate-1/3 and rate-2/3 levels, 630-bit energy-dispersal descramble, CRC-16
+  and shared SDC data-entity/label parser refactor. Extended synthetic
+  multi-superframe test with a third super-frame carrying 16-QAM SDC
+  ("DRM16" label, AFS=5), verifying 76-byte field and entity parsing;
+  desktop ctest 2/2 pass, Android debug/release builds + APK smoke pass.
+  Next: DRM30 MSC multilevel demapping/Viterbi + AAC/HE-AAC audio decode;
+  Phase 6 hardware validation still requires human device testing.

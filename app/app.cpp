@@ -1462,13 +1462,25 @@ void DesktopApp::pollEngine()
             if (ev.entry.auto_save_image) {
                 const decode::WefaxImage& img = engine_.decoders().wefaxImage();
                 if (img.width > 0 && img.lines > 0) {
-                    const std::string png_name =
+                    const std::string base_name =
                         "wefax-sched-" + std::to_string(now_utc_sec) + ".png";
+                    std::string png_path = base_name;
+                    if (!ev.entry.save_dir.empty()) {
+                        png_path = ev.entry.save_dir;
+                        if (png_path.back() != '/' && png_path.back() != '\\') {
+                            png_path.push_back('/');
+                        }
+                        png_path += base_name;
+                    }
                     std::string save_err;
-                    if (engine::saveWefaxImagePng(img, png_name, &save_err)) {
+                    if (engine::saveWefaxImagePng(img, png_path, &save_err)) {
                         status_message_ =
                             std::string(tr("WEFAX scheduled image saved: ", "WEFAX 定时图像已保存: ")) +
-                            png_name;
+                            png_path;
+                    } else {
+                        status_message_ =
+                            std::string(tr("WEFAX scheduled save failed: ", "WEFAX 定时保存失败: ")) +
+                            save_err;
                     }
                 }
             }

@@ -29,7 +29,7 @@ Releases are grouped by capability so radio operators can see what changed at a 
 ### Digital Decoders, Audio & Offline Radio Map
 - **Offline Radio Contact & APRS Map** (Desktop & Android): Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + great-circle FT8/WSPR arcs + APRS station trails, weather, and messages using standard `DXCC Entity / Region` terminology.
 - **Unified Decode Log Exporter & Alerts**: One-click structured **TXT / CSV (RFC 4180 + spreadsheet formula-injection safe) / JSON** export, non-blocking background auto-save (`Off / 1m / 5m / 15m`), custom case-insensitive keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
-- **Zero-Dependency MP3 Recording**: Direct streaming **MP3 (128 / 192 kbps CBR)** recording alongside lossless **WAV PCM16** (and WAV-to-MP3 transcoding) via vendored LGPL-2.1 `shine`.
+- **Zero-Dependency MP3 Recording**: Direct streaming **MP3 (128 / 192 kbps CBR)** recording alongside lossless **WAV PCM16** (and WAV-to-MP3 transcoding) via vendored LGPL-2.0 `shine`.
 - **WEFAX Auto-Slant Correction & UTC Scheduler**: Automatic horizontal correlation slant estimation + manual PPM fine-tuning, zero-dependency grayscale PNG export, and midnight-safe UTC reception scheduling.
 - **Audio-Only Mode & Decoder Parameter Guide**: Documented standalone 3.5 mm Line-In / USB sound card workflow (no serial mod required) and per-decoder recommended demod/bandwidth/level settings across all 5 READMEs and `docs/CAPABILITIES*.md`.
 

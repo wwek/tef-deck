@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +32,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -83,14 +87,19 @@ fun RadioMapCard(
     service: TefSessionService?,
     onFeedback: (String, Boolean) -> Unit,
 ) {
-    val coastlines = remember { CoastlineCache.get() }
+    var coastlines by remember { mutableStateOf<List<CoastlinePoly>>(emptyList()) }
     var mapJson by remember { mutableStateOf(JSONObject()) }
     var qthInput by remember { mutableStateOf("OM91") }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        coastlines = withContext(Dispatchers.Default) { CoastlineCache.get() }
+    }
 
     LaunchedEffect(service) {
         while (true) {
             if (service != null) {
-                val snap = service.mapSnapshot()
+                val snap = withContext(Dispatchers.Default) { service.mapSnapshot() }
                 if (snap.length() > 0) {
                     mapJson = snap
                 }
@@ -274,20 +283,33 @@ fun RadioMapCard(
             SecondaryButton(
                 text = stringResource(R.string.map_set_qth),
                 onClick = {
-                    val ok = service?.setHomeGrid(qthInput) == true
-                    onFeedback(
-                        if (ok) "QTH -> $qthInput" else "Invalid Maidenhead grid (e.g. OM91)",
-                        !ok,
-                    )
-                    if (ok) mapJson = service?.mapSnapshot() ?: mapJson
+                    val targetGrid = qthInput
+                    scope.launch {
+                        val ok = withContext(Dispatchers.Default) {
+                            service?.setHomeGrid(targetGrid) == true
+                        }
+                        onFeedback(
+                            if (ok) "QTH -> $targetGrid" else "Invalid Maidenhead grid (e.g. OM91)",
+                            !ok,
+                        )
+                        if (ok && service != null) {
+                            val snap = withContext(Dispatchers.Default) { service.mapSnapshot() }
+                            if (snap.length() > 0) mapJson = snap
+                        }
+                    }
                 },
                 height = 38.dp,
             )
             SubtleButton(
                 text = stringResource(R.string.action_clear),
                 onClick = {
-                    service?.clearRadioMap()
-                    mapJson = service?.mapSnapshot() ?: JSONObject()
+                    scope.launch {
+                        val snap = withContext(Dispatchers.Default) {
+                            service?.clearRadioMap()
+                            service?.mapSnapshot() ?: JSONObject()
+                        }
+                        mapJson = snap
+                    }
                 },
             )
         }

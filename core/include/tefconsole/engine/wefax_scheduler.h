@@ -68,6 +68,7 @@ private:
     uint64_t next_id_ = 1;
     bool active_ = false;
     std::string active_id_;
+    WefaxScheduleEntry active_entry_;
     uint64_t active_window_start_sec_ = 0;
     uint64_t last_completed_window_sec_ = 0;
     std::string last_completed_id_;

@@ -1,6 +1,7 @@
 #include "tefconsole/engine/wefax_scheduler.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -12,18 +13,17 @@ namespace {
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len)
 {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init) {
+    static const std::array<uint32_t, 256> table = []() {
+        std::array<uint32_t, 256> t {};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) {
                 c = (c & 1U) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
             }
-            table[i] = c;
+            t[i] = c;
         }
-        init = true;
-    }
+        return t;
+    }();
     uint32_t c = crc ^ 0xFFFFFFFFU;
     for (size_t i = 0; i < len; ++i) {
         c = table[(c ^ data[i]) & 0xFFU] ^ (c >> 8);
@@ -274,12 +274,13 @@ WefaxScheduleEvent WefaxScheduler::tick(uint64_t utc_epoch_sec)
             if (it != entries_.end()) {
                 ev.entry = *it;
             } else {
-                ev.entry.id = active_id_;
+                ev.entry = active_entry_;
             }
             last_completed_id_ = active_id_;
             last_completed_window_sec_ = active_window_start_sec_;
             active_ = false;
             active_id_.clear();
+            active_entry_ = WefaxScheduleEntry {};
             active_window_start_sec_ = 0;
             return ev;
         }
@@ -298,6 +299,7 @@ WefaxScheduleEvent WefaxScheduler::tick(uint64_t utc_epoch_sec)
             }
             active_ = true;
             active_id_ = e.id;
+            active_entry_ = e;
             active_window_start_sec_ = win_start;
             ev.type = WefaxScheduleEventType::Start;
             ev.entry = e;

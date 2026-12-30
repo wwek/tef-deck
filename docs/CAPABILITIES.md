@@ -48,7 +48,7 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 
 ### Audio-Only Mode & Extras
 - **Audio-Only Mode**: Works with any standalone TEF6686 / shortwave / VHF receiver via 3.5 mm Line-In or USB sound card (no serial/XDR connection required).
-- **Recording Formats**: Lossless **WAV (PCM16 48 kHz)** or **MP3 (128 / 192 kbps CBR)** via vendored LGPL-2.1 `shine` (zero external DLLs/dylibs).
+- **Recording Formats**: Lossless **WAV (PCM16 48 kHz)** or **MP3 (128 / 192 kbps CBR)** via vendored LGPL-2.0 `shine` (zero external DLLs/dylibs).
 - **Offline Radio Map**: Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + FT8/WSPR great-circle arcs + APRS trails/weather/messages (`DXCC Entity / Region` terminology).
 - **Decode Log Export & Alerts**: Structured **TXT / CSV (RFC 4180 + formula-injection safe) / JSON** export, background periodic auto-save (`Off / 1m / 5m / 15m`), custom keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
 

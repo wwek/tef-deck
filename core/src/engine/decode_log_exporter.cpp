@@ -4,6 +4,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -13,7 +14,12 @@
 #include <fstream>
 #include <sstream>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -90,26 +96,42 @@ std::string formatUtcIso8601(uint64_t utc_ms)
 
 std::string escapeCsvFieldSafe(const std::string& raw)
 {
-    // Strip NUL bytes defensively.
+    // Strip NUL bytes and normalize CRLF / lone CR to LF before formula inspection
+    // so leading \r\n= or \n= payloads can never bypass protection.
     std::string val;
     val.reserve(raw.size() + 2);
-    for (char ch : raw) {
-        if (ch != '\0') {
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const char ch = raw[i];
+        if (ch == '\0') {
+            continue;
+        }
+        if (ch == '\r') {
+            if (i + 1 < raw.size() && raw[i + 1] == '\n') {
+                ++i;
+            }
+            val.push_back('\n');
+        } else {
             val.push_back(ch);
         }
     }
 
-    // Spreadsheet formula injection defense (OWASP): prefix leading =, +, -, @, \t, \r
-    // (either at position 0 or after leading spaces) with a single quote.
-    auto isFormulaTrigger = [](char c) {
-        return c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r';
+    // Spreadsheet formula injection defense (OWASP): prefix leading =, +, -, @, \t, \r, \n
+    // or any leading whitespace sequence followed by =, +, -, @ with a single quote.
+    auto isDirectTrigger = [](char c) {
+        return c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r' || c == '\n';
     };
-    size_t first_non_space = 0;
-    while (first_non_space < val.size() && val[first_non_space] == ' ') {
-        ++first_non_space;
+    auto isFormulaChar = [](char c) {
+        return c == '=' || c == '+' || c == '-' || c == '@';
+    };
+    size_t first_non_ws = 0;
+    while (first_non_ws < val.size() &&
+           (val[first_non_ws] == ' ' || val[first_non_ws] == '\t' ||
+            val[first_non_ws] == '\r' || val[first_non_ws] == '\n')) {
+        ++first_non_ws;
     }
-    if (!val.empty() && (isFormulaTrigger(val[0]) ||
-                         (first_non_space < val.size() && isFormulaTrigger(val[first_non_space])))) {
+    if (!val.empty() &&
+        (isDirectTrigger(val[0]) ||
+         (first_non_ws < val.size() && isFormulaChar(val[first_non_ws])))) {
         val.insert(val.begin(), '\'');
     }
 
@@ -240,23 +262,27 @@ std::string exportDecodeLogsCsv(const std::vector<DecodeLogEntry>& entries)
 
 std::string exportDecodeLogsJson(const std::vector<DecodeLogEntry>& entries)
 {
-    json arr = json::array();
-    for (const auto& e : entries) {
-        json obj;
-        obj["id"] = e.id;
-        obj["utc_ms"] = e.utc_ms;
-        obj["utc"] = e.utc_iso;
-        obj["mode"] = e.mode;
-        obj["freq_hz"] = e.freq_hz;
-        obj["callsign"] = e.callsign;
-        obj["grid"] = e.grid;
-        obj["dxcc_entity"] = e.dxcc_entity;
-        obj["alert"] = e.alert_hit;
-        obj["alert_reason"] = e.alert_reason;
-        obj["text"] = e.text;
-        arr.push_back(std::move(obj));
+    try {
+        json arr = json::array();
+        for (const auto& e : entries) {
+            json obj;
+            obj["id"] = e.id;
+            obj["utc_ms"] = e.utc_ms;
+            obj["utc"] = e.utc_iso;
+            obj["mode"] = e.mode;
+            obj["freq_hz"] = e.freq_hz;
+            obj["callsign"] = e.callsign;
+            obj["grid"] = e.grid;
+            obj["dxcc_entity"] = e.dxcc_entity;
+            obj["alert"] = e.alert_hit;
+            obj["alert_reason"] = e.alert_reason;
+            obj["text"] = e.text;
+            arr.push_back(std::move(obj));
+        }
+        return arr.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+    } catch (...) {
+        return "[]\n";
     }
-    return arr.dump(2) + "\n";
 }
 
 std::string exportDecodeLogs(const std::vector<DecodeLogEntry>& entries, DecodeExportFormat format)
@@ -279,7 +305,8 @@ bool writeTextFileAtomic(const std::string& path, const std::string& content,
         if (out_error) *out_error = "empty output path";
         return false;
     }
-    const std::string tmp = path + ".tmp";
+    static std::atomic<uint64_t> tmp_seq {1};
+    const std::string tmp = path + ".tmp." + std::to_string(tmp_seq.fetch_add(1));
 #ifdef _WIN32
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -293,10 +320,9 @@ bool writeTextFileAtomic(const std::string& path, const std::string& content,
             return false;
         }
     }
-    std::remove(path.c_str());
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         std::remove(tmp.c_str());
-        if (out_error) *out_error = "rename failed";
+        if (out_error) *out_error = "MoveFileExA failed";
         return false;
     }
     return true;

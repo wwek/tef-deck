@@ -517,8 +517,9 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     session->spectrum.setSampleRate(48000.0f);
     session->spectrum.process(session->mono.data(), session->mono.size());
     session->decoders.processStereo(captured.data(), captured_frames, 48000);
-    if (session->recorder.isRecording()) {
-        (void)session->recorder.writeFrames(captured.data(), captured_frames);
+    if (session->recorder.isRecording() &&
+        !session->recorder.writeFrames(captured.data(), captured_frames)) {
+        (void)session->recorder.stop();
     }
 
     // Ingest new structured decode events into offline radio map & decode log exporter.
@@ -552,8 +553,15 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
         session->seen_aprs_frames = aprs_ok;
         const auto& pkt = session->decoders.aprs().lastPacket();
         session->radio_map.ingestAprs(pkt, freq_hz, now_ms);
+        std::string grid;
+        if (pkt.has_position) {
+            grid = tefconsole::engine::latLonToMaidenhead(pkt.position.lat, pkt.position.lon, 6);
+        } else if (pkt.has_object) {
+            grid = tefconsole::engine::latLonToMaidenhead(
+                pkt.object.position.lat, pkt.object.position.lon, 6);
+        }
         session->decode_logs.addEntry("APRS", freq_hz, pkt.src + ">" + pkt.dest + ":" + pkt.info,
-                                      pkt.src, "", 0, now_ms);
+                                      pkt.src, grid, 0, now_ms);
     }
     const auto& nav_msgs = session->decoders.navtex().messages();
     if (nav_msgs.size() < session->seen_navtex_count) session->seen_navtex_count = 0;
@@ -639,6 +647,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeClearDecoder(JNIEnv*, jobject, jlong h
     if (session != nullptr) {
         std::lock_guard<std::mutex> lock(session->audio_mutex);
         session->decoders.clearText();
+        session->decode_logs.clear();
     }
 }
 
@@ -682,7 +691,11 @@ Java_cn_tefconsole_app_NativeBridge_nativeConfigureWefaxSlant(JNIEnv*, jobject, 
         return JNI_FALSE;
     }
     const bool en = (auto_slant == JNI_TRUE);
-    const double ppm = std::clamp(static_cast<double>(manual_slant_ppm), -3500.0, 3500.0);
+    double raw_ppm = static_cast<double>(manual_slant_ppm);
+    if (!std::isfinite(raw_ppm)) {
+        raw_ppm = 0.0;
+    }
+    const double ppm = std::clamp(raw_ppm, -3500.0, 3500.0);
     std::lock_guard<std::mutex> lock(session->audio_mutex);
     session->decoder_cfg.wefax_auto_slant = en;
     session->decoder_cfg.wefax_manual_slant_ppm = ppm;
@@ -713,15 +726,19 @@ Java_cn_tefconsole_app_NativeBridge_nativeClearRadioMap(JNIEnv*, jobject, jlong 
 extern "C" JNIEXPORT jstring JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeMapCoastlinesJson(JNIEnv* env, jobject)
 {
-    json arr = json::array();
-    for (const auto& feat : tefconsole::engine::naturalCoastlines()) {
-        json pts = json::array();
-        for (size_t i = 0; i < feat.count; ++i) {
-            pts.push_back({feat.points[i].lat, feat.points[i].lon});
+    try {
+        json arr = json::array();
+        for (const auto& feat : tefconsole::engine::naturalCoastlines()) {
+            json pts = json::array();
+            for (size_t i = 0; i < feat.count; ++i) {
+                pts.push_back({feat.points[i].lat, feat.points[i].lon});
+            }
+            arr.push_back({{"id", feat.id}, {"closed", feat.closed}, {"pts", std::move(pts)}});
         }
-        arr.push_back({{"id", feat.id}, {"closed", feat.closed}, {"pts", std::move(pts)}});
+        return utf8ToJstring(env, arr.dump(-1, ' ', false, json::error_handler_t::replace));
+    } catch (...) {
+        return utf8ToJstring(env, "[]");
     }
-    return utf8ToJstring(env, arr.dump());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -731,79 +748,83 @@ Java_cn_tefconsole_app_NativeBridge_nativeMapSnapshotJson(JNIEnv* env, jobject, 
     if (session == nullptr) {
         return utf8ToJstring(env, "{}");
     }
-    const auto snap = session->radio_map.snapshot();
-    json root;
-    root["home_grid"] = snap.home_grid;
-    root["home_lat"] = snap.home.lat;
-    root["home_lon"] = snap.home.lon;
-    root["has_home"] = snap.has_home;
+    try {
+        const auto snap = session->radio_map.snapshot();
+        json root;
+        root["home_grid"] = snap.home_grid;
+        root["home_lat"] = snap.home.lat;
+        root["home_lon"] = snap.home.lon;
+        root["has_home"] = snap.has_home;
 
-    const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(
-                                std::chrono::system_clock::now().time_since_epoch())
-                                .count();
-    const auto term = tefconsole::engine::computeSolarTerminator(now_sec, 48);
-    root["subsolar_lat"] = term.subsolar_lat;
-    json term_pts = json::array();
-    for (const auto& p : term.curve) {
-        term_pts.push_back({p.lat, p.lon});
-    }
-    root["terminator"] = std::move(term_pts);
-
-    json contacts = json::array();
-    for (const auto& c : snap.contacts) {
-        contacts.push_back({
-            {"mode", c.mode},
-            {"callsign", c.callsign},
-            {"grid", c.grid},
-            {"dxcc_entity", c.dxcc_entity},
-            {"lat", c.lat},
-            {"lon", c.lon},
-            {"distance_km", c.distance_km},
-            {"bearing_deg", c.bearing_deg},
-            {"snr_db", c.snr_db},
-            {"summary", c.summary},
-        });
-    }
-    root["contacts"] = std::move(contacts);
-
-    json stations = json::array();
-    for (const auto& st : snap.aprs_stations) {
-        json trk = json::array();
-        for (const auto& p : st.track) {
-            trk.push_back({p.lat, p.lon});
+        const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+        const auto term = tefconsole::engine::computeSolarTerminator(now_sec, 48);
+        root["subsolar_lat"] = term.subsolar_lat;
+        json term_pts = json::array();
+        for (const auto& p : term.curve) {
+            term_pts.push_back({p.lat, p.lon});
         }
-        json wx = {
-            {"valid", st.weather.valid},
-            {"has_temp_c", st.weather.has_temp_c},
-            {"temp_c", st.weather.temp_c},
-            {"has_humidity", st.weather.has_humidity},
-            {"humidity", st.weather.humidity},
-            {"has_pressure_hpa", st.weather.has_pressure_hpa},
-            {"pressure_hpa", st.weather.pressure_hpa},
-            {"has_wind_gust_kmh", st.weather.has_wind_gust_kmh},
-            {"wind_gust_kmh", st.weather.wind_gust_kmh},
-        };
-        stations.push_back({
-            {"callsign", st.callsign},
-            {"grid", st.grid},
-            {"dxcc_entity", st.dxcc_entity},
-            {"lat", st.lat},
-            {"lon", st.lon},
-            {"distance_km", st.distance_km},
-            {"bearing_deg", st.bearing_deg},
-            {"comment", st.comment},
-            {"weather", std::move(wx)},
-            {"track", std::move(trk)},
-        });
-    }
-    root["aprs_stations"] = std::move(stations);
+        root["terminator"] = std::move(term_pts);
 
-    json msgs = json::array();
-    for (const auto& m : snap.aprs_messages) {
-        msgs.push_back({{"from", m.from}, {"to", m.to}, {"text", m.text}});
+        json contacts = json::array();
+        for (const auto& c : snap.contacts) {
+            contacts.push_back({
+                {"mode", c.mode},
+                {"callsign", c.callsign},
+                {"grid", c.grid},
+                {"dxcc_entity", c.dxcc_entity},
+                {"lat", c.lat},
+                {"lon", c.lon},
+                {"distance_km", c.distance_km},
+                {"bearing_deg", c.bearing_deg},
+                {"snr_db", c.snr_db},
+                {"summary", c.summary},
+            });
+        }
+        root["contacts"] = std::move(contacts);
+
+        json stations = json::array();
+        for (const auto& st : snap.aprs_stations) {
+            json trk = json::array();
+            for (const auto& p : st.track) {
+                trk.push_back({p.lat, p.lon});
+            }
+            json wx = {
+                {"valid", st.weather.valid},
+                {"has_temp_c", st.weather.has_temp_c},
+                {"temp_c", st.weather.temp_c},
+                {"has_humidity", st.weather.has_humidity},
+                {"humidity", st.weather.humidity},
+                {"has_pressure_hpa", st.weather.has_pressure_hpa},
+                {"pressure_hpa", st.weather.pressure_hpa},
+                {"has_wind_gust_kmh", st.weather.has_wind_gust_kmh},
+                {"wind_gust_kmh", st.weather.wind_gust_kmh},
+            };
+            stations.push_back({
+                {"callsign", st.callsign},
+                {"grid", st.grid},
+                {"dxcc_entity", st.dxcc_entity},
+                {"lat", st.lat},
+                {"lon", st.lon},
+                {"distance_km", st.distance_km},
+                {"bearing_deg", st.bearing_deg},
+                {"comment", st.comment},
+                {"weather", std::move(wx)},
+                {"track", std::move(trk)},
+            });
+        }
+        root["aprs_stations"] = std::move(stations);
+
+        json msgs = json::array();
+        for (const auto& m : snap.aprs_messages) {
+            msgs.push_back({{"from", m.from}, {"to", m.to}, {"text", m.text}});
+        }
+        root["aprs_messages"] = std::move(msgs);
+        return utf8ToJstring(env, root.dump(-1, ' ', false, json::error_handler_t::replace));
+    } catch (...) {
+        return utf8ToJstring(env, "{}");
     }
-    root["aprs_messages"] = std::move(msgs);
-    return utf8ToJstring(env, root.dump());
 }
 
 extern "C" JNIEXPORT void JNICALL

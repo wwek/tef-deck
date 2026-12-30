@@ -103,7 +103,7 @@ bool WavRecorder::start(const std::string& path, uint32_t sample_rate, uint16_t 
                         RecordingFormat format)
 {
     stop();
-    if (sample_rate < 8000 || channels == 0 || channels > 8) {
+    if (sample_rate < 8000 || sample_rate > 384000 || channels == 0 || channels > 8) {
         last_error_ = "invalid audio format";
         return false;
     }
@@ -189,12 +189,14 @@ bool WavRecorder::encodeAndWriteMp3Chunk(const int16_t* interleaved_pcm, size_t 
             shine_encode_buffer_interleaved(enc, mp3_pcm_buf_.data() + consumed, &written);
         if (written < 0) {
             last_error_ = "MP3 encoding error";
+            mp3_pcm_buf_.clear();
             return false;
         }
         if (written > 0 && data != nullptr) {
             if (std::fwrite(data, 1, static_cast<size_t>(written), file_) !=
                 static_cast<size_t>(written)) {
                 last_error_ = std::string("write MP3 data failed: ") + std::strerror(errno);
+                mp3_pcm_buf_.clear();
                 return false;
             }
             data_bytes_ += static_cast<uint64_t>(written);
@@ -221,7 +223,10 @@ bool WavRecorder::flushMp3()
         int written = 0;
         unsigned char* data =
             shine_encode_buffer_interleaved(enc, mp3_pcm_buf_.data(), &written);
-        if (written > 0 && data != nullptr) {
+        if (written < 0) {
+            last_error_ = "MP3 final frame encoding error";
+            ok = false;
+        } else if (written > 0 && data != nullptr) {
             if (std::fwrite(data, 1, static_cast<size_t>(written), file_) !=
                 static_cast<size_t>(written)) {
                 last_error_ = std::string("write final MP3 frame failed: ") + std::strerror(errno);
@@ -235,7 +240,10 @@ bool WavRecorder::flushMp3()
     if (ok && file_ != nullptr) {
         int written = 0;
         unsigned char* data = shine_flush(enc, &written);
-        if (written > 0 && data != nullptr) {
+        if (written < 0) {
+            last_error_ = "MP3 flush encoding error";
+            ok = false;
+        } else if (written > 0 && data != nullptr) {
             if (std::fwrite(data, 1, static_cast<size_t>(written), file_) !=
                 static_cast<size_t>(written)) {
                 last_error_ = std::string("write MP3 flush failed: ") + std::strerror(errno);
@@ -368,10 +376,15 @@ bool readWavFile(const std::string& path, WavPcm* out, std::string* error)
     if (out == nullptr) {
         return fail("null output");
     }
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
         return fail("open failed: " + path);
     }
+    const std::streamoff file_size = in.tellg();
+    if (file_size < 44) {
+        return fail("WAV file too small");
+    }
+    in.seekg(0, std::ios::beg);
     auto readU16 = [&in](uint16_t* v) {
         uint8_t b[2];
         if (!in.read(reinterpret_cast<char*>(b), 2)) return false;
@@ -417,6 +430,11 @@ bool readWavFile(const std::string& path, WavPcm* out, std::string* error)
             }
             have_fmt = true;
         } else if (std::memcmp(chunk_id, "data", 4) == 0) {
+            constexpr uint32_t kMaxWavDataBytes = 256U * 1024U * 1024U;
+            if (chunk_size > kMaxWavDataBytes ||
+                static_cast<std::streamoff>(chunk_size) > file_size - chunk_start) {
+                return fail("invalid or oversized WAV data chunk");
+            }
             data.resize(chunk_size);
             if (chunk_size > 0 && !in.read(reinterpret_cast<char*>(data.data()), chunk_size)) {
                 return fail("truncated data chunk");

@@ -3097,37 +3097,50 @@ double estimateWefaxSlantPpm(const WefaxImage& img)
 
 bool applyWefaxSlantCorrection(const WefaxImage& src, double slant_ppm, WefaxImage* out)
 {
-    if (out == nullptr || src.width <= 0 || src.lines <= 0 ||
+    if (out == nullptr || !std::isfinite(slant_ppm) || src.width <= 0 || src.lines <= 0 ||
         src.gray.size() < static_cast<size_t>(src.width) * static_cast<size_t>(src.lines)) {
         return false;
     }
-    *out = src;
-    out->applied_slant_ppm = slant_ppm;
-    if (std::fabs(slant_ppm) < 0.5) {
+    const double clamped_ppm = std::clamp(slant_ppm, -3500.0, 3500.0);
+    if (std::fabs(clamped_ppm) < 0.5) {
+        if (out != &src) {
+            *out = src;
+        }
+        out->applied_slant_ppm = clamped_ppm;
         return true;
     }
     const int w = src.width;
     const int h = src.lines;
-    const double shift_per_line = (slant_ppm * 1e-6) * static_cast<double>(w);
-    out->gray.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    const double shift_per_line = (clamped_ppm * 1e-6) * static_cast<double>(w);
+    // Write into a separate buffer first so out == &src aliasing is completely safe.
+    std::vector<uint8_t> dst(static_cast<size_t>(w) * static_cast<size_t>(h));
 
     for (int y = 0; y < h; ++y) {
         const uint8_t* srow = src.gray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
-        uint8_t* drow = out->gray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        uint8_t* drow = dst.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
         const double offset = static_cast<double>(y) * shift_per_line;
         for (int x = 0; x < w; ++x) {
             double sx = std::fmod(static_cast<double>(x) + offset, static_cast<double>(w));
             if (sx < 0.0) {
                 sx += static_cast<double>(w);
             }
-            const int x0 = static_cast<int>(std::floor(sx)) % w;
+            const double fl = std::floor(sx);
+            int x0 = static_cast<int>(fl);
+            if (x0 < 0 || x0 >= w) {
+                x0 = ((x0 % w) + w) % w;
+            }
             const int x1 = (x0 + 1) % w;
-            const double frac = sx - std::floor(sx);
+            const double frac = std::clamp(sx - fl, 0.0, 1.0);
             const double v = (1.0 - frac) * static_cast<double>(srow[x0]) +
                              frac * static_cast<double>(srow[x1]);
             drow[x] = static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
         }
     }
+    if (out != &src) {
+        *out = src;
+    }
+    out->applied_slant_ppm = clamped_ppm;
+    out->gray = std::move(dst);
     return true;
 }
 
@@ -3142,6 +3155,10 @@ WefaxDecoder::WefaxDecoder()
 
 void WefaxDecoder::setManualSlantPpm(double ppm)
 {
+    if (!std::isfinite(ppm)) {
+        manual_slant_ppm_ = 0.0;
+        return;
+    }
     manual_slant_ppm_ = std::clamp(ppm, -3500.0, 3500.0);
 }
 
@@ -3257,10 +3274,11 @@ void WefaxDecoder::finish()
     image_.complete = true;
     if (used_lines_ > 0) {
         image_.gray.resize(static_cast<size_t>(width_) * static_cast<size_t>(used_lines_));
-        estimated_slant_ppm_ = auto_slant_ ? estimateWefaxSlantPpm(image_) : 0.0;
-        const double total_slant = std::clamp(estimated_slant_ppm_ + manual_slant_ppm_,
-                                              -3500.0, 3500.0);
-        if (std::fabs(total_slant) >= 0.5) {
+        const double est = auto_slant_ ? estimateWefaxSlantPpm(image_) : 0.0;
+        estimated_slant_ppm_ = std::isfinite(est) ? est : 0.0;
+        const double man = std::isfinite(manual_slant_ppm_) ? manual_slant_ppm_ : 0.0;
+        const double total_slant = std::clamp(estimated_slant_ppm_ + man, -3500.0, 3500.0);
+        if (std::isfinite(total_slant) && std::fabs(total_slant) >= 0.5) {
             WefaxImage corrected;
             if (applyWefaxSlantCorrection(image_, total_slant, &corrected)) {
                 image_ = std::move(corrected);

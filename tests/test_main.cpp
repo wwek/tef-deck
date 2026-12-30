@@ -4351,6 +4351,16 @@ void testDecodeLogExporterAndAlerts()
           "CSV escapes leading @ formula and doubles inner quotes");
     check(engine::escapeCsvFieldSafe("  =2+2") == "'  =2+2",
           "CSV escapes formula trigger after leading spaces");
+    check(engine::escapeCsvFieldSafe("\t=1+1") == "'\t=1+1",
+          "CSV escapes leading tab formula injection");
+    check(engine::escapeCsvFieldSafe("\r=1+1") == "\"'\n=1+1\"",
+          "CSV normalizes CR and escapes leading carriage-return formula injection");
+    check(engine::escapeCsvFieldSafe("\n=1+1") == "\"'\n=1+1\"",
+          "CSV escapes leading newline formula injection");
+    check(engine::escapeCsvFieldSafe("\r\n=1+1") == "\"'\n=1+1\"",
+          "CSV normalizes CRLF and escapes leading formula injection");
+    check(engine::escapeCsvFieldSafe(" \n+SUM(A1)") == "\"' \n+SUM(A1)\"",
+          "CSV escapes formula trigger after mixed whitespace");
     check(engine::escapeCsvFieldSafe("hello, world") == "\"hello, world\"",
           "CSV quotes fields containing commas");
 
@@ -4387,6 +4397,15 @@ void testDecodeLogExporterAndAlerts()
           "CSV export protects formula payload");
     check(js.find("\"dxcc_entity\"") != std::string::npos && js.find("\"FT8\"") != std::string::npos,
           "JSON export includes structured fields");
+
+    // Non-UTF-8 raw bytes from radio text must never throw nlohmann::json::type_error.
+    engine::DecodeLogStore bad_utf8_logs;
+    bad_utf8_logs.addEntry("RTTY", 14080000ULL, std::string("\xFF\xFE=BAD\x80TEXT", 11),
+                           std::string("DE\xC0\xAF"), "", 0, 1700000009000ULL);
+    const std::string bad_js = engine::exportDecodeLogsJson(bad_utf8_logs.entries());
+    check(!bad_js.empty() && bad_js.front() == '[' &&
+              bad_js.find("\"RTTY\"") != std::string::npos,
+          "JSON export safely replaces invalid UTF-8 bytes without throwing");
 
     const std::string tmp_csv = "/tmp/tef_console_test_decode_log.csv";
     std::string err;
@@ -4449,6 +4468,8 @@ void testMp3RecordingAndTranscode()
     const std::string mp3_trans = "/tmp/tef_console_test_trans.mp3";
 
     audio::WavRecorder rec;
+    check(!rec.start(wav_path, 500000, 2, audio::RecordingFormat::Wav),
+          "WavRecorder rejects excessive sample rate > 384 kHz");
     check(rec.start(mp3_128, sr, 2, audio::RecordingFormat::Mp3_128) &&
               rec.writeFrames(stereo.data(), frames) && rec.stop(),
           "Streams 48 kHz stereo audio directly to 128 kbps MP3");
@@ -4508,6 +4529,23 @@ void testWefaxSlantAndScheduler()
     const double residual_ppm = decode::estimateWefaxSlantPpm(fixed);
     check(std::fabs(residual_ppm) < 120.0,
           "Corrected WEFAX image has near-zero residual slant");
+
+    // Non-finite slant must be rejected, and in-place correction (out == &src) must match out-of-place.
+    decode::WefaxImage tmp_invalid;
+    check(!decode::applyWefaxSlantCorrection(skewed, std::numeric_limits<double>::quiet_NaN(),
+                                             &tmp_invalid),
+          "WEFAX slant correction rejects NaN slant");
+    check(!decode::applyWefaxSlantCorrection(skewed, std::numeric_limits<double>::infinity(),
+                                             &tmp_invalid),
+          "WEFAX slant correction rejects Inf slant");
+    decode::WefaxImage inplace = skewed;
+    check(decode::applyWefaxSlantCorrection(inplace, est_ppm, &inplace) &&
+              inplace.gray == fixed.gray,
+          "WEFAX in-place slant correction matches out-of-place without aliasing corruption");
+    decode::WefaxDecoder wefax_dec;
+    wefax_dec.setManualSlantPpm(std::numeric_limits<double>::quiet_NaN());
+    check(wefax_dec.manualSlantPpm() == 0.0,
+          "WefaxDecoder::setManualSlantPpm clamps non-finite input to 0");
 
     // Verify zero-dependency PNG export header & chunks.
     const std::string png_path = "/tmp/tef_console_test_wefax.png";

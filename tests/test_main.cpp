@@ -5463,15 +5463,16 @@ void testDualPlaneSignalRoutingAndPresets()
         ctx.data_running = true;
         ctx.signal_mode = SignalMode::Audio;
         ctx.active_decoder = decode::DecoderMode::DRM;
-        ctx.cap_iq_supported = false;
+        ctx.cap_iq_supported = true; // e.g. 12 kHz Low-IF only (NOT complex IQ)
+        ctx.cap_iq_complex_supported = false;
         const auto adv_disc = SignalRoutingAdvisor::evaluate(ctx);
-        ctx.cap_iq_supported = true;
+        ctx.cap_iq_complex_supported = true;
         const auto adv_iq = SignalRoutingAdvisor::evaluate(ctx);
         check(adv_disc.severity == HintSeverity::Warning &&
                   adv_disc.hint_key == "drm_needs_if_or_iq" &&
                   adv_disc.action == HintAction::SwitchToDiscIf &&
                   adv_iq.action == HintAction::SwitchToIq40k,
-              "Case 5 (Audio mode + DRM30) prompts for 12 kHz IF or 40 kHz IQ");
+              "Case 5 (Audio mode + DRM30) routes real IF to DiscIf and complex IQ to Iq40k");
     }
 
     // Case 6: Audio-Only mode with external SSB radio on sound card + FT8 -> zero false warning.
@@ -5558,16 +5559,18 @@ void testDualPlaneSignalRoutingAndPresets()
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         raw->takeTx();
 
-        // Apply 20m FT8 preset -> tunes 14074 kHz, sets IQ to USB 2700 Hz, selects FT8.
+        // Apply 20m FT8 preset -> tunes 14074 kHz, sets IQ to USB 2700 Hz, starts FT8,
+        // and MUST NOT emit @MODE while in SignalMode::Iq40k (L2 P1-1 regression guard).
         const auto* ft8_20m = &ft8_list[1]; // 14074 kHz
         check(applyDecoderQuickPreset(&radio, &iq, &dec, &sm, *ft8_20m, true),
               "applyDecoderQuickPreset succeeds for 20m FT8");
         const std::string tx = raw->takeTx();
         check(tx.find("T14074") != std::string::npos &&
+                  tx.find("@MODE") == std::string::npos &&
                   dec.activeMode() == decode::DecoderMode::FT8 &&
                   iq.config().mode == dsp::IqDemodMode::USB &&
                   std::fabs(iq.config().bandwidth_hz - 2700.0) < 1.0,
-              "Quick preset tunes 14074 kHz, aligns IQ USB 2700 Hz, and starts FT8",
+              "Quick preset tunes 14074 kHz, aligns IQ USB 2700 Hz, starts FT8, and never sends @MODE in Iq40k",
               "tx=" + tx);
 
         // Apply DRM preset from Audio mode -> switches signal mode to DiscIf and starts DRM.
@@ -5579,6 +5582,177 @@ void testDualPlaneSignalRoutingAndPresets()
                   sm == SignalMode::DiscIf && dec.activeMode() == decode::DecoderMode::DRM,
               "DRM quick preset promotes Audio signal mode to DiscIf and starts DRM");
         radio.disconnect();
+    }
+}
+
+void testExtendedXdrProtocolUpgrades()
+{
+    using namespace engine;
+
+    // 1. P0-1: Multi-line @CAP,proto=1 incremental merge + unknown group tolerance + @CAP,END.
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "Extended @CAP proto=1 loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        raw->takeTx();
+
+        // Start proto=1 block: has_capabilities remains false until @CAP,END.
+        raw->queueRx("@CAP,proto=1,fw=0.2.0,board=headless_esp32s3,chip=TEF6686,patch=205,rtc=ds3231");
+        raw->queueRx("@CAP,rx,bands=fm|lw|mw|sw|oirt|air,demod=wfm|nfm|am|sam|usb|lsb|cw,feat=fmsi_unlocked|mpx|polar|dec,am_flt=14,fm_flt=5");
+        raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|disc|if12,disc=nfm12|fm28,iq_draft=stereo_offset|zero_if,iq_off=6000|12000,iq_bw=12|17");
+        raw->queueRx("@CAP,net,http_port=8080,audio_ws=/ws/audio,audio_http=/pcm,rtsp_port=8554,rtp_push=1,rtp_port=5010,rtp_fmt=l16_48k_2ch");
+        raw->queueRx("@CAP,future_ext,unknown_key=999");
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        auto mid = controller.snapshot();
+        check(!mid.has_capabilities && mid.cap_proto_version == 1 &&
+                  mid.board_id == "headless_esp32s3" && mid.rtc_chip == "ds3231",
+              "@CAP,proto=1 merges segments incrementally before @CAP,END");
+
+        raw->queueRx("@CAP,END");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto st = controller.snapshot();
+        check(st.has_capabilities && st.cap_proto_version == 1 &&
+                  st.firmware_version == "0.2.0" && st.chip_model == "TEF6686" &&
+                  st.chip_version == 205 && st.cap_air && st.cap_oirt && st.cap_ssb &&
+                  st.cap_fmsi_unlocked && st.cap_am_filters == 14 && st.cap_fm_own_filters == 5 &&
+                  st.cap_has_i2s == protocol::TriState::True && st.cap_sig_fs_hz == 48000 &&
+                  st.cap_disc_supported && st.cap_iq_lowif12 && !st.cap_iq_complex_supported &&
+                  st.cap_has_net && st.cap_net_http_port == 8080 &&
+                  st.cap_net_audio_http == "/pcm" && st.cap_net_audio_ws == "/ws/audio" &&
+                  st.cap_net_rtsp_port == 8554 && st.cap_net_rtp_push &&
+                  st.cap_net_rtp_port == 5010 && st.cap_net_rtp_fmt == "l16_48k_2ch",
+              "@CAP,END finalizes merged proto=1 rx/sig/net capabilities and ignores unknown groups");
+
+        // 2. P0-4: Companion network audio endpoint builder from @CAP,net.
+        check(buildCompanionHttpAudioUrl("192.168.1.50", st) == "http://192.168.1.50:8080/pcm" &&
+                  buildCompanionHttpAudioUrl("fe80::1", st) == "http://[fe80::1]:8080/pcm" &&
+                  companionRtpPort(st, 5004) == 5010,
+              "@CAP,net builds companion HTTP Pull URL (IPv4/IPv6 + port) and RTP port");
+
+        RadioState st_port80 = st;
+        st_port80.cap_net_http_port = 80;
+        st_port80.cap_net_audio_http = "/audio";
+        RadioState st_no_http = st;
+        st_no_http.cap_net_audio_http.clear();
+        RadioState st_legacy;
+        check(buildCompanionHttpAudioUrl("10.0.0.5", st_port80) == "http://10.0.0.5/audio" &&
+                  buildCompanionHttpAudioUrl("10.0.0.5", st_no_http).empty() &&
+                  buildCompanionHttpAudioUrl("10.0.0.5", st_legacy) == "http://10.0.0.5/audio",
+              "@CAP,net handles port 80, explicit empty audio_http, and legacy fallback");
+
+        // 3. P0-5 + P1-1: With has_capabilities == true, smart helpers emit @ commands and requestStateDump sends 'x'.
+        raw->takeTx();
+        check(controller.setBandSmart(protocol::Band::SW) &&
+                  controller.tuneSmartHz(14074000U) &&
+                  controller.setDemodSmart(protocol::Demod::USB) &&
+                  controller.setSsbAgcSmart(true) &&
+                  controller.requestStateDump(),
+              "Smart helpers and requestStateDump succeed with @CAP");
+        const std::string ext_tx = raw->takeTx();
+        check(ext_tx.find("@BAND,SW") != std::string::npos &&
+                  ext_tx.find("@TUNE,14074000") != std::string::npos &&
+                  ext_tx.find("@MODE,usb") != std::string::npos &&
+                  ext_tx.find("@SSB_AGC,fast") != std::string::npos &&
+                  ext_tx.find("M?") == std::string::npos &&
+                  ext_tx.find("T?") == std::string::npos &&
+                  ext_tx.find("\nx\n") != std::string::npos,
+              "With @CAP, smart helpers send @BAND/@TUNE/@MODE/@SSB_AGC and requestStateDump sends x",
+              "tx=" + ext_tx);
+
+        // 4. P1-2: Non-repeat batched U line without UB/UE auto-clears scan_active.
+        check(controller.startScan(87500, 88000, 100, 0, false),
+              "Non-repeat scan starts for batched U auto-clear check");
+        raw->queueRx("U87500=12.5,87600=24.0,87700=18.0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto scan_st = controller.snapshot();
+        check(!scan_st.scan_active && scan_st.scan_points.size() == 3,
+              "Non-repeat batched U line without UB/UE automatically clears scan_active");
+
+        controller.disconnect();
+    }
+
+    // 5. P0-5: Without @CAP (third-party PE5PVB / xdrd / FM-DX-Tuner), smart helpers degrade to T/M/L.
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "Non-@CAP legacy firmware loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        raw->takeTx(); // drain initial @CAP probe that third-party peer ignores
+
+        check(!controller.hasCapabilities() &&
+                  controller.setBandSmart(protocol::Band::SW) &&
+                  controller.tuneSmartHz(98100000U) &&
+                  controller.tuneSmartKhz(7074U) &&
+                  controller.setDemodSmart(protocol::Demod::WFM) &&
+                  controller.setDemodSmart(protocol::Demod::USB) &&
+                  controller.setSsbAgcSmart(true),
+              "Smart helpers succeed on non-@CAP third-party firmware");
+        const std::string legacy_tx = raw->takeTx();
+        check(legacy_tx.find("@BAND") == std::string::npos &&
+                  legacy_tx.find("@TUNE") == std::string::npos &&
+                  legacy_tx.find("@MODE") == std::string::npos &&
+                  legacy_tx.find("@SSB_AGC") == std::string::npos &&
+                  legacy_tx.find("M1\n") != std::string::npos &&
+                  legacy_tx.find("T98100\n") != std::string::npos &&
+                  legacy_tx.find("T7074\n") != std::string::npos &&
+                  legacy_tx.find("M0\n") != std::string::npos &&
+                  legacy_tx.find("L1\n") != std::string::npos,
+              "Non-@CAP peers receive pure standard M0/M1/T<khz>/L1 with zero @ commands",
+              "tx=" + legacy_tx);
+        controller.disconnect();
+    }
+
+    // 6. P0-3: Baseband fmt=real_if vs fmt=complex_iq auto-routing in ConsoleEngine.
+    {
+        ConsoleEngine eng;
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        eng.radio().setTransport(std::move(transport));
+        check(eng.radio().connect("loop", 115200), "fmt routing ConsoleEngine connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+        // Firmware echoes 12 kHz real Low-IF -> MUST route to DiscIf (NOT Iq40k).
+        raw->queueRx("@SIG,if12,fmt=real_if,fs=48000,center=12000,bw=12000,draft=0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        eng.poll();
+        auto rs1 = eng.radio().snapshot();
+        check(rs1.sig_format == protocol::SignalFormat::RealIf &&
+                  rs1.sig_fs_hz == 48000 && rs1.sig_center_hz == 12000 && rs1.sig_bw_hz == 12000 &&
+                  eng.signalMode() == SignalMode::DiscIf && !eng.iqDemodulator().enabled(),
+              "fmt=real_if routes ConsoleEngine to SignalMode::DiscIf (never complex IQ)");
+
+        // Firmware echoes true complex IQ -> routes to Iq40k.
+        raw->queueRx("@SIG,iq,sub=zero_if,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        eng.poll();
+        auto rs2 = eng.radio().snapshot();
+        check(rs2.sig_format == protocol::SignalFormat::ComplexIq &&
+                  eng.signalMode() == SignalMode::Iq40k && eng.iqDemodulator().enabled(),
+              "fmt=complex_iq routes ConsoleEngine to SignalMode::Iq40k");
+
+        // Firmware echoes @SIG,off -> returns to Audio.
+        raw->queueRx("@SIG,off");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        eng.poll();
+        check(eng.signalMode() == SignalMode::Audio && !eng.iqDemodulator().enabled(),
+              "@SIG,off returns ConsoleEngine to SignalMode::Audio");
+
+        // Legacy @IQ,lowif12,offset=12000,bw=12 (without explicit fmt) still routes to DiscIf.
+        raw->queueRx("@IQ,lowif12,offset=12000,bw=12,experimental=0,draft=0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        eng.poll();
+        auto rs3 = eng.radio().snapshot();
+        check(rs3.sig_format == protocol::SignalFormat::RealIf &&
+                  rs3.iq_bw_khz == 12 &&
+                  eng.signalMode() == SignalMode::DiscIf,
+              "@IQ,lowif12 with bw=12 infers real_if and routes to DiscIf");
+        eng.radio().disconnect();
     }
 }
 
@@ -5603,6 +5777,7 @@ int main()
     testRdsDecoder();
     testSignalUnitsAndAdvancedRds();
     testDualPlaneSignalRoutingAndPresets();
+    testExtendedXdrProtocolUpgrades();
     testSpectrum();
     testComplexIqEngine();
     testCwDecoder();

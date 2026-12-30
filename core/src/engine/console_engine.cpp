@@ -127,6 +127,16 @@ SignalMode ConsoleEngine::signalMode() const
 
 void ConsoleEngine::poll()
 {
+    // Auto-route SignalMode when firmware explicitly reports a new baseband fmt
+    // (fmt=real_if / real_disc -> DiscIf, fmt=complex_iq -> Iq40k, fmt=real_af -> Audio).
+    const RadioState rs = radio_.snapshot();
+    if (rs.sig_format != last_routed_sig_format_) {
+        last_routed_sig_format_ = rs.sig_format;
+        if (auto rec = recommendedSignalModeForFormat(rs.sig_format)) {
+            setSignalMode(*rec);
+        }
+    }
+
     const dsp::IqDemodConfig iq_cfg = iq_demod_.config();
     const SignalMode mode = signalMode();
     const bool use_iq = (mode == SignalMode::Iq40k) && iq_cfg.enabled;

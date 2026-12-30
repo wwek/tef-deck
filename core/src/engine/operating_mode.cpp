@@ -157,12 +157,14 @@ RouteResult applyDecoderPreset(RadioController& radio, decode::DecoderMode mode)
         result.message = "route: @MODE,disc";
         return result;
     }
-    if (!radio.setExtMode(preset->demod)) {
+    if (!radio.setDemodSmart(preset->demod)) {
         result.ok = false;
-        result.message = "failed to send @MODE route";
+        result.message = "failed to send mode route";
         return result;
     }
-    result.message = std::string("route: @MODE,") + protocol::demodAtom(preset->demod);
+    result.message = radio.hasCapabilities()
+                         ? (std::string("route: @MODE,") + protocol::demodAtom(preset->demod))
+                         : "route: standard M0/M1";
     return result;
 }
 

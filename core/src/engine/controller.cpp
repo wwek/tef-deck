@@ -244,8 +244,7 @@ bool RadioController::connect(const std::string& path, int baud)
             state_.reconnect_attempt = 0;
             state_.reconnect_in_ms = 0;
             state_.scan_active = false;
-            state_.has_capabilities = false;
-            state_.cap_has_i2s = protocol::TriState::Unknown;
+            resetCapabilitiesLocked();
             capabilities_requested_ = false;
             last_error_.clear();
             state_.last_error.clear();
@@ -327,8 +326,7 @@ bool RadioController::connectTcp(const TcpConnectOptions& raw_options)
             state_.reconnect_attempt = 0;
             state_.reconnect_in_ms = 0;
             state_.scan_active = false;
-            state_.has_capabilities = false;
-            state_.cap_has_i2s = protocol::TriState::Unknown;
+            resetCapabilitiesLocked();
             capabilities_requested_ = false;
             last_error_.clear();
             state_.last_error.clear();
@@ -626,10 +624,239 @@ void RadioController::syncRdsLocked()
     (void)old_pty_label;
 }
 
+void RadioController::resetCapabilitiesLocked()
+{
+    state_.has_capabilities = false;
+    state_.cap_proto_version = 0;
+    state_.capabilities.clear();
+    state_.firmware_version.clear();
+    state_.board_id.clear();
+    state_.rtc_chip.clear();
+    state_.chip_version = 0;
+    state_.chip_model.clear();
+    state_.cap_air = false;
+    state_.cap_oirt = false;
+    state_.cap_ssb = false;
+    state_.cap_sam = false;
+    state_.cap_nfm = false;
+    state_.cap_polar = false;
+    state_.cap_fmsi = false;
+    state_.cap_fmsi_unlocked = false;
+    state_.cap_mpx_spectrum = false;
+    state_.cap_decoder = false;
+    state_.cap_iq_supported = false;
+    state_.cap_iq_complex_supported = false;
+    state_.cap_iq_lowif12 = false;
+    state_.cap_iq_stereo_offset = false;
+    state_.cap_iq_zero_if = false;
+    state_.cap_iq_draft_q = false;
+    state_.cap_disc_supported = false;
+    state_.cap_has_i2s = protocol::TriState::Unknown;
+    state_.cap_sig_fs_hz = 0;
+    state_.cap_sig_paths.clear();
+    state_.cap_sig_iq_draft.clear();
+    state_.cap_sig_iq_bw.clear();
+    state_.cap_am_filters = 0;
+    state_.cap_fm_own_filters = 0;
+    state_.cap_iq_modes.clear();
+    state_.cap_iq_offset_choices.clear();
+    state_.cap_disc_bw_options.clear();
+    state_.cap_has_net = false;
+    state_.cap_net_http_port = 0;
+    state_.cap_net_audio_http.clear();
+    state_.cap_net_audio_ws.clear();
+    state_.cap_net_rtsp_port = 0;
+    state_.cap_net_rtp_push = false;
+    state_.cap_net_rtp_port = 0;
+    state_.cap_net_rtp_fmt.clear();
+    state_.sig_format = protocol::SignalFormat::Unknown;
+    state_.sig_fs_hz = 0;
+    state_.sig_center_hz = 0;
+    state_.sig_bw_hz = 0;
+    state_.sig_draft = false;
+    cap_multipart_in_progress_ = false;
+}
+
 void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
 {
+    auto toLower = [](std::string s) {
+        for (char& ch : s) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        return s;
+    };
+    auto parseIntSafe = [](const std::string& val, int fallback = 0) -> int {
+        if (val.empty()) {
+            return fallback;
+        }
+        try {
+            return std::stoi(val);
+        } catch (...) {
+            return fallback;
+        }
+    };
+    auto hasPipeToken = [&](const std::string& list, const char* needle) -> bool {
+        if (list.empty()) {
+            return false;
+        }
+        const std::string target = toLower(needle);
+        size_t pos = 0;
+        while (pos <= list.size()) {
+            size_t next = list.find('|', pos);
+            std::string part =
+                next == std::string::npos ? list.substr(pos) : list.substr(pos, next - pos);
+            if (toLower(part) == target) {
+                return true;
+            }
+            if (next == std::string::npos) {
+                break;
+            }
+            pos = next + 1;
+        }
+        return false;
+    };
+
+    const std::string group_lower = toLower(ev.cap_group);
+
+    // Case 1: Explicit terminator "@CAP,END" completes a multi-line capability block.
+    if (group_lower == "end") {
+        cap_multipart_in_progress_ = false;
+        state_.has_capabilities = true;
+        return;
+    }
+
+    // Check whether this line starts a proto=N multi-line block.
+    bool has_proto = false;
+    for (const auto& entry : ev.fields) {
+        if (entry.first == "proto") {
+            has_proto = true;
+            break;
+        }
+    }
+
+    if (has_proto && group_lower.empty()) {
+        // "@CAP,proto=1,fw=...,board=...,chip=...,patch=...,rtc=..." resets old cache
+        // and enters incremental multi-line merge until "@CAP,END".
+        resetCapabilitiesLocked();
+        cap_multipart_in_progress_ = true;
+        for (const auto& entry : ev.fields) {
+            state_.capabilities[entry.first] = entry.second;
+            if (entry.first == "proto") state_.cap_proto_version = parseIntSafe(entry.second);
+            else if (entry.first == "fw" || entry.first == "version") state_.firmware_version = entry.second;
+            else if (entry.first == "board") state_.board_id = entry.second;
+            else if (entry.first == "chip" || entry.first == "chip_model") state_.chip_model = entry.second;
+            else if (entry.first == "patch" || entry.first == "chip_version") state_.chip_version = parseIntSafe(entry.second);
+            else if (entry.first == "rtc") state_.rtc_chip = entry.second;
+        }
+        return;
+    }
+
+    if (!group_lower.empty()) {
+        // Segmented group line "@CAP,<group>,k=v,...": incrementally merge without clearing.
+        for (const auto& entry : ev.fields) {
+            state_.capabilities[group_lower + "." + entry.first] = entry.second;
+            state_.capabilities[entry.first] = entry.second;
+        }
+        auto getEv = [&](const char* key) -> std::optional<std::string> {
+            for (const auto& entry : ev.fields) {
+                if (entry.first == key) {
+                    return entry.second;
+                }
+            }
+            return std::nullopt;
+        };
+        if (group_lower == "rx") {
+            if (auto bands = getEv("bands")) {
+                state_.cap_air = hasPipeToken(*bands, "air");
+                state_.cap_oirt = hasPipeToken(*bands, "oirt");
+            }
+            if (auto demod = getEv("demod")) {
+                state_.cap_ssb = hasPipeToken(*demod, "usb") || hasPipeToken(*demod, "lsb") ||
+                                 hasPipeToken(*demod, "ssb");
+                state_.cap_sam = hasPipeToken(*demod, "sam");
+                state_.cap_nfm = hasPipeToken(*demod, "nfm");
+            }
+            if (auto feat = getEv("feat")) {
+                state_.cap_fmsi = hasPipeToken(*feat, "fmsi") ||
+                                  hasPipeToken(*feat, "fmsi_unlocked") ||
+                                  hasPipeToken(*feat, "fmsi_locked");
+                state_.cap_fmsi_unlocked = hasPipeToken(*feat, "fmsi_unlocked");
+                state_.cap_mpx_spectrum = hasPipeToken(*feat, "mpx");
+                state_.cap_polar = hasPipeToken(*feat, "polar");
+                state_.cap_decoder = hasPipeToken(*feat, "dec") || hasPipeToken(*feat, "decoder");
+            }
+            if (auto am_flt = getEv("am_flt")) {
+                state_.cap_am_filters = parseIntSafe(*am_flt);
+            }
+            if (auto fm_flt = getEv("fm_flt")) {
+                state_.cap_fm_own_filters = parseIntSafe(*fm_flt);
+            }
+        } else if (group_lower == "sig") {
+            if (auto i2s = getEv("i2s")) {
+                state_.cap_has_i2s = protocol::parseTriState(*i2s);
+            }
+            if (auto fs = getEv("fs")) {
+                state_.cap_sig_fs_hz = parseIntSafe(*fs);
+            }
+            if (auto paths = getEv("paths")) {
+                state_.cap_sig_paths = *paths;
+                state_.cap_disc_supported = hasPipeToken(*paths, "disc");
+                state_.cap_iq_lowif12 = hasPipeToken(*paths, "if12") || hasPipeToken(*paths, "lowif12");
+                state_.cap_iq_complex_supported =
+                    hasPipeToken(*paths, "iq40") || hasPipeToken(*paths, "iq") ||
+                    hasPipeToken(*paths, "complex_iq");
+                state_.cap_iq_supported = state_.cap_iq_lowif12 || state_.cap_iq_complex_supported;
+                state_.cap_iq_modes = *paths;
+            }
+            if (auto disc = getEv("disc")) {
+                state_.cap_disc_bw_options = *disc;
+                if (!disc->empty()) {
+                    state_.cap_disc_supported = true;
+                }
+            }
+            if (auto iq_draft = getEv("iq_draft")) {
+                state_.cap_sig_iq_draft = *iq_draft;
+                state_.cap_iq_stereo_offset = hasPipeToken(*iq_draft, "stereo_offset");
+                state_.cap_iq_zero_if = hasPipeToken(*iq_draft, "zero_if");
+                state_.cap_iq_draft_q = !iq_draft->empty();
+            }
+            if (auto iq_off = getEv("iq_off")) {
+                state_.cap_iq_offset_choices = *iq_off;
+            }
+            if (auto iq_bw = getEv("iq_bw")) {
+                state_.cap_sig_iq_bw = *iq_bw;
+            }
+        } else if (group_lower == "net") {
+            state_.cap_has_net = true;
+            if (auto hp = getEv("http_port")) {
+                state_.cap_net_http_port = parseIntSafe(*hp);
+            }
+            if (auto ah = getEv("audio_http")) {
+                state_.cap_net_audio_http = *ah;
+            }
+            if (auto aw = getEv("audio_ws")) {
+                state_.cap_net_audio_ws = *aw;
+            }
+            if (auto rp = getEv("rtsp_port")) {
+                state_.cap_net_rtsp_port = parseIntSafe(*rp);
+            }
+            if (auto rtp_en = getEv("rtp_push")) {
+                state_.cap_net_rtp_push = parseIntSafe(*rtp_en) != 0;
+            }
+            if (auto rtp_p = getEv("rtp_port")) {
+                state_.cap_net_rtp_port = parseIntSafe(*rtp_p);
+            }
+            if (auto rtp_f = getEv("rtp_fmt")) {
+                state_.cap_net_rtp_fmt = *rtp_f;
+            }
+        }
+        // Unknown groups are silently ignored without disturbing existing capabilities.
+        return;
+    }
+
+    // Legacy single-line "@CAP,version=...,..." (no proto key, no group token).
+    resetCapabilitiesLocked();
     state_.has_capabilities = true;
-    state_.capabilities.clear();
     for (const auto& entry : ev.fields) {
         state_.capabilities[entry.first] = entry.second;
     }
@@ -638,23 +865,18 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         return it == state_.capabilities.end() ? std::string() : it->second;
     };
     auto getInt = [&](const char* key, int fallback = 0) -> int {
-        std::string value = get(key);
-        if (value.empty()) {
-            return fallback;
-        }
-        try {
-            return std::stoi(value);
-        } catch (...) {
-            return fallback;
-        }
+        return parseIntSafe(get(key), fallback);
     };
     auto getBool = [&](const char* key) -> bool {
         return getInt(key, 0) != 0;
     };
     state_.firmware_version = get("version");
+    state_.board_id = get("board");
+    state_.rtc_chip = get("rtc");
     state_.chip_version = getInt("chip_version");
     state_.chip_model = get("chip_model");
     state_.cap_air = getBool("air");
+    state_.cap_oirt = getBool("oirt");
     state_.cap_ssb = getBool("ssb");
     state_.cap_sam = getBool("sam");
     state_.cap_nfm = getBool("nfm");
@@ -668,6 +890,8 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     state_.cap_iq_stereo_offset = getBool("iq_stereo_offset");
     state_.cap_iq_zero_if = getBool("iq_zero_if");
     state_.cap_iq_draft_q = getBool("iq_draft_q");
+    state_.cap_iq_complex_supported =
+        (state_.cap_iq_zero_if || state_.cap_iq_stereo_offset) && !state_.cap_iq_draft_q;
     state_.cap_disc_supported = getBool("disc_supported");
     state_.cap_has_i2s = protocol::parseTriState(get("i2s"));
     state_.cap_am_filters = getInt("am_filters");
@@ -697,6 +921,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         pushLogLocked(LogEntry::Kind::Rx, line);
     }
 
+    bool saw_scan_point = false;
     for (const auto& ev : events) {
         switch (ev.type) {
         case protocol::WireEvent::Type::Ok:
@@ -841,6 +1066,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             break;
         }
         case protocol::WireEvent::Type::ScanBegin:
+            scan_saw_begin_ = true;
             state_.scan_active = true;
             state_.scan_seek_done = false;
             state_.scan_round_points = 0;
@@ -859,6 +1085,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             break;
         case protocol::WireEvent::Type::ScanPoint: {
+            saw_scan_point = true;
             ++state_.scan_round_points;
             state_.scan_last_freq_khz = ev.freq_khz;
             state_.scan_last_level = ev.level;
@@ -887,6 +1114,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             break;
         }
         case protocol::WireEvent::Type::ScanEnd:
+            scan_saw_begin_ = false;
             state_.scan_active = false;
             break;
         case protocol::WireEvent::Type::SeekDone:
@@ -927,6 +1155,12 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             } else {
                 state_.raw_mode = protocol::RawMode::DISC;
             }
+            if (ev.signal_format != protocol::SignalFormat::Unknown) {
+                state_.sig_format = ev.signal_format;
+            }
+            if (ev.sample_rate_hz > 0) state_.sig_fs_hz = ev.sample_rate_hz;
+            if (ev.bw_hz > 0) state_.sig_bw_hz = ev.bw_hz;
+            state_.sig_draft = ev.flag2;
             break;
         case protocol::WireEvent::Type::ExtBand:
             state_.band = ev.band;
@@ -998,11 +1232,49 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                 state_.iq_offset_hz = 0;
                 state_.iq_experimental = false;
                 state_.iq_draft = false;
+                state_.sig_format = protocol::SignalFormat::RealAf;
+                state_.sig_center_hz = 0;
+                state_.sig_bw_hz = 0;
+                state_.sig_draft = false;
             } else {
                 state_.iq_offset_hz = ev.offset_hz;
                 state_.iq_experimental = ev.flag;
                 state_.iq_draft = ev.flag2;
-                if (ev.bw_khz == 12 || ev.bw_khz == 17) {
+                if (ev.bw_khz > 0) {
+                    state_.iq_bw_khz = ev.bw_khz;
+                }
+                if (ev.signal_format != protocol::SignalFormat::Unknown) {
+                    state_.sig_format = ev.signal_format;
+                }
+                if (ev.sample_rate_hz > 0) state_.sig_fs_hz = ev.sample_rate_hz;
+                state_.sig_center_hz = ev.center_hz;
+                if (ev.bw_hz > 0) state_.sig_bw_hz = ev.bw_hz;
+                state_.sig_draft = ev.flag2;
+            }
+            break;
+        case protocol::WireEvent::Type::ExtSig:
+            state_.raw_mode = ev.raw_mode;
+            if (ev.signal_format != protocol::SignalFormat::Unknown) {
+                state_.sig_format = ev.signal_format;
+            }
+            if (ev.sample_rate_hz > 0) state_.sig_fs_hz = ev.sample_rate_hz;
+            state_.sig_center_hz = ev.center_hz;
+            state_.sig_bw_hz = ev.bw_hz;
+            state_.sig_draft = ev.flag2;
+            if (ev.raw_mode == protocol::RawMode::Off) {
+                state_.iq_mode = "off";
+                state_.disc_profile = protocol::DiscProfile::Off;
+                state_.iq_offset_hz = 0;
+                state_.iq_draft = false;
+            } else if (ev.raw_mode == protocol::RawMode::DISC) {
+                if (ev.disc_profile != protocol::DiscProfile::Off) {
+                    state_.disc_profile = ev.disc_profile;
+                }
+            } else if (ev.raw_mode == protocol::RawMode::IQ) {
+                state_.iq_mode = ev.text2.empty() ? ev.text : ev.text2;
+                state_.iq_offset_hz = ev.offset_hz;
+                state_.iq_draft = ev.flag2;
+                if (ev.bw_khz > 0) {
                     state_.iq_bw_khz = ev.bw_khz;
                 }
             }
@@ -1016,6 +1288,11 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         default:
             break;
         }
+    }
+    // Firmware such as tef6686-esp32-idf emits a single batched U<f>=<l>,... line
+    // without UB/UE framing; automatically clear scan_active after a non-repeat U line.
+    if (saw_scan_point && !scan_saw_begin_ && state_.scan_active && !state_.scan_repeat) {
+        state_.scan_active = false;
     }
 }
 
@@ -1110,8 +1387,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
             state_.reconnect_in_ms = 0;
             state_.auth_role = options.guest_only ? AuthRole::Guest : AuthRole::Owner;
             state_.scan_active = false;
-            state_.has_capabilities = false;
-            state_.cap_has_i2s = protocol::TriState::Unknown;
+            resetCapabilitiesLocked();
             capabilities_requested_ = false;
             rx_buffer_.clear();
         }
@@ -1516,6 +1792,7 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
         state_.scan_step_khz = step_khz;
         state_.scan_repeat = repeat;
         state_.scan_active = true;
+        scan_saw_begin_ = false;
         state_.scan_round_points = 0;
         state_.scan_total_points =
             (to_khz >= from_khz && step_khz > 0)
@@ -1597,6 +1874,56 @@ bool RadioController::setExtBand(protocol::Band band)
 bool RadioController::setExtTuneHz(uint32_t freq_hz)
 {
     return sendCommand(protocol::commandExtTuneHz(freq_hz));
+}
+
+bool RadioController::hasCapabilities() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_.has_capabilities;
+}
+
+bool RadioController::tuneSmartHz(uint32_t freq_hz)
+{
+    if (hasCapabilities()) {
+        return setExtTuneHz(freq_hz);
+    }
+    const uint32_t khz = (freq_hz + 500U) / 1000U;
+    return tune(khz);
+}
+
+bool RadioController::tuneSmartKhz(uint32_t freq_khz)
+{
+    if (hasCapabilities()) {
+        return setExtTuneHz(freq_khz * 1000U);
+    }
+    return tune(freq_khz);
+}
+
+bool RadioController::setBandSmart(protocol::Band band)
+{
+    if (hasCapabilities()) {
+        return setExtBand(band);
+    }
+    const bool is_fm_family = band == protocol::Band::FM || band == protocol::Band::OIRT ||
+                              band == protocol::Band::AIR;
+    return setMode(is_fm_family ? protocol::TunerMode::FM : protocol::TunerMode::AM);
+}
+
+bool RadioController::setDemodSmart(protocol::Demod demod)
+{
+    if (hasCapabilities()) {
+        return setExtMode(demod);
+    }
+    const bool is_fm_family = demod == protocol::Demod::WFM || demod == protocol::Demod::NFM;
+    return setMode(is_fm_family ? protocol::TunerMode::FM : protocol::TunerMode::AM);
+}
+
+bool RadioController::setSsbAgcSmart(bool fast)
+{
+    if (hasCapabilities()) {
+        return setExtSsbAgc(fast);
+    }
+    return setSsbAgc(fast);
 }
 
 bool RadioController::setExtFilterAm(int choice)
@@ -1763,9 +2090,9 @@ bool RadioController::tuneToScanPeak()
 
 bool RadioController::requestStateDump()
 {
-    bool ok = sendCommand("M?");
-    ok = sendCommand("T?") && ok;
-    return ok;
+    // Standard XDR session refresh uses 'x'; never send 'M?'/'T?' which cause
+    // legacy firmware using atoi("?")==0 to forcibly switch back to FM.
+    return sendCommand("x");
 }
 
 } // namespace tefconsole::engine

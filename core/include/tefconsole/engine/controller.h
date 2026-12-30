@@ -158,13 +158,18 @@ struct RadioState {
     bool iq_draft = false;
     bool seeking = false;
 
-    // @CAP capability snapshot (all key=value pairs plus typed fields).
+    // @CAP capability snapshot (supports both legacy single-line @CAP and
+    // proto=1 multi-line segmented @CAP,<group>,... + @CAP,END).
     bool has_capabilities = false;
+    int cap_proto_version = 0;
     std::map<std::string, std::string> capabilities;
     std::string firmware_version;
+    std::string board_id;
+    std::string rtc_chip;
     int chip_version = 0;
     std::string chip_model;
     bool cap_air = false;
+    bool cap_oirt = false;
     bool cap_ssb = false;
     bool cap_sam = false;
     bool cap_nfm = false;
@@ -174,17 +179,39 @@ struct RadioState {
     bool cap_mpx_spectrum = false;
     bool cap_decoder = false;
     bool cap_iq_supported = false;
+    bool cap_iq_complex_supported = false;
     bool cap_iq_lowif12 = false;
     bool cap_iq_stereo_offset = false;
     bool cap_iq_zero_if = false;
     bool cap_iq_draft_q = false;
     bool cap_disc_supported = false;
     protocol::TriState cap_has_i2s = protocol::TriState::Unknown;
+    int cap_sig_fs_hz = 0;
+    std::string cap_sig_paths;
+    std::string cap_sig_iq_draft;
+    std::string cap_sig_iq_bw;
     int cap_am_filters = 0;
     int cap_fm_own_filters = 0;
     std::string cap_iq_modes;
     std::string cap_iq_offset_choices;
     std::string cap_disc_bw_options;
+
+    // @CAP,net self-described companion network audio endpoints.
+    bool cap_has_net = false;
+    int cap_net_http_port = 0;
+    std::string cap_net_audio_http;
+    std::string cap_net_audio_ws;
+    int cap_net_rtsp_port = 0;
+    bool cap_net_rtp_push = false;
+    int cap_net_rtp_port = 0;
+    std::string cap_net_rtp_fmt;
+
+    // Active baseband signal format echoed by @SIG / @IQ / @DISC.
+    protocol::SignalFormat sig_format = protocol::SignalFormat::Unknown;
+    int sig_fs_hz = 0;
+    int sig_center_hz = 0;
+    int sig_bw_hz = 0;
+    bool sig_draft = false;
 
     // Latest signal quality frame.
     protocol::StereoState stereo = protocol::StereoState::Mono;
@@ -280,6 +307,15 @@ public:
     bool setExtDisc(protocol::DiscProfile profile);
     bool setExtBand(protocol::Band band);
     bool setExtTuneHz(uint32_t freq_hz);
+    // Capability-aware smart helpers: emit @TUNE/@BAND/@MODE/@SSB_AGC when
+    // has_capabilities == true, or gracefully degrade to standard T<khz> / M0 /
+    // M1 / L0-L1 for third-party xdrd / PE5PVB / FM-DX-Tuner firmware.
+    bool hasCapabilities() const;
+    bool tuneSmartHz(uint32_t freq_hz);
+    bool tuneSmartKhz(uint32_t freq_khz);
+    bool setBandSmart(protocol::Band band);
+    bool setDemodSmart(protocol::Demod demod);
+    bool setSsbAgcSmart(bool fast);
     bool setExtFilterAm(int choice);
     bool setExtFilterFm(int bw_khz);
     bool setExtBandwidth(uint32_t hz);
@@ -323,6 +359,7 @@ private:
     void replaceTransport(std::shared_ptr<io::Transport> transport);
     void handleLineLocked(const std::string& line, bool* notify_log_rx);
     void handleExtCapabilityLocked(const protocol::WireEvent& event);
+    void resetCapabilitiesLocked();
     void syncRdsLocked();
     bool sendCommand(const std::string& command, bool log_tx = true);
     bool sendRawLineUnchecked(const std::string& line, bool log_tx);
@@ -347,6 +384,8 @@ private:
     std::atomic<bool> connected_ {false};
     std::atomic<uint64_t> last_rx_steady_ms_ {0};
     bool capabilities_requested_ = false;
+    bool cap_multipart_in_progress_ = false;
+    bool scan_saw_begin_ = false;
     std::string rx_buffer_;
 };
 

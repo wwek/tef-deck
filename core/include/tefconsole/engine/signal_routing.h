@@ -5,12 +5,14 @@
 #include "tefconsole/protocol/protocol.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace tefconsole::engine {
 
 class RadioController;
+struct RadioState;
 
 // Control plane: how tuning / radio commands are driven.
 enum class ControlPlane : int {
@@ -74,6 +76,7 @@ struct RoutingContext {
     double iq_bandwidth_hz = 2800.0;
     bool cap_ssb = false;
     bool cap_iq_supported = false;
+    bool cap_iq_complex_supported = false;
     bool cap_disc_supported = false;
 };
 
@@ -109,6 +112,19 @@ struct IqDecoderRecommendation {
 
 IqDecoderRecommendation recommendedIqForDecoder(decode::DecoderMode decoder);
 
+// Map firmware-reported baseband SignalFormat (@SIG/@IQ/@DISC fmt=...) to the
+// matching host SignalMode. Real 12 kHz IF / Disc routes to DiscIf; only
+// ComplexIq routes to Iq40k.
+std::optional<SignalMode> recommendedSignalModeForFormat(protocol::SignalFormat fmt);
+
+// Resolve companion HTTP Pull audio URL from @CAP,net metadata for an XDR-TCP host.
+// Returns empty string when @CAP,net explicitly advertises audio_http="" (no HTTP stream);
+// falls back to http://<host>/audio only when no @CAP,net section was received.
+std::string buildCompanionHttpAudioUrl(const std::string& host, const RadioState& cap_state);
+
+// Resolve preferred companion RTP Push port from @CAP,net (falls back to 5004).
+uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback = 5004);
+
 // Curated frequency + mode quick preset for digital decoders.
 struct DecoderQuickPreset {
     decode::DecoderMode decoder = decode::DecoderMode::Off;
@@ -128,9 +144,20 @@ struct DecoderQuickPreset {
 const std::vector<DecoderQuickPreset>& decoderQuickPresets();
 std::vector<DecoderQuickPreset> decoderQuickPresetsFor(decode::DecoderMode mode);
 
-// One-click preset execution: tunes radio (if connected & writable), selects
-// matching IQ sideband when in Iq40k mode, switches to DiscIf if requested from
-// Audio mode, and starts the target decoder.
+// Split helpers so JNI / audio threads can apply local decoder & IQ state under
+// audio_mutex and release the lock before issuing controller serial/TCP I/O.
+bool applyDecoderQuickPresetLocal(dsp::IqDemodulator* iq_demod,
+                                  decode::DecoderEngine* decoders,
+                                  SignalMode* signal_mode,
+                                  const DecoderQuickPreset& preset);
+
+void applyDecoderQuickPresetRadio(RadioController* radio,
+                                  SignalMode active_signal_mode,
+                                  const DecoderQuickPreset& preset,
+                                  bool control_writable);
+
+// One-click preset execution: applies local decoder/IQ state and tunes radio
+// (never sends firmware @MODE while in SignalMode::Iq40k).
 bool applyDecoderQuickPreset(RadioController* radio,
                              dsp::IqDemodulator* iq_demod,
                              decode::DecoderEngine* decoders,

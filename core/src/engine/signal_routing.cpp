@@ -317,7 +317,9 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
             "DRM30 requires 12 kHz IF (Disc / IF) or 40 kHz IQ stereo input; standard demodulated audio cannot decode OFDM.";
         out.hint_zh =
             "DRM30 需要 12 kHz 中频（Disc / IF）或 40 kHz IQ 输入，标准已解调音频无法解调 OFDM。";
-        if (ctx.cap_iq_supported) {
+        // Only recommend 40 kHz complex IQ when firmware explicitly advertises complex IQ;
+        // real 12 kHz Low-IF (lowif12) belongs in Disc / IF passthrough.
+        if (ctx.cap_iq_complex_supported) {
             out.action = HintAction::SwitchToIq40k;
             out.action_label_en = "Switch to 40 kHz IQ";
             out.action_label_zh = "切到 40 kHz IQ";
@@ -383,6 +385,66 @@ IqDecoderRecommendation recommendedIqForDecoder(decode::DecoderMode decoder)
     default:
         return {false, dsp::IqDemodMode::USB, 2700.0};
     }
+}
+
+std::optional<SignalMode> recommendedSignalModeForFormat(protocol::SignalFormat fmt)
+{
+    switch (fmt) {
+    case protocol::SignalFormat::ComplexIq:
+        return SignalMode::Iq40k;
+    case protocol::SignalFormat::RealIf:
+    case protocol::SignalFormat::RealDisc:
+        return SignalMode::DiscIf;
+    case protocol::SignalFormat::RealAf:
+        return SignalMode::Audio;
+    case protocol::SignalFormat::Unknown:
+    default:
+        return std::nullopt;
+    }
+}
+
+std::string buildCompanionHttpAudioUrl(const std::string& host, const RadioState& cap_state)
+{
+    if (host.empty()) {
+        return {};
+    }
+    const bool is_ipv6 = host.find(':') != std::string::npos && host.front() != '[';
+    const std::string host_part = is_ipv6 ? ("[" + host + "]") : host;
+
+    if (cap_state.cap_has_net) {
+        if (cap_state.cap_net_audio_http.empty()) {
+            // Firmware explicitly advertised @CAP,net with no HTTP audio endpoint.
+            return {};
+        }
+        if (cap_state.cap_net_audio_http.rfind("http://", 0) == 0 ||
+            cap_state.cap_net_audio_http.rfind("https://", 0) == 0) {
+            return cap_state.cap_net_audio_http;
+        }
+        const int port =
+            (cap_state.cap_net_http_port > 0 && cap_state.cap_net_http_port <= 65535)
+                ? cap_state.cap_net_http_port
+                : 80;
+        std::string path = cap_state.cap_net_audio_http;
+        if (path.front() != '/') {
+            path.insert(path.begin(), '/');
+        }
+        if (port == 80) {
+            return "http://" + host_part + path;
+        }
+        return "http://" + host_part + ":" + std::to_string(port) + path;
+    }
+
+    // Legacy fallback when peer did not advertise @CAP,net.
+    return "http://" + host_part + "/audio";
+}
+
+uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback)
+{
+    if (cap_state.cap_has_net && cap_state.cap_net_rtp_port > 0 &&
+        cap_state.cap_net_rtp_port <= 65535) {
+        return static_cast<uint16_t>(cap_state.cap_net_rtp_port);
+    }
+    return fallback;
 }
 
 const std::vector<DecoderQuickPreset>& decoderQuickPresets()
@@ -530,12 +592,10 @@ std::vector<DecoderQuickPreset> decoderQuickPresetsFor(decode::DecoderMode mode)
     return result;
 }
 
-bool applyDecoderQuickPreset(RadioController* radio,
-                             dsp::IqDemodulator* iq_demod,
-                             decode::DecoderEngine* decoders,
-                             SignalMode* signal_mode,
-                             const DecoderQuickPreset& preset,
-                             bool control_writable)
+bool applyDecoderQuickPresetLocal(dsp::IqDemodulator* iq_demod,
+                                  decode::DecoderEngine* decoders,
+                                  SignalMode* signal_mode,
+                                  const DecoderQuickPreset& preset)
 {
     if (preset.freq_khz == 0 || preset.decoder == decode::DecoderMode::Off) {
         return false;
@@ -556,24 +616,53 @@ bool applyDecoderQuickPreset(RadioController* radio,
             }
         }
     }
+    return true;
+}
 
-    if (radio != nullptr && control_writable) {
-        const auto st = radio->snapshot();
-        if (st.connected && st.auth_role != AuthRole::Guest) {
-            (void)radio->setExtBand(preset.band);
-            (void)radio->tune(preset.freq_khz);
-            if (preset.prefer_disc_if) {
-                if (st.cap_iq_supported) {
-                    (void)radio->enterIqLowif12(12);
-                } else if (st.cap_disc_supported) {
-                    (void)radio->sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC));
-                }
-            } else {
-                (void)radio->setExtMode(preset.demod);
-            }
-        }
+void applyDecoderQuickPresetRadio(RadioController* radio,
+                                  SignalMode active_signal_mode,
+                                  const DecoderQuickPreset& preset,
+                                  bool control_writable)
+{
+    if (radio == nullptr || !control_writable || preset.freq_khz == 0) {
+        return;
+    }
+    const auto st = radio->snapshot();
+    if (!st.connected || st.auth_role == AuthRole::Guest) {
+        return;
     }
 
+    (void)radio->setBandSmart(preset.band);
+    (void)radio->tuneSmartKhz(preset.freq_khz);
+
+    if (preset.prefer_disc_if) {
+        if (st.has_capabilities) {
+            if (st.cap_iq_lowif12 || st.cap_iq_supported) {
+                (void)radio->enterIqLowif12(12);
+            } else if (st.cap_disc_supported) {
+                (void)radio->sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC));
+            }
+        }
+    } else if (active_signal_mode != SignalMode::Iq40k) {
+        // Never emit firmware @MODE / M while 40 kHz IQ output is active;
+        // software IqDemodulator already handles sideband & bandwidth.
+        (void)radio->setDemodSmart(preset.demod);
+    }
+}
+
+bool applyDecoderQuickPreset(RadioController* radio,
+                             dsp::IqDemodulator* iq_demod,
+                             decode::DecoderEngine* decoders,
+                             SignalMode* signal_mode,
+                             const DecoderQuickPreset& preset,
+                             bool control_writable)
+{
+    if (!applyDecoderQuickPresetLocal(iq_demod, decoders, signal_mode, preset)) {
+        return false;
+    }
+    const SignalMode effective_mode =
+        signal_mode != nullptr ? *signal_mode : SignalMode::Audio;
+    applyDecoderQuickPresetRadio(radio, effective_mode, preset, control_writable);
     return true;
 }
 

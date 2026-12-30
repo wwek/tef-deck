@@ -86,6 +86,19 @@ enum class TriState {
 const char* triStateName(TriState state);
 TriState parseTriState(const std::string& value);
 
+// Explicit baseband signal format advertised in @SIG / @IQ / @DISC echoes so
+// clients never misroute 12 kHz real Low-IF into a complex IQ demodulator.
+enum class SignalFormat {
+    Unknown = 0,
+    RealAf,
+    RealDisc,
+    RealIf,
+    ComplexIq,
+};
+
+const char* signalFormatName(SignalFormat fmt);
+SignalFormat parseSignalFormat(const std::string& value);
+
 struct ScanPoint {
     uint32_t freq_khz = 0;
     double level = 0.0;
@@ -142,6 +155,7 @@ struct WireEvent {
         ExtDecoder,
         ExtDecoderText,
         ExtIq,
+        ExtSig,
         ExtError,
         TcpAuthFailed,
         TcpGuestMode,
@@ -155,6 +169,11 @@ struct WireEvent {
     Band band = Band::FM;
     RawMode raw_mode = RawMode::Off;
     DiscProfile disc_profile = DiscProfile::Off;
+    SignalFormat signal_format = SignalFormat::Unknown;
+    int sample_rate_hz = 0;
+    int center_hz = 0;
+    int bw_hz = 0;
+    std::string cap_group;
     uint32_t freq_khz = 0;
     uint32_t freq_hz = 0;
     uint32_t step_khz = 0;

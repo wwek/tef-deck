@@ -93,6 +93,7 @@ private:
     std::atomic<float> audio_level_dbfs_ {-120.0f};
     std::atomic<uint64_t> frames_processed_ {0};
     std::atomic<int> signal_mode_ {static_cast<int>(SignalMode::Audio)};
+    protocol::SignalFormat last_routed_sig_format_ = protocol::SignalFormat::Unknown;
 
     // Watermarks for incremental structured ingestion into map & decode log store.
     size_t seen_ft8_count_ = 0;

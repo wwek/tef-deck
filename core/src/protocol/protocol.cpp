@@ -223,6 +223,44 @@ TriState parseTriState(const std::string& value)
     return TriState::Unknown;
 }
 
+const char* signalFormatName(SignalFormat fmt)
+{
+    switch (fmt) {
+    case SignalFormat::RealAf: return "real_af";
+    case SignalFormat::RealDisc: return "real_disc";
+    case SignalFormat::RealIf: return "real_if";
+    case SignalFormat::ComplexIq: return "complex_iq";
+    case SignalFormat::Unknown:
+    default: return "unknown";
+    }
+}
+
+SignalFormat parseSignalFormat(const std::string& value)
+{
+    const std::string t = trim(value);
+    if (t.empty()) {
+        return SignalFormat::Unknown;
+    }
+    std::string lower;
+    lower.reserve(t.size());
+    for (char ch : t) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    if (lower == "real_af" || lower == "af" || lower == "audio") {
+        return SignalFormat::RealAf;
+    }
+    if (lower == "real_disc" || lower == "disc") {
+        return SignalFormat::RealDisc;
+    }
+    if (lower == "real_if" || lower == "if12" || lower == "lowif12") {
+        return SignalFormat::RealIf;
+    }
+    if (lower == "complex_iq" || lower == "iq" || lower == "iq40") {
+        return SignalFormat::ComplexIq;
+    }
+    return SignalFormat::Unknown;
+}
+
 const char* signalUnitKey(SignalUnit unit)
 {
     switch (unit) {
@@ -1071,7 +1109,13 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
     if (cmd == "@CAP") {
         ev.type = WireEvent::Type::ExtCapability;
         ev.text = clampText(line, kMaxExtText);
-        for (size_t i = 1; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+        size_t start_idx = 1;
+        if (tokens.size() >= 2 && tokens[1].find('=') == std::string::npos &&
+            !tokens[1].empty()) {
+            ev.cap_group = clampText(tokens[1], kMaxFieldKey);
+            start_idx = 2;
+        }
+        for (size_t i = start_idx; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
             size_t eq = tokens[i].find('=');
             if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
                 continue;
@@ -1121,6 +1165,29 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             if (parseDiscProfile(tokens[1], &profile)) {
                 ev.disc_profile = profile;
                 ev.raw_mode = profile == DiscProfile::Off ? RawMode::Off : RawMode::DISC;
+                ev.signal_format =
+                    profile == DiscProfile::Off ? SignalFormat::RealAf : SignalFormat::RealDisc;
+            }
+            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+                size_t eq = tokens[i].find('=');
+                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                    continue;
+                }
+                std::string key = tokens[i].substr(0, eq);
+                std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
+                ev.fields.emplace_back(key, val);
+                int v = 0;
+                if (key == "fmt") {
+                    const SignalFormat sf = parseSignalFormat(val);
+                    if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+                } else if (key == "fs" && parseInt(val, &v) && v > 0) {
+                    ev.sample_rate_hz = v;
+                } else if (key == "bw" && parseInt(val, &v) && v > 0) {
+                    ev.bw_hz = v <= 100 ? v * 1000 : v;
+                    ev.bw_khz = v <= 100 ? v : v / 1000;
+                } else if (key == "draft" && parseInt(val, &v)) {
+                    ev.flag2 = v != 0;
+                }
             }
         }
         events.push_back(std::move(ev));
@@ -1244,8 +1311,12 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             ev.text = tokens[1];
             if (tokens[1] == "off") {
                 ev.raw_mode = RawMode::Off;
+                ev.signal_format = SignalFormat::RealAf;
             } else {
                 ev.raw_mode = RawMode::IQ;
+                if (tokens[1] == "lowif12" || tokens[1] == "if12") {
+                    ev.signal_format = SignalFormat::RealIf;
+                }
             }
             for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
                 size_t eq = tokens[i].find('=');
@@ -1254,14 +1325,87 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                 }
                 std::string key = tokens[i].substr(0, eq);
                 std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
+                ev.fields.emplace_back(key, val);
+                if (key == "fmt") {
+                    const SignalFormat sf = parseSignalFormat(val);
+                    if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+                    continue;
+                }
                 int v = 0;
                 if (!parseInt(val, &v)) {
                     continue;
                 }
-                if (key == "offset") ev.offset_hz = v;
-                else if (key == "experimental") ev.flag = v != 0;
-                else if (key == "draft") ev.flag2 = v != 0;
+                if (key == "offset") {
+                    ev.offset_hz = v;
+                    if (ev.center_hz == 0) ev.center_hz = v;
+                } else if (key == "center") {
+                    ev.center_hz = v;
+                    if (ev.offset_hz == 0) ev.offset_hz = v;
+                } else if (key == "fs" && v > 0) {
+                    ev.sample_rate_hz = v;
+                } else if (key == "bw" && v > 0) {
+                    ev.bw_hz = v <= 100 ? v * 1000 : v;
+                    ev.bw_khz = v <= 100 ? v : v / 1000;
+                } else if (key == "experimental") {
+                    ev.flag = v != 0;
+                } else if (key == "draft") {
+                    ev.flag2 = v != 0;
+                }
+            }
+        }
+        events.push_back(std::move(ev));
+        return events;
+    }
+    if (cmd == "@SIG") {
+        ev.type = WireEvent::Type::ExtSig;
+        if (tokens.size() >= 2) {
+            ev.text = clampText(tokens[1], kMaxFieldValue);
+            if (tokens[1] == "off") {
+                ev.raw_mode = RawMode::Off;
+                ev.signal_format = SignalFormat::RealAf;
+            } else if (tokens[1] == "disc") {
+                ev.raw_mode = RawMode::DISC;
+                ev.signal_format = SignalFormat::RealDisc;
+            } else if (tokens[1] == "if12" || tokens[1] == "lowif12") {
+                ev.raw_mode = RawMode::IQ;
+                ev.signal_format = SignalFormat::RealIf;
+            } else if (tokens[1] == "iq" || tokens[1] == "iq40") {
+                ev.raw_mode = RawMode::IQ;
+                ev.signal_format = SignalFormat::ComplexIq;
+            }
+            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+                size_t eq = tokens[i].find('=');
+                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                    continue;
+                }
+                std::string key = tokens[i].substr(0, eq);
+                std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
                 ev.fields.emplace_back(key, val);
+                if (key == "fmt") {
+                    const SignalFormat sf = parseSignalFormat(val);
+                    if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+                } else if (key == "profile") {
+                    DiscProfile prof = DiscProfile::Off;
+                    if (parseDiscProfile(val, &prof)) ev.disc_profile = prof;
+                } else if (key == "sub") {
+                    ev.text2 = val;
+                } else {
+                    int v = 0;
+                    if (!parseInt(val, &v)) continue;
+                    if (key == "fs" && v > 0) {
+                        ev.sample_rate_hz = v;
+                    } else if (key == "center" || key == "offset") {
+                        ev.center_hz = v;
+                        ev.offset_hz = v;
+                    } else if (key == "bw" && v > 0) {
+                        ev.bw_hz = v <= 100 ? v * 1000 : v;
+                        ev.bw_khz = v <= 100 ? v : v / 1000;
+                    } else if (key == "draft") {
+                        ev.flag2 = v != 0;
+                    } else if (key == "experimental") {
+                        ev.flag = v != 0;
+                    }
+                }
             }
         }
         events.push_back(std::move(ev));

@@ -5261,9 +5261,9 @@ void DrmDecoder::processOfdmSymbol(bool use_preloaded)
 
 void DrmDecoder::handleOfdmSymbol()
 {
-    constexpr size_t tu = ofdmModeBFftSize();
+    static constexpr int tu = static_cast<int>(ofdmModeBFftSize());
     auto binOf = [](int k) {
-        return static_cast<size_t>((k + static_cast<int>(tu)) % static_cast<int>(tu));
+        return static_cast<size_t>((k + tu) % tu);
     };
     static const int time_k[] = {14, 16, 18, 20, 24, 26, 32, 36, 42, 44,
                                  48, 49, 50, 54, 56, 62, 64, 66, 68};
@@ -5357,9 +5357,9 @@ void DrmDecoder::handleOfdmSymbol()
 void DrmDecoder::extractEqualizedCells(int symbol, const int* carriers, size_t count,
                                        std::vector<std::complex<float>>* out)
 {
-    constexpr size_t tu = ofdmModeBFftSize();
+    static constexpr int tu = static_cast<int>(ofdmModeBFftSize());
     auto binOf = [](int k) {
-        return static_cast<size_t>((k + static_cast<int>(tu)) % static_cast<int>(tu));
+        return static_cast<size_t>((k + tu) % tu);
     };
     std::vector<std::pair<int, std::complex<double>>> pilots;
     pilots.reserve(64);

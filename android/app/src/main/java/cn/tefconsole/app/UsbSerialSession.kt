@@ -18,6 +18,9 @@ class UsbSerialSession(
     private val device: UsbDevice,
     private val handle: Long,
 ) {
+    val deviceName: String
+        get() = device.deviceName
+
     private var connection: UsbDeviceConnection? = null
     private var dataInterface: UsbInterface? = null
     private var controlInterface: UsbInterface? = null

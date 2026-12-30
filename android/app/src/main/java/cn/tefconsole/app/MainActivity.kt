@@ -27,10 +27,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,9 +40,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -63,21 +68,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.util.Locale
 
 private class ConsoleUiState {
     var snapshot by mutableStateOf(JSONObject())
@@ -135,19 +148,19 @@ class MainActivity : ComponentActivity() {
             val local = service as? TefSessionService.LocalBinder
             sessionService = local?.getService()
             serviceBound = sessionService != null
-            statusText = sessionService?.statusMessage ?: "Service unavailable"
+            statusText = sessionService?.statusMessage ?: getString(R.string.msg_service_not_ready)
             uiRefresh.value++
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             sessionService = null
             serviceBound = false
-            statusText = "Session service disconnected"
+            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
         }
     }
 
-    private var statusText by mutableStateOf("Disconnected")
+    private var statusText by mutableStateOf("")
     private var uiRefresh = mutableStateOf(0)
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
@@ -163,7 +176,7 @@ class MainActivity : ComponentActivity() {
             if (granted && device != null) {
                 openUsbDevice(device)
             } else {
-                statusText = "USB permission denied"
+                statusText = getString(R.string.msg_usb_permission_denied)
                 uiRefresh.value++
             }
         }
@@ -187,7 +200,7 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             startAudioCapture()
         } else {
-            statusText = "Microphone permission denied"
+            statusText = getString(R.string.msg_mic_permission_denied)
             uiRefresh.value++
         }
     }
@@ -205,13 +218,14 @@ class MainActivity : ComponentActivity() {
             saveRecordingToSharedStorage()
         } else {
             pendingSaveAfterStoragePermission = false
-            statusText = "Storage permission denied"
+            statusText = getString(R.string.msg_storage_permission_denied)
             uiRefresh.value++
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (statusText.isEmpty()) statusText = getString(R.string.status_disconnected)
         if (!bindService(
                 Intent(this, TefSessionService::class.java),
                 serviceConnection,
@@ -298,7 +312,7 @@ class MainActivity : ComponentActivity() {
     private fun openUsbDevice(device: UsbDevice) {
         val service = sessionService
         if (service == null) {
-            statusText = "Session service not ready"
+            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
             return
         }
@@ -313,7 +327,7 @@ class MainActivity : ComponentActivity() {
         val devices = UsbSerialSession.findSupportedDevices(manager)
         val device = pendingUsbDevice ?: devices.firstOrNull()
         if (device == null) {
-            statusText = "No TEF668X USB device (VID 1209) found"
+            statusText = getString(R.string.msg_no_usb_device)
             uiRefresh.value++
             return
         }
@@ -331,7 +345,7 @@ class MainActivity : ComponentActivity() {
     private fun stopUsb() {
         val service = sessionService
         service?.disconnectUsb()
-        statusText = service?.statusMessage ?: "Disconnected"
+        statusText = service?.statusMessage ?: getString(R.string.status_disconnected)
         uiRefresh.value++
     }
 
@@ -344,7 +358,7 @@ class MainActivity : ComponentActivity() {
         }
         val service = sessionService
         if (service == null) {
-            statusText = "Session service not ready"
+            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
             return
         }
@@ -357,14 +371,14 @@ class MainActivity : ComponentActivity() {
     private fun stopAudioCapture() {
         val service = sessionService
         service?.stopAudio()
-        statusText = service?.statusMessage ?: "Disconnected"
+        statusText = service?.statusMessage ?: getString(R.string.status_disconnected)
         uiRefresh.value++
     }
 
     private fun startRecording() {
         val service = sessionService
         if (service == null) {
-            statusText = "Session service not ready"
+            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
             return
         }
@@ -376,14 +390,14 @@ class MainActivity : ComponentActivity() {
     private fun stopRecording() {
         val service = sessionService
         service?.stopRecording()
-        statusText = service?.statusMessage ?: "Recording stop failed"
+        statusText = service?.statusMessage ?: getString(R.string.status_recording_stop_failed)
         uiRefresh.value++
     }
 
     private fun shareRecording() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = "No recording to share"
+            statusText = getString(R.string.msg_no_recording_share)
             uiRefresh.value++
             return
         }
@@ -402,7 +416,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(intent, chooserTitle))
         } catch (t: Throwable) {
             Log.w(TAG, "share file failed", t)
-            statusText = "Share failed: ${t.message}"
+            statusText = getString(R.string.msg_share_failed, t.message ?: "")
             uiRefresh.value++
         }
     }
@@ -410,7 +424,7 @@ class MainActivity : ComponentActivity() {
     private fun exportAndShareLog() {
         val service = sessionService
         if (service == null) {
-            statusText = "Session service not ready"
+            statusText = getString(R.string.msg_service_not_ready)
             uiRefresh.value++
             return
         }
@@ -428,7 +442,7 @@ class MainActivity : ComponentActivity() {
     private fun saveRecording() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = "No recording to save"
+            statusText = getString(R.string.msg_no_recording_save)
             uiRefresh.value++
             return
         }
@@ -446,7 +460,7 @@ class MainActivity : ComponentActivity() {
     private fun saveRecordingToSharedStorage() {
         val file = sessionService?.lastRecordingFile
         if (file == null || !file.exists()) {
-            statusText = "No recording to save"
+            statusText = getString(R.string.msg_no_recording_save)
             uiRefresh.value++
             return
         }
@@ -492,10 +506,10 @@ class MainActivity : ComponentActivity() {
                 val scanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(dest))
                 sendBroadcast(scanIntent)
             }
-            statusText = "Saved ${file.name} to Music/TefConsole"
+            statusText = getString(R.string.msg_saved_recording, file.name)
         } catch (t: Throwable) {
             Log.w(TAG, "save recording failed", t)
-            statusText = "Save failed: ${t.message}"
+            statusText = getString(R.string.msg_save_failed, t.message ?: "")
         }
         uiRefresh.value++
     }
@@ -507,6 +521,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppScreen() {
         val ui = remember { ConsoleUiState() }
+        var showSettings by remember { mutableStateOf(false) }
+        var showModePicker by remember { mutableStateOf(false) }
+        var showTuneEditor by remember { mutableStateOf(false) }
+        var showLogs by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
             var lastFreq = -1
@@ -562,419 +580,527 @@ class MainActivity : ComponentActivity() {
         val connected = ui.snapshot.optBoolean("connected", false)
         val ready = ui.snapshot.optBoolean("session_ready", false)
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0E1217))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "TEF668X Console",
-                    color = Color(0xFFEAF2FA),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    if (ready) "Connected" else if (connected) "Waiting OK" else "Disconnected",
-                    color = if (ready) Color(0xFF3AD29F) else Color(0xFFE74C3C),
-                )
-                Spacer(Modifier.weight(1f))
-                Button(onClick = { startConnect() }) { Text("Connect USB") }
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = { stopUsb() }) { Text("Disconnect") }
-            }
-            Text(statusText, color = Color(0xFF9AA5AE))
-
-            BoxWithConstraints(
+        ConsoleTheme {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                    .fillMaxSize()
+                    .background(ConsoleColors.Bg),
             ) {
-                if (maxWidth >= 840.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
+                ConsoleTopBar(
+                    ready = ready,
+                    connected = connected,
+                    statusText = statusText,
+                    onConnect = { startConnect() },
+                    onDisconnect = { stopUsb() },
+                    onSettings = { showSettings = true },
+                )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    if (maxWidth >= 840.dp) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            TunerPanel(ui)
-                            TunerAdvancedPanel(ui)
-                            SignalPanel(ui)
-                            ScanPanel(ui)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                HeroTunerCard(
+                                    ui = ui,
+                                    onConnect = { startConnect() },
+                                    onEditFrequency = { showTuneEditor = true },
+                                    onPickMode = { showModePicker = true },
+                                )
+                                if (ready) SignalRdsCard(ui)
+                                ScanCard(ui)
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                AudioCard(ui)
+                                DiagnosticsLink(onClick = { showLogs = true })
+                                Spacer(Modifier.height(4.dp))
+                            }
                         }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AudioDecoderPanel(ui)
-                            LogPanel(ui)
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TunerPanel(ui)
-                        TunerAdvancedPanel(ui)
-                        SignalPanel(ui)
-                        ScanPanel(ui)
-                        AudioDecoderPanel(ui)
-                        LogPanel(ui)
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun TunerPanel(ui: ConsoleUiState) {
-        Panel("Tuner (FMDX / XDR full protocol)") {
-            var bandIndex by remember { mutableStateOf(0) }
-            val bands = listOf("FM", "LW", "MW", "SW", "OIRT", "AIR")
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                bands.forEachIndexed { index, name ->
-                    OutlinedButton(onClick = {
-                        bandIndex = index
-                        sessionService?.sendCommand("@BAND," + bands[index])
-                    }) { Text(name) }
-                }
-            }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val modes = listOf(
-                    "WFM" to "wfm", "NFM" to "nfm", "AM" to "am", "SAM" to "sam",
-                    "USB" to "usb", "LSB" to "lsb", "DISC" to "disc", "IQ" to "iq",
-                )
-                modes.forEachIndexed { index, pair ->
-                    OutlinedButton(onClick = {
-                        ui.selectedMode = index
-                        sessionService?.sendCommand("@MODE," + pair.second)
-                    }) { Text(pair.first) }
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                OutlinedTextField(
-                    value = ui.freqText,
-                    onValueChange = { ui.freqText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("kHz") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.width(150.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    val f = ui.freqText.toIntOrNull() ?: 0
-                    if (f > 0) sessionService?.sendCommand("@TUNE," + (f * 1000))
-                }) { Text("Tune") }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = {
-                    sessionService?.sendCommand("C1")
-                }) { Text("<<") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    sessionService?.sendCommand("C2")
-                }) { Text(">>") }
-                Spacer(Modifier.width(12.dp))
-                Text("Vol ${ui.volume.toInt()}", color = Color(0xFFCFD6DE))
-                Spacer(Modifier.width(4.dp))
-                Button(onClick = {
-                    val next = ((ui.volume.toInt() - 5).coerceAtLeast(0))
-                    ui.volume = next.toFloat()
-                    sessionService?.setVolume(next)
-                }) { Text("-5") }
-                Spacer(Modifier.width(4.dp))
-                Button(onClick = {
-                    val next = ((ui.volume.toInt() + 5).coerceAtMost(100))
-                    ui.volume = next.toFloat()
-                    sessionService?.setVolume(next)
-                }) { Text("+5") }
-            }
-            Text(
-                "Band ${ui.snapshot.optString("band_name", "--")}  Demod ${ui.snapshot.optString("demod_name", "--")}  Raw ${ui.snapshot.optString("raw_mode", "off")}",
-                color = Color(0xFF9AA5AE),
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-    }
-
-    @Composable
-    private fun ControlRow(label: String, content: @Composable () -> Unit) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            Text(label, color = Color(0xFF9AA5AE))
-            Spacer(Modifier.width(6.dp))
-            content()
-        }
-    }
-
-    @Composable
-    private fun TunerAdvancedPanel(ui: ConsoleUiState) {
-        Panel("Tuner Controls (legacy + @ extensions)") {
-            val demod = ui.snapshot.optString("demod_name", "wfm")
-            val choices = bandwidthChoices(demod)
-            ControlRow("BW") {
-                choices.forEach { hz ->
-                    OutlinedButton(onClick = {
-                        sessionService?.setBandwidth(hz)
-                    }) {
-                        Text(if (hz == 0) "Auto" else if (hz >= 1000) "${hz / 1000}k" else "${hz}Hz")
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("Deemph (${ui.deemphasis})") {
-                listOf(0 to "50us", 1 to "75us", 2 to "Off").forEach { (value, name) ->
-                    OutlinedButton(onClick = {
-                        ui.deemphasis = value
-                        sessionService?.setDeemphasis(value)
-                    }) { Text(name) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("RF AGC (${ui.agc})") {
-                for (value in 0..3) {
-                    OutlinedButton(onClick = {
-                        ui.agc = value
-                        sessionService?.setAgc(value)
-                    }) { Text(value.toString()) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("Output (${ui.outputMode})") {
-                listOf(0 to "Auto", 1 to "Mono", 2 to "MPX").forEach { (value, name) ->
-                    OutlinedButton(onClick = {
-                        ui.outputMode = value
-                        sessionService?.setOutputMode(value)
-                    }) { Text(name) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("Antenna (${ui.antenna})") {
-                for (value in 0..3) {
-                    OutlinedButton(onClick = {
-                        ui.antenna = value
-                        sessionService?.setAntenna(value)
-                    }) { Text(value.toString()) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("Squelch (${ui.squelch})") {
-                listOf(0 to "Off", 1 to "1", 2 to "2", 3 to "3", 5 to "5", 10 to "10").forEach { (value, name) ->
-                    OutlinedButton(onClick = {
-                        ui.squelch = value
-                        sessionService?.setSquelch(value)
-                    }) { Text(name) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("Process") {
-                OutlinedButton(onClick = {
-                    ui.eq = !ui.eq
-                    sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
-                }) { Text("EQ ${if (ui.eq) "on" else "off"}") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.ims = !ui.ims
-                    sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
-                }) { Text("IMS ${if (ui.ims) "on" else "off"}") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.nr = !ui.nr
-                    sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
-                }) { Text("NR ${if (ui.nr) "on" else "off"}") }
-            }
-            ControlRow("SSB AGC") {
-                OutlinedButton(onClick = {
-                    ui.ssbAgc = 0
-                    sessionService?.setSsbAgc(false)
-                }) { Text("Slow${if (ui.ssbAgc == 0) " *" else ""}") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.ssbAgc = 1
-                    sessionService?.setSsbAgc(true)
-                }) { Text("Fast${if (ui.ssbAgc != 0) " *" else ""}") }
-            }
-            ControlRow("Narrow pitch (${ui.narrowPitch} Hz)") {
-                listOf(500, 700, 1000).forEach { hz ->
-                    OutlinedButton(onClick = {
-                        ui.narrowPitch = hz
-                        sessionService?.setNarrowPitch(hz)
-                    }) { Text(hz.toString()) }
-                    Spacer(Modifier.width(4.dp))
-                }
-            }
-            ControlRow("PPM (${ui.ppm})") {
-                OutlinedButton(onClick = {
-                    val next = (ui.ppm - 10).coerceAtLeast(-1000)
-                    ui.ppm = next
-                    sessionService?.setCalibrationPpm(next)
-                }) { Text("-10") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.ppm = 0
-                    sessionService?.setCalibrationPpm(0)
-                }) { Text("0") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    val next = (ui.ppm + 10).coerceAtMost(1000)
-                    ui.ppm = next
-                    sessionService?.setCalibrationPpm(next)
-                }) { Text("+10") }
-            }
-        }
-    }
-
-    @Composable
-    private fun SignalPanel(ui: ConsoleUiState) {
-        val snapshot = ui.snapshot
-        val rds = snapshot.optJSONObject("rds")
-        Panel("Signal & RDS") {
-            val stereo = snapshot.optString("stereo", "mono")
-            val hasLevel = snapshot.optBoolean("has_level", false)
-            val level = snapshot.optDouble("level_dbf", 0.0)
-            Text(
-                if (hasLevel) "Mode %s  Stereo %s  Level %.1f dBf  WAM %d  USN %d  BW %d kHz"
-                    .format(
-                        snapshot.optString("mode_name", "?"), stereo, level,
-                        snapshot.optInt("wam"), snapshot.optInt("usn"), snapshot.optInt("bw_khz")
-                    )
-                else "Mode ${snapshot.optString("mode_name", "?")}  Level --",
-                color = Color(0xFFCFD6DE),
-                fontFamily = FontFamily.Monospace,
-            )
-            val pi = rds?.optInt("pi", -1) ?: -1
-            Text(
-                "PI ${if (pi >= 0) "%04X".format(pi) else "----"}  PTY ${rds?.optString("pty_label", "") ?: ""}",
-                color = Color(0xFFCFD6DE),
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                "PS ${rds?.optString("ps", "").orEmpty().ifEmpty { "--------" }}",
-                color = Color(0xFFEAF2FA),
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                "RT ${rds?.optString("rt", "").orEmpty().ifEmpty { "--" }}",
-                color = Color(0xFF9AA5AE),
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-    }
-
-    @Composable
-    private fun ScanPanel(ui: ConsoleUiState) {
-        val scan = ui.snapshot.optJSONObject("scan")
-        Panel("Spectral Scan") {
-            val scanActive = scan?.optBoolean("active", false) ?: false
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                OutlinedTextField(
-                    value = ui.scanFrom,
-                    onValueChange = { ui.scanFrom = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("From kHz") },
-                    singleLine = true,
-                    modifier = Modifier.width(120.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                OutlinedTextField(
-                    value = ui.scanTo,
-                    onValueChange = { ui.scanTo = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("To kHz") },
-                    singleLine = true,
-                    modifier = Modifier.width(120.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                OutlinedTextField(
-                    value = ui.scanStep,
-                    onValueChange = { ui.scanStep = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Step kHz") },
-                    singleLine = true,
-                    modifier = Modifier.width(110.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = ui.scanRepeat, onCheckedChange = { ui.scanRepeat = it })
-                    Text("Repeat", color = Color(0xFFCFD6DE))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = ui.scanMaxHold, onCheckedChange = {
-                        ui.scanMaxHold = it
-                        sessionService?.setScanMaxHold(it)
-                    })
-                    Text("Max hold", color = Color(0xFFCFD6DE))
-                }
-                Button(onClick = {
-                    if (scanActive) {
-                        sessionService?.stopScan()
                     } else {
-                        sessionService?.startScan(
-                            ui.scanFrom.toIntOrNull() ?: 87500,
-                            ui.scanTo.toIntOrNull() ?: 108000,
-                            ui.scanStep.toIntOrNull() ?: 100,
-                            0,
-                            ui.scanRepeat,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            HeroTunerCard(
+                                ui = ui,
+                                onConnect = { startConnect() },
+                                onEditFrequency = { showTuneEditor = true },
+                                onPickMode = { showModePicker = true },
+                            )
+                            if (ready) SignalRdsCard(ui)
+                            ScanCard(ui)
+                            AudioCard(ui)
+                            DiagnosticsLink(onClick = { showLogs = true })
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+            }
+
+            if (showSettings) {
+                SettingsDialog(
+                    ui = ui,
+                    onDismiss = { showSettings = false },
+                    onShowLogs = {
+                        showSettings = false
+                        showLogs = true
+                    },
+                )
+            }
+            if (showModePicker) {
+                ModePickerDialog(ui = ui, onDismiss = { showModePicker = false })
+            }
+            if (showTuneEditor) {
+                FrequencyDialog(ui = ui, onDismiss = { showTuneEditor = false })
+            }
+            if (showLogs) {
+                LogDialog(ui = ui, onDismiss = { showLogs = false })
+            }
+        }
+    }
+
+    @Composable
+    private fun ConsoleTopBar(
+        ready: Boolean,
+        connected: Boolean,
+        statusText: String,
+        onConnect: () -> Unit,
+        onDisconnect: () -> Unit,
+        onSettings: () -> Unit,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.app_name),
+                    color = ConsoleColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(
+                        when {
+                            ready -> ConsoleColors.Success
+                            connected -> ConsoleColors.Warning
+                            else -> ConsoleColors.TextSecondary
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    val subtitle = statusText.ifEmpty {
+                        stringResource(
+                            if (connected) R.string.status_connected
+                            else R.string.status_disconnected
                         )
                     }
-                }) { Text(if (scanActive) "Stop Scan" else "Start Scan") }
-            }
-            val points = scan?.optJSONArray("points")
-            val scanPts = mutableListOf<Pair<Double, Double>>()
-            if (points != null) {
-                for (i in 0 until points.length()) {
-                    val p = points.optJSONObject(i) ?: continue
-                    scanPts.add(p.optDouble("freq", 0.0) to p.optDouble("level", 0.0))
+                    Text(
+                        subtitle,
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-            val count = scanPts.size
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Text(
-                    "Points: $count  zoom %.1fx".format(ui.scanZoom),
-                    color = Color(0xFF9AA5AE),
+            Spacer(Modifier.width(10.dp))
+            if (!ready) {
+                AccentButton(
+                    text = stringResource(
+                        if (connected) R.string.action_connect_device
+                        else R.string.action_connect
+                    ),
+                    onClick = onConnect,
+                    enabled = !connected,
+                    height = 40.dp,
                 )
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = {
-                    ui.scanZoom = (ui.scanZoom / 2f).coerceAtLeast(1f)
-                    if (ui.scanZoom <= 1f) ui.scanOffset = 0f
-                }) { Text("Zoom-") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.scanZoom = (ui.scanZoom * 2f).coerceAtMost(8f)
-                }) { Text("Zoom+") }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = {
-                    ui.scanZoom = 1f
-                    ui.scanOffset = 0f
-                }) { Text("Reset") }
                 Spacer(Modifier.width(8.dp))
-                Text("tap point to tune, drag to pan", color = Color(0xFF9AA5AE))
+            } else {
+                SecondaryButton(
+                    text = stringResource(R.string.action_disconnect),
+                    onClick = onDisconnect,
+                    height = 40.dp,
+                )
+                Spacer(Modifier.width(8.dp))
             }
-            if (count >= 2) {
+            SecondaryButton(
+                text = stringResource(R.string.action_settings),
+                onClick = onSettings,
+                height = 40.dp,
+            )
+        }
+    }
+
+    @Composable
+    private fun HeroTunerCard(
+        ui: ConsoleUiState,
+        onConnect: () -> Unit,
+        onEditFrequency: () -> Unit,
+        onPickMode: () -> Unit,
+    ) {
+        val snapshot = ui.snapshot
+        val connected = snapshot.optBoolean("connected", false)
+        val ready = snapshot.optBoolean("session_ready", false)
+        ConsoleCard {
+            when {
+                !connected -> {
+                    CardTitle(stringResource(R.string.tuner_title))
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        stringResource(R.string.tuner_disconnected_title),
+                        color = ConsoleColors.TextPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.tuner_disconnected_body),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    AccentButton(
+                        text = stringResource(R.string.action_connect_usb_tuner),
+                        onClick = onConnect,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        stringResource(R.string.tuner_audio_hint),
+                        color = ConsoleColors.TextSecondary.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                    )
+                }
+                !ready -> {
+                    CardTitle(stringResource(R.string.tuner_title))
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(ConsoleColors.Warning, 8.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.tuner_handshake_title),
+                            color = ConsoleColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.tuner_handshake_body),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConsoleColors.SurfaceHigh)
+                                .border(1.dp, ConsoleColors.Outline, CircleShape)
+                                .clickable(onClick = onPickMode)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val band = snapshot.optString("band_name", "FM").uppercase()
+                            val rawMode = snapshot.optString("raw_mode", "off")
+                            val demod = if (rawMode != "off") {
+                                rawMode.uppercase()
+                            } else {
+                                demodDisplayName(snapshot.optString("demod_name", "WFM"))
+                            }
+                            Text(
+                                "$band · $demod",
+                                color = ConsoleColors.Accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("⌄", color = ConsoleColors.Accent, fontSize = 13.sp)
+                        }
+                        val stereo = snapshot.optString("stereo", "mono")
+                        val isStereo = stereo.startsWith("stereo")
+                        Text(
+                            stringResource(
+                                if (isStereo) R.string.badge_stereo else R.string.badge_mono
+                            ),
+                            color = if (isStereo) ConsoleColors.Success else ConsoleColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConsoleColors.SurfaceHigh)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onEditFrequency)
+                            .padding(vertical = 2.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                formatFrequency(snapshot),
+                                color = ConsoleColors.TextPrimary,
+                                fontSize = 62.sp,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = (-1.5).sp,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                stringResource(R.string.unit_mhz),
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
+                        }
+                        val ps = snapshot.optJSONObject("rds")
+                            ?.optString("ps", "")
+                            ?.trim()
+                            .orEmpty()
+                        Text(
+                            if (ps.isNotEmpty()) ps
+                            else stringResource(R.string.hint_tap_frequency),
+                            color = if (ps.isNotEmpty()) ConsoleColors.TextPrimary
+                            else ConsoleColors.TextSecondary.copy(alpha = 0.75f),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        RoundIconButton("‹‹", onClick = { sessionService?.seek(1) }, fontSize = 18.sp)
+                        RoundIconButton("−", onClick = { stepTune(ui, -1) })
+                        RoundIconButton("+", onClick = { stepTune(ui, 1) })
+                        RoundIconButton("››", onClick = { sessionService?.seek(2) }, fontSize = 18.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SignalRdsCard(ui: ConsoleUiState) {
+        val snapshot = ui.snapshot
+        val rds = snapshot.optJSONObject("rds")
+        ConsoleCard {
+            CardTitle(stringResource(R.string.signal_title))
+            Spacer(Modifier.height(12.dp))
+            val hasLevel = snapshot.optBoolean("has_level", false)
+            val level = snapshot.optDouble("level_dbf", 0.0)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SignalBar(level, Modifier.weight(1f))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    if (hasLevel) {
+                        stringResource(
+                            R.string.signal_level,
+                            String.format(Locale.US, "%.1f", level),
+                        )
+                    } else {
+                        stringResource(R.string.signal_no_level)
+                    },
+                    color = ConsoleColors.TextPrimary,
+                    fontSize = 13.sp,
+                )
+            }
+            val bw = snapshot.optInt("bw_khz", 0)
+            if (bw > 0) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    stringResource(R.string.signal_bw, bw),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            DividerLine()
+            val ps = rds?.optString("ps", "")?.trim().orEmpty()
+            Text(
+                ps.ifEmpty { stringResource(R.string.rds_ps_empty) },
+                color = ConsoleColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            val rt = rds?.optString("rt", "")?.trim().orEmpty()
+            Text(
+                rt.ifEmpty { stringResource(R.string.rds_rt_empty) },
+                color = ConsoleColors.TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            val pi = rds?.optInt("pi", -1) ?: -1
+            val piText = if (pi >= 0) String.format(Locale.US, "%04X", pi) else "----"
+            val pty = rds?.optString("pty_label", "")?.takeIf { it.isNotBlank() } ?: "--"
+            Text(
+                stringResource(R.string.rds_pi_pty, piText, pty),
+                color = ConsoleColors.TextSecondary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+
+    @Composable
+    private fun ScanCard(ui: ConsoleUiState) {
+        var showRange by remember { mutableStateOf(false) }
+        val scan = ui.snapshot.optJSONObject("scan")
+        val ready = ui.snapshot.optBoolean("session_ready", false)
+        val scanActive = scan?.optBoolean("active", false) ?: false
+        val points = scan?.optJSONArray("points")
+        val scanPts = mutableListOf<Pair<Double, Double>>()
+        if (points != null) {
+            for (i in 0 until points.length()) {
+                val p = points.optJSONObject(i) ?: continue
+                scanPts.add(p.optDouble("freq", 0.0) to p.optDouble("level", 0.0))
+            }
+        }
+        ConsoleCard {
+            CardTitle(stringResource(R.string.scan_title)) {
+                Text(
+                    stringResource(
+                        if (scanActive) R.string.scan_status_running else R.string.scan_status_idle
+                    ),
+                    color = if (scanActive) ConsoleColors.Success else ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (!ready) {
+                Text(
+                    stringResource(R.string.scan_connect_hint),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 13.sp,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (scanActive) {
+                        SecondaryButton(
+                            text = stringResource(R.string.action_stop_scan),
+                            onClick = { sessionService?.stopScan() },
+                            height = 38.dp,
+                        )
+                    } else {
+                        AccentButton(
+                            text = stringResource(R.string.action_start_scan),
+                            onClick = {
+                                sessionService?.startScan(
+                                    ui.scanFrom.toIntOrNull() ?: 87500,
+                                    ui.scanTo.toIntOrNull() ?: 108000,
+                                    ui.scanStep.toIntOrNull() ?: 100,
+                                    0,
+                                    ui.scanRepeat,
+                                )
+                            },
+                            height = 38.dp,
+                        )
+                    }
+                    SubtleButton(
+                        text = stringResource(R.string.action_range),
+                        onClick = { showRange = !showRange },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        stringResource(R.string.scan_points, scanPts.size),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (showRange) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = ui.scanFrom,
+                            onValueChange = { ui.scanFrom = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(stringResource(R.string.scan_from)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = ui.scanTo,
+                            onValueChange = { ui.scanTo = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(stringResource(R.string.scan_to)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = ui.scanStep,
+                            onValueChange = { ui.scanStep = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(stringResource(R.string.scan_step)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Chip(
+                            label = stringResource(R.string.scan_repeat),
+                            selected = ui.scanRepeat,
+                            onClick = { ui.scanRepeat = !ui.scanRepeat },
+                        )
+                        Chip(
+                            label = stringResource(R.string.scan_max_hold),
+                            selected = ui.scanMaxHold,
+                            onClick = {
+                                ui.scanMaxHold = !ui.scanMaxHold
+                                sessionService?.setScanMaxHold(ui.scanMaxHold)
+                            },
+                        )
+                    }
+                }
+            }
+            if (scanPts.size >= 2) {
+                Spacer(Modifier.height(12.dp))
                 val minF = scanPts.minOf { it.first }
                 val maxF = scanPts.maxOf { it.first }
                 val span = (maxF - minF).let { if (it <= 0.0) 1.0 else it }
@@ -984,11 +1110,11 @@ class MainActivity : ComponentActivity() {
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(128.dp)
                         .clipToBounds()
-                        .background(Color(0xFF0B1015), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
-                        .padding(6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ConsoleColors.Inset)
+                        .padding(8.dp)
                         .pointerInput(scanPts, ui.scanZoom, ui.scanOffset) {
                             detectTapGestures { pos ->
                                 if (size.width > 0 && scanPts.isNotEmpty()) {
@@ -999,9 +1125,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (nearest != null && nearest.first > 0.0) {
                                         ui.freqText = nearest.first.toInt().toString()
-                                        sessionService?.sendCommand(
-                                            "@TUNE," + (nearest.first * 1000).toLong()
-                                        )
+                                        sessionService?.tuneHz((nearest.first * 1000).toInt())
                                     }
                                 }
                             }
@@ -1032,7 +1156,41 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (started) {
-                        drawPath(path, Color(0xFF4A90E2), style = Stroke(width = 2f))
+                        drawPath(path, ConsoleColors.Accent, style = Stroke(width = 2f))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.scan_hint),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SubtleButton(
+                        text = stringResource(R.string.action_zoom_out),
+                        enabled = ui.scanZoom > 1f,
+                        onClick = {
+                            ui.scanZoom = (ui.scanZoom / 2f).coerceAtLeast(1f)
+                            if (ui.scanZoom <= 1f) ui.scanOffset = 0f
+                        },
+                    )
+                    SubtleButton(
+                        text = stringResource(R.string.action_zoom_in),
+                        enabled = ui.scanZoom < 8f,
+                        onClick = { ui.scanZoom = (ui.scanZoom * 2f).coerceAtMost(8f) },
+                    )
+                    if (ui.scanZoom > 1f) {
+                        SubtleButton(
+                            text = stringResource(R.string.action_reset),
+                            onClick = {
+                                ui.scanZoom = 1f
+                                ui.scanOffset = 0f
+                            },
+                        )
                     }
                 }
             }
@@ -1040,339 +1198,1002 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AudioDecoderPanel(ui: ConsoleUiState) {
+    private fun DecoderStatusText(status: String): String {
+        val normalized = status.lowercase(Locale.US)
+        return when {
+            normalized == "off" || normalized.isEmpty() -> ""
+            normalized == "idle" -> stringResource(R.string.decoder_status_idle)
+            normalized.startsWith("decoding") || normalized.startsWith("locked") ->
+                stringResource(R.string.decoder_status_decoding)
+            normalized.startsWith("searching") || normalized.startsWith("waiting") ->
+                stringResource(R.string.decoder_status_waiting)
+            normalized.startsWith("collecting") -> stringResource(R.string.decoder_status_collecting)
+            normalized.startsWith("decoded") || normalized.startsWith("complete") ->
+                stringResource(R.string.decoder_status_decoded)
+            else -> status
+        }
+    }
+
+    @Composable
+    private fun AudioCard(ui: ConsoleUiState) {
         val snapshot = ui.snapshot
         val decoder = snapshot.optJSONObject("decoder")
         val spectrum = snapshot.optJSONObject("spectrum")
-        val decoderText = decoder?.optString("text", "") ?: ""
-        val firmwareDecoderText = decoder?.optString("firmware_text", "") ?: ""
-        Panel("Audio Spectrum & Decoder") {
-            val audioRunning = sessionService?.isAudioRunning == true
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                if (!audioRunning) {
-                    Button(onClick = { startAudioCapture() }) { Text("Start Audio") }
-                } else {
-                    Button(onClick = { stopAudioCapture() }) { Text("Stop Audio") }
-                }
-                Spacer(Modifier.width(12.dp))
+        val audioRunning = sessionService?.isAudioRunning == true
+        val decoderNames = listOf(
+            stringResource(R.string.decoder_off),
+            "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8",
+            "APRS", "SSTV", "WEFAX", "DRM30",
+        )
+        ConsoleCard {
+            CardTitle(stringResource(R.string.audio_title)) {
                 Text(
-                    "Audio %.1f dBFS  frames %d"
-                        .format(
-                            snapshot.optDouble("audio_level_dbfs", -120.0),
-                            snapshot.optLong("audio_frames", 0L),
-                        ),
-                    color = Color(0xFF9AA5AE),
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Text("Monitor", color = Color(0xFF9AA5AE))
-                Spacer(Modifier.width(4.dp))
-                Checkbox(
-                    checked = ui.monitorEnabled,
-                    onCheckedChange = {
-                        ui.monitorEnabled = it
-                        sessionService?.setMonitorEnabled(it)
-                    },
-                )
-                Text(
-                    if (ui.monitorEnabled) "on" else "muted",
-                    color = Color(0xFFCFD6DE),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Gain %.2f".format(ui.monitorVolume), color = Color(0xFFCFD6DE))
-                Slider(
-                    value = ui.monitorVolume,
-                    onValueChange = { v ->
-                        val clamped = v.coerceIn(0f, 1.5f)
-                        ui.monitorVolume = clamped
-                        sessionService?.setMonitorVolume(clamped)
-                    },
-                    valueRange = 0f..1.5f,
-                    modifier = Modifier.width(160.dp),
-                )
-                if (sessionService?.isAudioRunning == true && sessionService?.isMonitorRunning == false) {
-                    Text("output unavailable", color = Color(0xFFE0A030))
-                } else {
-                    Text(
-                        "rendered %d  muted %d".format(
-                            snapshot.optLong("monitor_rendered_frames", 0L),
-                            snapshot.optLong("monitor_muted_frames", 0L),
-                        ),
-                        color = Color(0xFF9AA5AE),
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            }
-            val recording = snapshot.optBoolean("recording", false)
-            val recordedFrames = snapshot.optLong("recorded_frames", 0L)
-            val lastRecording = sessionService?.lastRecordingFile
-            val hasRecording = lastRecording?.exists() == true
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                if (recording) {
-                    Button(onClick = { stopRecording() }) { Text("Stop Recording") }
-                } else {
-                    Button(onClick = { startRecording() }) { Text("Record") }
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "REC %s %.1fs".format(
-                        if (recording) "on" else "off",
-                        recordedFrames / 48000.0,
+                    stringResource(
+                        if (audioRunning) R.string.audio_status_running
+                        else R.string.audio_status_idle
                     ),
-                    color = if (recording) Color(0xFFE74C3C) else Color(0xFFCFD6DE),
-                    fontFamily = FontFamily.Monospace,
+                    color = if (audioRunning) ConsoleColors.Success else ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
                 )
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { shareRecording() }, enabled = hasRecording) {
-                    Text("Share")
-                }
-                Spacer(Modifier.width(4.dp))
-                OutlinedButton(onClick = { saveRecording() }, enabled = hasRecording) {
-                    Text("Save")
-                }
-                if (lastRecording != null) {
-                    Spacer(Modifier.width(8.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            if (!audioRunning) {
+                Text(
+                    stringResource(R.string.audio_idle_body),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                AccentButton(
+                    text = stringResource(R.string.action_start_audio),
+                    onClick = { startAudioCapture() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        lastRecording.name,
-                        color = Color(0xFF9AA5AE),
-                        fontFamily = FontFamily.Monospace,
+                        stringResource(
+                            R.string.audio_level,
+                            String.format(
+                                Locale.US,
+                                "%.1f",
+                                snapshot.optDouble("audio_level_dbfs", -120.0),
+                            ),
+                        ),
+                        color = ConsoleColors.TextPrimary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryButton(
+                        text = stringResource(R.string.action_stop_audio),
+                        onClick = { stopAudioCapture() },
+                        height = 34.dp,
+                    )
+                }
+                val bins = spectrum?.optJSONArray("bins")
+                if (bins != null && bins.length() >= 2) {
+                    Spacer(Modifier.height(10.dp))
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(86.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ConsoleColors.Inset)
+                            .padding(6.dp),
+                    ) {
+                        val path = Path()
+                        val n = bins.length()
+                        for (i in 0 until n) {
+                            val db = bins.optDouble(i, -110.0).toFloat()
+                            val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
+                            val x = size.width * i / (n - 1f)
+                            val y = size.height * (1f - norm)
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, ConsoleColors.Accent, style = Stroke(width = 1.6f))
+                    }
+                }
+                DividerLine()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.monitor_label),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val monitorUnavailable = sessionService?.isMonitorRunning == false
+                    if (monitorUnavailable) {
+                        Text(
+                            stringResource(R.string.monitor_unavailable),
+                            color = ConsoleColors.Warning,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    }
+                    Chip(
+                        label = stringResource(
+                            if (ui.monitorEnabled) R.string.monitor_on
+                            else R.string.monitor_muted
+                        ),
+                        selected = ui.monitorEnabled,
+                        onClick = {
+                            ui.monitorEnabled = !ui.monitorEnabled
+                            sessionService?.setMonitorEnabled(ui.monitorEnabled)
+                        },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(
+                            R.string.monitor_gain,
+                            String.format(Locale.US, "%.2f", ui.monitorVolume),
+                        ),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.width(90.dp),
+                    )
+                    Slider(
+                        value = ui.monitorVolume,
+                        onValueChange = { v ->
+                            val clamped = v.coerceIn(0f, 1.5f)
+                            ui.monitorVolume = clamped
+                            sessionService?.setMonitorVolume(clamped)
+                        },
+                        enabled = ui.monitorEnabled,
+                        valueRange = 0f..1.5f,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                DividerLine()
+                val recording = snapshot.optBoolean("recording", false)
+                val recordedFrames = snapshot.optLong("recorded_frames", 0L)
+                val lastRecording = sessionService?.lastRecordingFile
+                val hasRecording = lastRecording?.exists() == true
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.record_label),
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                        if (recording) {
+                            Text(
+                                stringResource(
+                                    R.string.record_elapsed,
+                                    String.format(
+                                        Locale.US,
+                                        "%.1f",
+                                        recordedFrames / 48000.0,
+                                    ),
+                                ),
+                                color = ConsoleColors.Danger,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        } else if (lastRecording != null) {
+                            Text(
+                                lastRecording.name,
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (recording) {
+                        SecondaryButton(
+                            text = stringResource(R.string.action_stop_recording),
+                            onClick = { stopRecording() },
+                            height = 36.dp,
+                        )
+                    } else {
+                        SecondaryButton(
+                            text = stringResource(R.string.action_start_recording),
+                            onClick = { startRecording() },
+                            height = 36.dp,
+                        )
+                    }
+                }
+                if (hasRecording && !recording) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SubtleButton(
+                            text = stringResource(R.string.action_share),
+                            onClick = { shareRecording() },
+                        )
+                        SubtleButton(
+                            text = stringResource(R.string.action_save),
+                            onClick = { saveRecording() },
+                        )
+                    }
+                }
+                DividerLine()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.decoder_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val status = DecoderStatusText(decoder?.optString("status", "") ?: "")
+                    if (status.isNotEmpty()) {
+                        Text(
+                            status,
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    }
+                    Box {
+                        var menuOpen by remember { mutableStateOf(false) }
+                        SecondaryButton(
+                            text = decoderNames[ui.decoderIndex.coerceIn(0, decoderNames.lastIndex)],
+                            onClick = { menuOpen = true },
+                            selected = true,
+                            height = 36.dp,
+                        )
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            decoderNames.forEachIndexed { idx, name ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            name,
+                                            color = if (idx == ui.decoderIndex) ConsoleColors.Accent
+                                            else ConsoleColors.TextPrimary,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        ui.decoderIndex = idx
+                                        sessionService?.setDecoder(idx)
+                                        ui.modRefresh++
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                DecoderParams(ui)
+                val decoderText = decoder?.optString("text", "") ?: ""
+                val firmwareDecoderText = decoder?.optString("firmware_text", "") ?: ""
+                val combined = (decoderText + if (firmwareDecoderText.isNotEmpty()) {
+                    "\n@DEC: $firmwareDecoderText"
+                } else {
+                    ""
+                }).trim()
+                val hasText = combined.isNotEmpty()
+                if (hasText || ui.decoderIndex != 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val decoderHint = decoder?.optString("hint", "") ?: ""
+                        if (decoderHint.isNotEmpty()) {
+                            Text(
+                                decoderHint,
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (combined.isNotEmpty()) {
+                            SubtleButton(
+                                text = stringResource(R.string.action_clear),
+                                onClick = { sessionService?.clearDecoder() },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (hasText) combined else stringResource(R.string.decoder_placeholder),
+                        color = if (hasText) ConsoleColors.TextPrimary
+                        else ConsoleColors.TextSecondary.copy(alpha = 0.75f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = if (hasText) FontFamily.Monospace else FontFamily.Default,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ConsoleColors.Inset)
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState()),
                     )
                 }
             }
-            val bins = spectrum?.optJSONArray("bins")
-            if (bins != null && bins.length() >= 2) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(110.dp)
-                        .background(Color(0xFF0A0E12), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
-                        .padding(4.dp),
-                ) {
-                    val path = Path()
-                    val n = bins.length()
-                    for (i in 0 until n) {
-                        val db = bins.optDouble(i, -110.0).toFloat()
-                        val norm = ((db + 110f) / 110f).coerceIn(0f, 1f)
-                        val x = size.width * i / (n - 1f)
-                        val y = size.height * (1f - norm)
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    drawPath(path, Color(0xFF3AD29F), style = Stroke(width = 1.8f))
+        }
+    }
+
+    @Composable
+    private fun ParamStepper(
+        label: String,
+        onMinus: () -> Unit,
+        onPlus: () -> Unit,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                label,
+                color = ConsoleColors.TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f),
+            )
+            SecondaryButton("−", onClick = onMinus, height = 32.dp)
+            SecondaryButton("+", onClick = onPlus, height = 32.dp)
+        }
+    }
+
+    @Composable
+    private fun DecoderParams(ui: ConsoleUiState) {
+        val hasParams = ui.decoderIndex == 1 || ui.decoderIndex == 2 ||
+            ui.decoderIndex == 3 || ui.decoderIndex == 4 || ui.decoderIndex == 9
+        if (!hasParams) return
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(ConsoleColors.Inset)
+                .padding(12.dp),
+        ) {
+            when (ui.decoderIndex) {
+            1 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_tone)} ${ui.cwTone.toInt()} Hz",
+                        onMinus = {
+                            ui.cwTone = (ui.cwTone - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
+                        },
+                        onPlus = {
+                            ui.cwTone = (ui.cwTone + 50.0).coerceAtMost(3000.0)
+                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
+                        },
+                    )
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_wpm)} ${ui.cwWpm.toInt()}",
+                        onMinus = {
+                            ui.cwWpm = (ui.cwWpm - 1.0).coerceAtLeast(5.0)
+                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
+                        },
+                        onPlus = {
+                            ui.cwWpm = (ui.cwWpm + 1.0).coerceAtMost(60.0)
+                            sessionService?.configureCw(ui.cwTone, ui.cwWpm)
+                        },
+                    )
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Text("Decoder", color = Color(0xFF9AA5AE))
-                Spacer(Modifier.width(8.dp))
-                var menuOpen by remember { mutableStateOf(false) }
-                val names = listOf(
-                    "Off", "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8",
-                    "APRS", "SSTV", "WEFAX", "DRM30",
-                )
-                OutlinedButton(onClick = { menuOpen = true }) { Text(names[ui.decoderIndex]) }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    names.forEachIndexed { idx, name ->
-                        DropdownMenuItem(
-                            text = { Text(name) },
+            2 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_mark)} ${ui.rttyMark.toInt()} Hz",
+                        onMinus = {
+                            ui.rttyMark = (ui.rttyMark - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
+                        },
+                        onPlus = {
+                            ui.rttyMark = (ui.rttyMark + 50.0).coerceAtMost(4000.0)
+                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
+                        },
+                    )
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_space)} ${ui.rttySpace.toInt()} Hz",
+                        onMinus = {
+                            ui.rttySpace = (ui.rttySpace - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
+                        },
+                        onPlus = {
+                            ui.rttySpace = (ui.rttySpace + 50.0).coerceAtMost(4000.0)
+                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
+                        },
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.label_baud),
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ChipFlow {
+                            listOf(45.45, 50.0, 75.0).forEach { baud ->
+                                Chip(
+                                    label = baud.toString(),
+                                    selected = ui.rttyBaud == baud,
+                                    onClick = {
+                                        ui.rttyBaud = baud
+                                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, baud, ui.rttyReverse)
+                                    },
+                                )
+                            }
+                            Chip(
+                                label = stringResource(R.string.label_reverse),
+                                selected = ui.rttyReverse,
+                                onClick = {
+                                    ui.rttyReverse = !ui.rttyReverse
+                                    sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            3 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_tone)} ${ui.pskTone.toInt()} Hz",
+                        onMinus = {
+                            ui.pskTone = (ui.pskTone - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
+                        },
+                        onPlus = {
+                            ui.pskTone = (ui.pskTone + 50.0).coerceAtMost(4000.0)
+                            sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
+                        },
+                    )
+                    ChipFlow {
+                        Chip(
+                            label = stringResource(R.string.option_auto_tone),
+                            selected = ui.pskAuto,
                             onClick = {
-                                menuOpen = false
-                                ui.decoderIndex = idx
-                                sessionService?.setDecoder(idx)
-                                ui.modRefresh++
+                                ui.pskAuto = !ui.pskAuto
+                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
+                            },
+                        )
+                        Chip(
+                            label = stringResource(R.string.option_afc),
+                            selected = ui.pskAfc,
+                            onClick = {
+                                ui.pskAfc = !ui.pskAfc
+                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
+                            },
+                        )
+                        Chip(
+                            label = stringResource(R.string.option_invert),
+                            selected = ui.pskInvert,
+                            onClick = {
+                                ui.pskInvert = !ui.pskInvert
+                                sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
                             },
                         )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "${decoder?.optString("status", "off") ?: "off"}",
-                    color = Color(0xFF9AA5AE),
-                )
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { sessionService?.clearDecoder() }) {
-                    Text("Clear")
+            }
+            4 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_mark)} ${ui.navtexMark.toInt()} Hz",
+                        onMinus = {
+                            ui.navtexMark = (ui.navtexMark - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                        },
+                        onPlus = {
+                            ui.navtexMark = (ui.navtexMark + 50.0).coerceAtMost(4000.0)
+                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                        },
+                    )
+                    ParamStepper(
+                        label = "${stringResource(R.string.label_space)} ${ui.navtexSpace.toInt()} Hz",
+                        onMinus = {
+                            ui.navtexSpace = (ui.navtexSpace - 50.0).coerceAtLeast(200.0)
+                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                        },
+                        onPlus = {
+                            ui.navtexSpace = (ui.navtexSpace + 50.0).coerceAtMost(4000.0)
+                            sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                        },
+                    )
+                    ChipFlow {
+                        Chip(
+                            label = stringResource(R.string.option_auto_tone),
+                            selected = ui.navtexAuto,
+                            onClick = {
+                                ui.navtexAuto = !ui.navtexAuto
+                                sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                            },
+                        )
+                        Chip(
+                            label = stringResource(R.string.option_invert),
+                            selected = ui.navtexInvert,
+                            onClick = {
+                                ui.navtexInvert = !ui.navtexInvert
+                                sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
+                            },
+                        )
+                    }
                 }
             }
-            DecoderParamsPanel(ui)
-            val decoderHint = decoder?.optString("hint", "") ?: ""
-            if (decoderHint.isNotEmpty()) {
-                Text(
-                    decoderHint,
-                    color = Color(0xFF9AA5AE),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            9 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.label_lpm),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ChipFlow {
+                        listOf(60, 120, 240).forEach { lpm ->
+                            Chip(
+                                label = lpm.toString(),
+                                selected = ui.wefaxLpm == lpm,
+                                onClick = {
+                                    ui.wefaxLpm = lpm
+                                    sessionService?.configureWefaxLpm(lpm)
+                                },
+                            )
+                        }
+                    }
+                }
             }
-            Text(
-                (decoderText + (if (firmwareDecoderText.isNotEmpty()) "\n@DEC: " + firmwareDecoderText else "")).ifEmpty { "Select a decoder and start audio capture." },
-                color = Color(0xFFD7E4EF),
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .background(Color(0xFF080B0F), RoundedCornerShape(6.dp))
-                    .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
-                    .padding(8.dp)
-                    .verticalScroll(rememberScrollState()),
+                else -> Unit
+            }
+        }
+    }
+
+    @Composable
+    private fun DiagnosticsLink(onClick: () -> Unit) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            SubtleButton(
+                text = stringResource(R.string.settings_diagnostics),
+                onClick = onClick,
             )
         }
     }
 
     @Composable
-    private fun DecoderParamsPanel(ui: ConsoleUiState) {
-        when (ui.decoderIndex) {
-            1 -> Panel("CW Parameters") {
-                ControlRow("Tone (${ui.cwTone.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.cwTone = (ui.cwTone - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.cwTone = (ui.cwTone + 50.0).coerceAtMost(3000.0)
-                        sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                    }) { Text("+50") }
-                }
-                ControlRow("WPM (${ui.cwWpm.toInt()})") {
-                    OutlinedButton(onClick = {
-                        ui.cwWpm = (ui.cwWpm - 1.0).coerceAtLeast(5.0)
-                        sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                    }) { Text("-1") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.cwWpm = (ui.cwWpm + 1.0).coerceAtMost(60.0)
-                        sessionService?.configureCw(ui.cwTone, ui.cwWpm)
-                    }) { Text("+1") }
-                }
-            }
-            2 -> Panel("RTTY Parameters") {
-                ControlRow("Mark (${ui.rttyMark.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.rttyMark = (ui.rttyMark - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.rttyMark = (ui.rttyMark + 50.0).coerceAtMost(4000.0)
-                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                    }) { Text("+50") }
-                }
-                ControlRow("Space (${ui.rttySpace.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.rttySpace = (ui.rttySpace - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.rttySpace = (ui.rttySpace + 50.0).coerceAtMost(4000.0)
-                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, ui.rttyReverse)
-                    }) { Text("+50") }
-                }
-                ControlRow("Baud (${ui.rttyBaud})") {
-                    listOf(45.45, 50.0, 75.0).forEach { baud ->
-                        OutlinedButton(onClick = {
-                            ui.rttyBaud = baud
-                            sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, baud, ui.rttyReverse)
-                        }) { Text(baud.toString()) }
-                        Spacer(Modifier.width(4.dp))
+    private fun DialogFrame(
+        title: String,
+        onDismiss: () -> Unit,
+        content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    ) {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val maxDialogHeight = maxHeight * 0.92f
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp)
+                        .heightIn(max = maxDialogHeight)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(ConsoleColors.Surface)
+                        .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(24.dp))
+                        .padding(20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            title,
+                            color = ConsoleColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SubtleButton(
+                            text = stringResource(R.string.action_done),
+                            onClick = onDismiss,
+                        )
                     }
-                    Checkbox(checked = ui.rttyReverse, onCheckedChange = {
-                        ui.rttyReverse = it
-                        sessionService?.configureRtty(ui.rttyMark, ui.rttySpace, ui.rttyBaud, it)
-                    })
-                    Text("Reverse", color = Color(0xFFCFD6DE))
+                    Spacer(Modifier.height(14.dp))
+                    content()
                 }
             }
-            3 -> Panel("PSK31 Parameters") {
-                ControlRow("Tone (${ui.pskTone.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.pskTone = (ui.pskTone - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.pskTone = (ui.pskTone + 50.0).coerceAtMost(4000.0)
-                        sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, ui.pskInvert)
-                    }) { Text("+50") }
+        }
+    }
+
+    @Composable
+    private fun SettingSection(title: String, content: @Composable () -> Unit) {
+        Text(
+            title,
+            color = ConsoleColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(8.dp))
+        ChipFlow { content() }
+        Spacer(Modifier.height(16.dp))
+    }
+
+    @Composable
+    private fun SettingsDialog(
+        ui: ConsoleUiState,
+        onDismiss: () -> Unit,
+        onShowLogs: () -> Unit,
+    ) {
+        DialogFrame(title = stringResource(R.string.settings_title), onDismiss = onDismiss) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    stringResource(R.string.settings_hint),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.settings_volume),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.width(80.dp),
+                    )
+                    Slider(
+                        value = ui.volume,
+                        onValueChange = { value ->
+                            ui.volume = value.coerceIn(0f, 100f)
+                            sessionService?.setVolume(ui.volume.toInt())
+                        },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        ui.volume.toInt().toString(),
+                        color = ConsoleColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
                 }
-                ControlRow("Options") {
-                    Checkbox(checked = ui.pskAuto, onCheckedChange = {
-                        ui.pskAuto = it
-                        sessionService?.configurePsk31(ui.pskTone, it, ui.pskAfc, ui.pskInvert)
-                    })
-                    Text("Auto tone", color = Color(0xFFCFD6DE))
-                    Spacer(Modifier.width(4.dp))
-                    Checkbox(checked = ui.pskAfc, onCheckedChange = {
-                        ui.pskAfc = it
-                        sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, it, ui.pskInvert)
-                    })
-                    Text("AFC", color = Color(0xFFCFD6DE))
-                    Spacer(Modifier.width(4.dp))
-                    Checkbox(checked = ui.pskInvert, onCheckedChange = {
-                        ui.pskInvert = it
-                        sessionService?.configurePsk31(ui.pskTone, ui.pskAuto, ui.pskAfc, it)
-                    })
-                    Text("Invert", color = Color(0xFFCFD6DE))
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.settings_squelch),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(0 to stringResource(R.string.settings_off), 1 to "1", 2 to "2",
+                        3 to "3", 5 to "5", 10 to "10").forEach { (value, name) ->
+                        Chip(
+                            label = name,
+                            selected = ui.squelch == value,
+                            onClick = {
+                                ui.squelch = value
+                                sessionService?.setSquelch(value)
+                            },
+                        )
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.settings_deemphasis),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(
+                        0 to stringResource(R.string.settings_deemph_50),
+                        1 to stringResource(R.string.settings_deemph_75),
+                        2 to stringResource(R.string.settings_off),
+                    ).forEach { (value, name) ->
+                        Chip(
+                            label = name,
+                            selected = ui.deemphasis == value,
+                            onClick = {
+                                ui.deemphasis = value
+                                sessionService?.setDeemphasis(value)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.settings_agc),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.width(96.dp),
+                    )
+                    ChipFlow {
+                        for (value in 0..3) {
+                            Chip(
+                                label = value.toString(),
+                                selected = ui.agc == value,
+                                onClick = {
+                                    ui.agc = value
+                                    sessionService?.setAgc(value)
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    stringResource(R.string.settings_output),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(
+                        0 to stringResource(R.string.settings_output_auto),
+                        1 to stringResource(R.string.settings_output_mono),
+                        2 to stringResource(R.string.settings_output_mpx),
+                    ).forEach { (value, name) ->
+                        Chip(
+                            label = name,
+                            selected = ui.outputMode == value,
+                            onClick = {
+                                ui.outputMode = value
+                                sessionService?.setOutputMode(value)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.settings_antenna),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    for (value in 0..3) {
+                        Chip(
+                            label = value.toString(),
+                            selected = ui.antenna == value,
+                            onClick = {
+                                ui.antenna = value
+                                sessionService?.setAntenna(value)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                SettingSection(stringResource(R.string.settings_processing)) {
+                    Chip(
+                        label = stringResource(R.string.settings_eq),
+                        selected = ui.eq,
+                        onClick = {
+                            ui.eq = !ui.eq
+                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                        },
+                    )
+                    Chip(
+                        label = stringResource(R.string.settings_ims),
+                        selected = ui.ims,
+                        onClick = {
+                            ui.ims = !ui.ims
+                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                        },
+                    )
+                    Chip(
+                        label = stringResource(R.string.settings_nr),
+                        selected = ui.nr,
+                        onClick = {
+                            ui.nr = !ui.nr
+                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                        },
+                    )
+                    Chip(
+                        label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_slow)}",
+                        selected = ui.ssbAgc == 0,
+                        onClick = {
+                            ui.ssbAgc = 0
+                            sessionService?.setSsbAgc(false)
+                        },
+                    )
+                    Chip(
+                        label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_fast)}",
+                        selected = ui.ssbAgc != 0,
+                        onClick = {
+                            ui.ssbAgc = 1
+                            sessionService?.setSsbAgc(true)
+                        },
+                    )
+                }
+                Text(
+                    stringResource(R.string.settings_narrow_pitch),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(500, 700, 1000).forEach { hz ->
+                        Chip(
+                            label = "$hz Hz",
+                            selected = ui.narrowPitch == hz,
+                            onClick = {
+                                ui.narrowPitch = hz
+                                sessionService?.setNarrowPitch(hz)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.settings_ppm),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SecondaryButton(
+                        text = "-10",
+                        onClick = {
+                            ui.ppm = (ui.ppm - 10).coerceAtLeast(-1000)
+                            sessionService?.setCalibrationPpm(ui.ppm)
+                        },
+                    )
+                    Text(
+                        ui.ppm.toString(),
+                        color = ConsoleColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    SecondaryButton(
+                        text = "+10",
+                        onClick = {
+                            ui.ppm = (ui.ppm + 10).coerceAtMost(1000)
+                            sessionService?.setCalibrationPpm(ui.ppm)
+                        },
+                    )
+                    SubtleButton(
+                        text = stringResource(R.string.action_reset),
+                        onClick = {
+                            ui.ppm = 0
+                            sessionService?.setCalibrationPpm(0)
+                        },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                val demod = ui.snapshot.optString("demod_name", "WFM").uppercase()
+                val choices = bandwidthChoices(demod)
+                Text(
+                    stringResource(R.string.settings_bandwidth),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    choices.forEach { hz ->
+                        Chip(
+                            label = if (hz == 0) stringResource(R.string.settings_output_auto)
+                            else if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz",
+                            selected = ui.snapshot.optInt("bandwidth", -1) == hz,
+                            onClick = { sessionService?.setBandwidth(hz) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                SecondaryButton(
+                    text = stringResource(R.string.settings_diagnostics),
+                    onClick = onShowLogs,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            4 -> Panel("NAVTEX Parameters") {
-                ControlRow("Mark (${ui.navtexMark.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.navtexMark = (ui.navtexMark - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.navtexMark = (ui.navtexMark + 50.0).coerceAtMost(4000.0)
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                    }) { Text("+50") }
+        }
+    }
+
+    @Composable
+    private fun ModePickerDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
+        val snapshot = ui.snapshot
+        val currentBand = snapshot.optString("band_name", "FM").uppercase()
+        val rawMode = snapshot.optString("raw_mode", "off")
+        val currentDemod = if (rawMode != "off") rawMode.lowercase()
+        else snapshot.optString("demod_name", "WFM").lowercase()
+        DialogFrame(title = stringResource(R.string.mode_dialog_title), onDismiss = onDismiss) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    stringResource(R.string.mode_band),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf("FM", "LW", "MW", "SW", "OIRT", "AIR").forEach { band ->
+                        Chip(
+                            label = band,
+                            selected = currentBand == band,
+                            onClick = {
+                                sessionService?.setBandName(band)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
-                ControlRow("Space (${ui.navtexSpace.toInt()} Hz)") {
-                    OutlinedButton(onClick = {
-                        ui.navtexSpace = (ui.navtexSpace - 50.0).coerceAtLeast(200.0)
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                    }) { Text("-50") }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = {
-                        ui.navtexSpace = (ui.navtexSpace + 50.0).coerceAtMost(4000.0)
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, ui.navtexInvert)
-                    }) { Text("+50") }
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    stringResource(R.string.mode_common),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(
+                        "wfm" to "WFM", "nfm" to "NFM", "am" to "AM",
+                        "sam" to "SAM", "usb" to "USB", "lsb" to "LSB",
+                    ).forEach { (key, label) ->
+                        Chip(
+                            label = label,
+                            selected = currentDemod == key,
+                            onClick = {
+                                sessionService?.setDemodName(key)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
-                ControlRow("Options") {
-                    Checkbox(checked = ui.navtexAuto, onCheckedChange = {
-                        ui.navtexAuto = it
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, it, ui.navtexInvert)
-                    })
-                    Text("Auto tone", color = Color(0xFFCFD6DE))
-                    Spacer(Modifier.width(4.dp))
-                    Checkbox(checked = ui.navtexInvert, onCheckedChange = {
-                        ui.navtexInvert = it
-                        sessionService?.configureNavtex(ui.navtexMark, ui.navtexSpace, ui.navtexAuto, it)
-                    })
-                    Text("Invert", color = Color(0xFFCFD6DE))
-                }
-            }
-            9 -> Panel("WEFAX Parameters") {
-                ControlRow("LPM (${ui.wefaxLpm})") {
-                    listOf(60, 120, 240).forEach { lpm ->
-                        OutlinedButton(onClick = {
-                            ui.wefaxLpm = lpm
-                            sessionService?.configureWefaxLpm(lpm)
-                        }) { Text(lpm.toString()) }
-                        Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.mode_data_raw),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    listOf(
+                        "cw" to "CW", "rtty" to "RTTY", "psk" to "PSK31",
+                        "disc" to "DISC", "iq" to "IQ",
+                    ).forEach { (key, label) ->
+                        Chip(
+                            label = label,
+                            selected = currentDemod == key,
+                            onClick = {
+                                sessionService?.setDemodName(key)
+                                onDismiss()
+                            },
+                        )
                     }
                 }
             }
@@ -1380,13 +2201,46 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun LogPanel(ui: ConsoleUiState) {
-        Panel("Protocol Log") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { exportAndShareLog() }) {
-                    Text("Export / Share Log")
-                }
+    private fun FrequencyDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
+        DialogFrame(title = stringResource(R.string.frequency_dialog_title), onDismiss = onDismiss) {
+            OutlinedTextField(
+                value = ui.freqText,
+                onValueChange = { ui.freqText = it.filter { ch -> ch.isDigit() } },
+                label = { Text(stringResource(R.string.frequency_field_label)) },
+                supportingText = { Text(stringResource(R.string.frequency_dialog_hint)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SecondaryButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                AccentButton(
+                    text = stringResource(R.string.action_tune_freq),
+                    onClick = {
+                        val f = ui.freqText.toIntOrNull() ?: 0
+                        if (f > 0) {
+                            sessionService?.tuneHz(f * 1000)
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    height = 42.dp,
+                )
             }
+        }
+    }
+
+    @Composable
+    private fun LogDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
+        DialogFrame(title = stringResource(R.string.log_title), onDismiss = onDismiss) {
             val logs = ui.snapshot.optJSONArray("logs")
             val lines = mutableListOf<String>()
             if (logs != null) {
@@ -1402,41 +2256,61 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text(
-                lines.joinToString("\n").ifEmpty { "No log entries." },
-                color = Color(0xFFBFD0DD),
+                lines.joinToString("\n").ifEmpty { stringResource(R.string.log_empty) },
+                color = ConsoleColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
-                    .background(Color(0xFF080B0F), RoundedCornerShape(6.dp))
-                    .border(1.dp, Color(0xFF2A323B), RoundedCornerShape(6.dp))
-                    .padding(8.dp)
+                    .height(280.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ConsoleColors.Inset)
+                    .padding(12.dp)
                     .verticalScroll(rememberScrollState()),
+            )
+            Spacer(Modifier.height(14.dp))
+            SecondaryButton(
+                text = stringResource(R.string.log_export),
+                onClick = { exportAndShareLog() },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 
+    private fun stepTune(ui: ConsoleUiState, direction: Int) {
+        val snapshot = ui.snapshot
+        val freqHz = snapshot.optInt("freq_hz", 0).let {
+            if (it > 0) it else snapshot.optInt("freq_khz", 0) * 1000
+        }
+        if (freqHz <= 0) return
+        val stepHz = snapshot.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        sessionService?.tuneHz((freqHz + direction * stepHz).coerceAtLeast(1000))
+    }
+
+    private fun formatFrequency(snapshot: JSONObject): String {
+        val freqHz = snapshot.optInt("freq_hz", 0).let {
+            if (it > 0) it else snapshot.optInt("freq_khz", 87500) * 1000
+        }
+        val air = snapshot.optString("band_name", "").uppercase() == "AIR"
+        val mhz = freqHz / 1000000.0
+        return if (air) String.format(Locale.US, "%.3f", mhz)
+        else String.format(Locale.US, "%.2f", mhz)
+    }
+
+    private fun demodDisplayName(name: String): String {
+        return when (name.lowercase(Locale.US)) {
+            "psk" -> "PSK31"
+            else -> name.uppercase(Locale.US)
+        }
+    }
+
     private fun bandwidthChoices(demod: String): List<Int> {
-        return when (demod.uppercase()) {
+        return when (demod.uppercase(Locale.US)) {
             "WFM" -> listOf(0, 56000, 64000, 84000, 114000, 168000, 254000, 311000, 28000)
             "USB", "LSB", "CW", "RTTY", "PSK" -> listOf(0, 200, 1500, 2100, 2700)
             "SAM" -> listOf(0, 3000, 4000, 6000, 8000)
             else -> listOf(0, 3000, 4000, 6000, 8000, 12000, 17000)
-        }
-    }
-
-    @Composable
-    private fun Panel(title: String, content: @Composable () -> Unit) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF191D21), RoundedCornerShape(8.dp))
-                .border(1.dp, Color(0xFF2F363D), RoundedCornerShape(8.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(title, color = Color(0xFF9AA5AE), style = MaterialTheme.typography.labelLarge)
-            content()
         }
     }
 

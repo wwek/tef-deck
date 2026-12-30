@@ -28,6 +28,10 @@ object NativeBridge {
     external fun nativeStopScan(handle: Long): Boolean
     external fun nativeSetVolume(handle: Long, value: Int): Boolean
     external fun nativeSetBandwidth(handle: Long, value: Int): Boolean
+    external fun nativeSetBandName(handle: Long, name: String): Boolean
+    external fun nativeSetDemodName(handle: Long, name: String): Boolean
+    external fun nativeTuneHz(handle: Long, hz: Int): Boolean
+    external fun nativeSeek(handle: Long, direction: Int): Boolean
     external fun nativeSetDeemphasis(handle: Long, value: Int): Boolean
     external fun nativeSetAgc(handle: Long, value: Int): Boolean
     external fun nativeSetOutputMode(handle: Long, value: Int): Boolean

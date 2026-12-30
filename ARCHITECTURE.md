@@ -113,11 +113,14 @@ Rules:
   (`ACTION_SEND`) and Save to `Music/TefConsole` (MediaStore API 29+,
   legacy public-storage copy with runtime permission below 29).
 - Android Compose parity: JNI exposes protocol-builder wrappers for tuner
-  controls (`D/A/B/Z/Q/G/L/N/O/W`) and decoder configure methods (CW/RTTY/
-  PSK31/NAVTEX/WEFAX) with config included in snapshot JSON; UI includes
-  tuner-controls panel, scan chart tap-to-tune/zoom/pan, per-decoder
-  parameter panels, log export via FileProvider, and a two-column scrolling
-  layout on wide (>=840dp) screens.
+  controls (`D/A/B/Z/Q/G/L/N/O/W`), band/demod/tuneHz/seek, and decoder
+  configure methods (CW/RTTY/PSK31/NAVTEX/WEFAX) with config included in
+  snapshot JSON. `ConsoleDesign.kt` holds the app's visual tokens/components;
+  main path is hero tuner + signal/RDS + scan + audio/decoder cards, with
+  advanced tuner controls in a Settings dialog, band/demod in a picker
+  dialog, frequency edit dialog, diagnostics log dialog, and two-column
+  layout at >=840dp. All UI/status strings live in `res/values/strings.xml`
+  with system-locale translations (`zh-rCN`, `zh-rTW`, `zh-rHK`, `ja`, `ko`).
 
 ## Mode organization
 

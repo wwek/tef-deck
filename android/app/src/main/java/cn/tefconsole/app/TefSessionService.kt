@@ -44,7 +44,7 @@ class TefSessionService : Service() {
     private var inForeground = false
 
     @Volatile
-    var statusMessage: String = "Disconnected"
+    var statusMessage: String = ""
         private set
 
     @Volatile
@@ -72,6 +72,7 @@ class TefSessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        statusMessage = getString(R.string.status_disconnected)
         handle = NativeBridge.nativeCreate()
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TefConsole:session").apply {
@@ -86,7 +87,7 @@ class TefSessionService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAllInternal()
-                statusMessage = "Session stopped"
+                statusMessage = getString(R.string.status_session_stopped)
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
@@ -128,12 +129,12 @@ class TefSessionService : Service() {
 
     fun connectUsb(device: UsbDevice): Boolean {
         if (handle == 0L) {
-            statusMessage = "Native handle unavailable"
+            statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
         stopUsbInternal()
         if (!NativeBridge.nativeConnectQueue(handle)) {
-            statusMessage = "Native connect failed"
+            statusMessage = getString(R.string.status_native_connect_failed)
             refreshForegroundState()
             return false
         }
@@ -141,12 +142,12 @@ class TefSessionService : Service() {
         val session = UsbSerialSession(manager, device, handle)
         if (!session.start()) {
             NativeBridge.nativeDisconnect(handle)
-            statusMessage = "USB open failed (bulk endpoints missing)"
+            statusMessage = getString(R.string.status_usb_open_failed)
             refreshForegroundState()
             return false
         }
         usbSession = session
-        statusMessage = "Connected ${device.deviceName}"
+        statusMessage = getString(R.string.status_connected_usb, device.deviceName)
         refreshForegroundState()
         return true
     }
@@ -154,22 +155,25 @@ class TefSessionService : Service() {
     fun disconnectUsb() {
         stopUsbInternal()
         if (audioCapture != null) {
-            statusMessage = "Audio capture running"
+            statusMessage = getString(
+                if (audioMonitor != null) R.string.status_audio_monitor_running
+                else R.string.status_audio_capture_running
+            )
         } else {
-            statusMessage = "Disconnected"
+            statusMessage = getString(R.string.status_disconnected)
         }
         refreshForegroundState()
     }
 
     fun startAudio(): Boolean {
         if (handle == 0L) {
-            statusMessage = "Native handle unavailable"
+            statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
         if (audioCapture != null) return true
         val capture = AudioCapture(handle)
         if (!capture.start()) {
-            statusMessage = "Audio capture failed to start"
+            statusMessage = getString(R.string.status_audio_capture_failed)
             refreshForegroundState()
             return false
         }
@@ -182,18 +186,23 @@ class TefSessionService : Service() {
         } else {
             Log.w(TAG, "Monitor playback unavailable; capture continues")
         }
-        statusMessage = if (usbSession != null) {
-            "Connected + audio capture/monitor running"
-        } else {
-            "Audio capture/monitor running"
-        }
+        statusMessage = getString(
+            when {
+                usbSession != null && audioMonitor != null -> R.string.status_connected_audio_monitor
+                usbSession != null -> R.string.status_connected_audio_running
+                audioMonitor != null -> R.string.status_audio_monitor_running
+                else -> R.string.status_audio_capture_running
+            }
+        )
         refreshForegroundState()
         return true
     }
 
     fun stopAudio() {
         stopAudioInternal()
-        statusMessage = if (usbSession != null) "Connected" else "Disconnected"
+        statusMessage = usbSession?.let {
+            getString(R.string.status_connected_usb, it.deviceName)
+        } ?: getString(R.string.status_disconnected)
         refreshForegroundState()
     }
 
@@ -207,11 +216,11 @@ class TefSessionService : Service() {
 
     fun startRecording(): Boolean {
         if (handle == 0L) {
-            statusMessage = "Native handle unavailable"
+            statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
         if (audioCapture == null) {
-            statusMessage = "Start audio capture before recording"
+            statusMessage = getString(R.string.status_need_audio_for_recording)
             return false
         }
         if (recordingFile != null) return true
@@ -220,19 +229,19 @@ class TefSessionService : Service() {
             "recordings",
         )
         if (!dir.exists() && !dir.mkdirs()) {
-            statusMessage = "Cannot create recordings directory"
+            statusMessage = getString(R.string.status_recordings_dir_failed)
             return false
         }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "tef-$stamp.wav")
         if (!NativeBridge.nativeStartRecording(handle, file.absolutePath)) {
-            statusMessage = "Recording start failed"
+            statusMessage = getString(R.string.status_recording_start_failed)
             refreshForegroundState()
             return false
         }
         recordingFile = file
         lastRecordingFile = file
-        statusMessage = "Recording ${file.name}"
+        statusMessage = getString(R.string.status_recording_active, file.name)
         refreshForegroundState()
         updateNotification()
         return true
@@ -244,9 +253,9 @@ class TefSessionService : Service() {
         val ok = handle != 0L && NativeBridge.nativeStopRecording(handle)
         val sizeKb = if (active.exists()) active.length() / 1024 else 0L
         statusMessage = if (ok) {
-            "Saved ${active.name} (${sizeKb} KB)"
+            getString(R.string.status_recording_saved, active.name, sizeKb)
         } else {
-            "Recording stop failed"
+            getString(R.string.status_recording_stop_failed)
         }
         updateNotification()
         return ok
@@ -272,6 +281,18 @@ class TefSessionService : Service() {
     fun sendCommand(command: String): Boolean {
         return handle != 0L && NativeBridge.nativeSendCommand(handle, command)
     }
+
+    fun setBandName(name: String): Boolean =
+        handle != 0L && NativeBridge.nativeSetBandName(handle, name)
+
+    fun setDemodName(name: String): Boolean =
+        handle != 0L && NativeBridge.nativeSetDemodName(handle, name)
+
+    fun tuneHz(hz: Int): Boolean =
+        handle != 0L && NativeBridge.nativeTuneHz(handle, hz)
+
+    fun seek(direction: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSeek(handle, direction)
 
     fun setVolume(value: Int): Boolean {
         return handle != 0L && NativeBridge.nativeSetVolume(handle, value)
@@ -354,18 +375,18 @@ class TefSessionService : Service() {
             "logs",
         )
         if (!dir.exists() && !dir.mkdirs()) {
-            statusMessage = "Cannot create logs directory"
+            statusMessage = getString(R.string.status_logs_dir_failed)
             return null
         }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "tef-log-$stamp.txt")
         return try {
             file.writeText(NativeBridge.nativeLogsText(handle))
-            statusMessage = "Exported ${file.name}"
+            statusMessage = getString(R.string.status_log_exported, file.name)
             file
         } catch (t: Throwable) {
             Log.w(TAG, "log export failed", t)
-            statusMessage = "Log export failed: ${t.message}"
+            statusMessage = getString(R.string.status_log_export_failed, t.message ?: "")
             null
         }
     }

@@ -690,6 +690,66 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetBandwidth(JNIEnv*, jobject, jlong h
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetBandName(JNIEnv* env, jobject, jlong handle,
+                                                       jstring name)
+{
+    AndroidSession* session = sessionFrom(handle);
+    tefconsole::protocol::Band band = tefconsole::protocol::Band::FM;
+    if (session == nullptr || !tefconsole::protocol::parseBand(jstringToUtf8(env, name), &band)) {
+        return JNI_FALSE;
+    }
+    return session->controller.setExtBand(band) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetDemodName(JNIEnv* env, jobject, jlong handle,
+                                                        jstring name)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const std::string value = jstringToUtf8(env, name);
+    if (value == "disc") {
+        return session->controller.sendRaw(
+                   tefconsole::protocol::commandExtModeRaw(tefconsole::protocol::RawMode::DISC))
+                   ? JNI_TRUE
+                   : JNI_FALSE;
+    }
+    if (value == "iq") {
+        return session->controller.sendRaw(
+                   tefconsole::protocol::commandExtModeRaw(tefconsole::protocol::RawMode::IQ))
+                   ? JNI_TRUE
+                   : JNI_FALSE;
+    }
+    tefconsole::protocol::Demod demod = tefconsole::protocol::Demod::WFM;
+    if (!tefconsole::protocol::parseDemod(value, &demod)) {
+        return JNI_FALSE;
+    }
+    return session->controller.setExtMode(demod) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeTuneHz(JNIEnv*, jobject, jlong handle, jint hz)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || hz <= 0) {
+        return JNI_FALSE;
+    }
+    return session->controller.setExtTuneHz(static_cast<uint32_t>(hz)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSeek(JNIEnv*, jobject, jlong handle, jint direction)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || (direction != 1 && direction != 2)) {
+        return JNI_FALSE;
+    }
+    return session->controller.seek(direction) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeSetDeemphasis(JNIEnv*, jobject, jlong handle, jint v)
 {
     AndroidSession* session = sessionFrom(handle);

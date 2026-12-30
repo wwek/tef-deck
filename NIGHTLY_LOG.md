@@ -229,6 +229,21 @@
   alignment and apksigner v2/v3 verification. Verified desktop CMake build
   + ctest (2/2 pass), Android `assembleDebug` BUILD SUCCESSFUL, and
   `assembleRelease` + APK smoke passed (8.6 MB, arm64-v8a, v2/v3 signed).
+- 2026-12-30 slot 32: Android product UI rewrite + system-locale i18n:
+  replaced raw protocol-button wall with calm single-accent design system
+  (`ConsoleDesign.kt`), focused tuner hero card (large frequency, tap-to-edit,
+  seek/step controls, band/demod picker dialog with all modes), signal/RDS
+  card, collapsible spectral scan card (tap-to-tune, zoom, drag pan), audio
+  card (capture, spectrum, monitor mute/gain, recording/share/save, decoder
+  selector + per-mode params, decoded text), protocol log moved to
+  diagnostics dialog, all tuner controls moved to Settings dialog; localized
+  all UI/service/activity strings for English, Simplified Chinese, Traditional
+  Chinese (`zh-rTW`/`zh-rHK`), Japanese and Korean following system locale;
+  added typed JNI wrappers for band/demod/tuneHz/seek. Verified via capdroid
+  with phone (en/zh-CN), tablet (zh-CN two-column), settings/mode dialogs,
+  plus temporary preview snapshots for connected tuner/scan/audio states;
+  desktop CMake build + ctest (2/2) and Android debug/release builds + APK
+  smoke passed.
 - Next: all automated PLAN.md items are complete. Remaining Phase 6 items
   require human hardware validation (real TEF668X serial device, desktop
   UAC/mic audio decoders, Android phone USB OTG CDC + AudioRecord and

@@ -175,6 +175,18 @@ Work rules for each nightly slot:
       per-mode decoder panels (CW/RTTY/PSK31/NAVTEX/WEFAX) backed by JNI
       decoder configure methods and config snapshot, protocol log export
       via FileProvider share, and two-column layout at >=840dp width.
+- [x] Product UI rewrite (Zhang Xiaolong-style progressive disclosure):
+      calm single-accent design system (`ConsoleDesign.kt`), focused hero
+      tuner (big frequency, tap-to-enter, seek/step, band+demod picker),
+      signal/RDS card, collapsible spectrum scan with tap-tune/zoom/pan,
+      audio/monitor/record/decoder card with per-mode params, protocol log
+      moved to diagnostics dialog; protocol controls moved to Settings /
+      Band&Demod dialogs instead of a raw button wall; verified with
+      capdroid screenshots on phone and tablet profiles.
+- [x] Localization following system language: resource-based UI strings with
+      English base + Simplified Chinese (`zh-rCN`), Traditional Chinese
+      (`zh-rTW`/`zh-rHK`), Japanese (`ja`), Korean (`ko`); service/activity
+      status messages localized too; verified via capdroid locale profiles.
 - [x] Release build (`assembleRelease`) and APK smoke on arm64-v8a:
       release build type signs with `TEF_RELEASE_*` env keystore or falls
       back to the debug key for local smoke; `scripts/smoke_android_apk.sh`

@@ -208,13 +208,16 @@ requires an arm64 physical device.
   panels (CW/RTTY/PSK31/NAVTEX/WEFAX), keyword-highlighted decoder text,
   TXT/CSV/JSON export + auto-save, SSTV/WEFAX image preview/gallery with
   PPM/PGM save, protocol log.
-- Android: Compose UI (two-column on wide/landscape), USB Host CDC bridge
-  via `QueueTransport` JNI, full tuner controls (bandwidth/deemphasis/AGC/
-  output/antenna/squelch/EQ/IMS/NR/SSB AGC/narrow pitch/ppm), scan chart
-  tap-to-tune + zoom/pan, per-decoder parameter panels, PCM16 AudioRecord
-  ingestion through core `AudioPipeline`, AudioTrack monitor playback (mute
-  toggle + gain slider mirroring desktop), WAV recording to app external
-  files with FileProvider share and MediaStore/legacy save, spectrum +
-  decoder text + protocol log export/sharing.
+- Android: Compose product UI focused on the main path (hero tuner card with
+  large frequency/tap-to-edit/seek/step + band/demod picker, signal/RDS card,
+  collapsible scan card with tap-to-tune + zoom/pan, audio/monitor/record/
+  decoder card, diagnostics log dialog; full tuner controls in Settings
+  dialog), two-column on wide/landscape, localized following system language
+  (English, Simplified/Traditional Chinese, Japanese, Korean), USB Host CDC
+  bridge via `QueueTransport` JNI, PCM16 AudioRecord ingestion through core
+  `AudioPipeline`, AudioTrack monitor playback (mute toggle + gain slider
+  mirroring desktop), WAV recording to app external files with FileProvider
+  share and MediaStore/legacy save, spectrum + decoder text + protocol log
+  export/sharing.
 
 See `PLAN.md` and `NIGHTLY_LOG.md` for the ongoing development checklist.

@@ -27,6 +27,56 @@ struct SpectrumSnapshot {
     uint64_t frames_analyzed = 0;
     float peak_db = 0.0f;
     float peak_freq_hz = 0.0f;
+    float auto_min_db = -100.0f;
+    float auto_max_db = -20.0f;
+};
+
+struct OscilloscopeSnapshot {
+    float sample_rate = 48000.0f;
+    float window_ms = 20.0f;
+    float gain = 1.0f;
+    bool triggered = false;
+    float peak_amplitude = 0.0f;
+    float rms_amplitude = 0.0f;
+    std::vector<float> samples;
+};
+
+struct WaterfallAutoScaleConfig {
+    bool enabled = true;
+    float fixed_min_db = -100.0f;
+    float fixed_max_db = -20.0f;
+    float min_span_db = 24.0f;
+    float floor_margin_db = 3.0f;
+    float ceil_margin_db = 4.0f;
+    float alpha_expand = 0.25f;
+    float alpha_decay = 0.06f;
+    float hard_min_db = -130.0f;
+    float hard_max_db = 10.0f;
+};
+
+// Asymmetric EMA waterfall dynamic-range tracker (fast attack, slow decay to
+// prevent flicker) with instant switch back to manual fixed dB bounds.
+class WaterfallAutoScale {
+public:
+    explicit WaterfallAutoScale(WaterfallAutoScaleConfig config = {});
+
+    void configure(const WaterfallAutoScaleConfig& config);
+    void setEnabled(bool enabled);
+    bool enabled() const { return config_.enabled; }
+    void setFixedRange(float min_db, float max_db);
+    void reset();
+    void update(const float* bins_db, size_t count);
+
+    float minDb() const;
+    float maxDb() const;
+    bool initialized() const { return initialized_; }
+
+private:
+    WaterfallAutoScaleConfig config_;
+    bool initialized_ = false;
+    float smoothed_min_db_ = -100.0f;
+    float smoothed_max_db_ = -20.0f;
+    std::vector<float> scratch_;
 };
 
 struct SpectrumConfig {
@@ -50,9 +100,16 @@ public:
     // spanning +/-20 kHz (40 kHz total bandwidth at 48 kHz sample rate).
     void processComplexIq(const float* stereo_interleaved, size_t frames,
                           bool swap_iq = false, bool dc_remove = true);
+    // Feed demodulated mono audio into the oscilloscope ring buffer without running
+    // mono FFT (used in 40 kHz IQ mode where FFT runs on complex IQ samples).
+    void pushOscilloscopeAudio(const float* mono, size_t count);
     void clear();
 
     SpectrumSnapshot snapshot() const;
+    // Thread-safe rising-edge zero-crossing triggered waveform snapshot sharing
+    // the existing audio ring buffer (zero extra capture thread).
+    OscilloscopeSnapshot oscilloscopeSnapshot(float window_ms = 20.0f, float gain = 1.0f,
+                                              size_t max_points = 512) const;
 
     static float rmsDbfs(const float* stereo_interleaved, size_t frames);
     static float rmsDbfsMono(const float* mono, size_t count);
@@ -65,6 +122,10 @@ private:
     float max_freq_hz_ = 24000.0f;
     std::vector<float> input_ring_;
     std::vector<std::complex<float>> iq_ring_;
+    std::vector<float> scope_ring_;
+    size_t scope_fill_ = 0;
+    size_t scope_write_ = 0;
+    WaterfallAutoScale auto_scale_;
     size_t ring_fill_ = 0;
     size_t ring_write_ = 0;
     size_t hop_counter_ = 0;

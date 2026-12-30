@@ -109,6 +109,91 @@ bool nearestScanPoint(const std::vector<protocol::ScanPoint>& points, double fre
     return true;
 }
 
+void ScanViewport::setFullRange(double from_khz, double to_khz, double step_khz)
+{
+    const double lo = std::max(1.0, std::min(from_khz, to_khz));
+    const double hi = std::max(lo + 1.0, std::max(from_khz, to_khz));
+    const double full_span = hi - lo;
+    const double step = std::max(1.0, step_khz);
+    const double new_min_span = std::min(full_span, std::max(0.5, step * 1.5));
+    const bool range_changed =
+        std::fabs(lo - full_from_khz) > 1e-6 || std::fabs(hi - full_to_khz) > 1e-6;
+    full_from_khz = lo;
+    full_to_khz = hi;
+    min_span_khz = new_min_span;
+    if (range_changed || view_to_khz <= view_from_khz) {
+        reset();
+    } else {
+        clamp();
+    }
+}
+
+void ScanViewport::clamp()
+{
+    const double full_span = std::max(1.0, full_to_khz - full_from_khz);
+    const double min_span = std::clamp(min_span_khz, 0.5, full_span);
+    if (view_to_khz <= view_from_khz) {
+        view_from_khz = full_from_khz;
+        view_to_khz = full_to_khz;
+        return;
+    }
+    const double span = std::clamp(view_to_khz - view_from_khz, min_span, full_span);
+    view_from_khz = std::clamp(view_from_khz, full_from_khz, full_to_khz - span);
+    view_to_khz = view_from_khz + span;
+}
+
+void ScanViewport::reset()
+{
+    view_from_khz = full_from_khz;
+    view_to_khz = full_to_khz;
+}
+
+void ScanViewport::zoomBy(double factor, double anchor_ratio)
+{
+    clamp();
+    if (!std::isfinite(factor) || factor <= 0.0) {
+        return;
+    }
+    const double ratio = std::clamp(anchor_ratio, 0.0, 1.0);
+    const double full_span = std::max(1.0, full_to_khz - full_from_khz);
+    const double min_span = std::clamp(min_span_khz, 0.5, full_span);
+    const double cur_span = std::max(min_span, view_to_khz - view_from_khz);
+    const double new_span = std::clamp(cur_span * factor, min_span, full_span);
+    const double anchor = view_from_khz + cur_span * ratio;
+    const double nf = std::clamp(anchor - new_span * ratio, full_from_khz, full_to_khz - new_span);
+    view_from_khz = nf;
+    view_to_khz = nf + new_span;
+}
+
+void ScanViewport::panByNormalizedDelta(double delta_norm)
+{
+    clamp();
+    if (!std::isfinite(delta_norm)) {
+        return;
+    }
+    const double full_span = std::max(1.0, full_to_khz - full_from_khz);
+    const double cur_span = view_to_khz - view_from_khz;
+    if (cur_span >= full_span - 1e-9) {
+        return;
+    }
+    const double shift = delta_norm * cur_span;
+    const double nf = std::clamp(view_from_khz + shift, full_from_khz, full_to_khz - cur_span);
+    view_from_khz = nf;
+    view_to_khz = nf + cur_span;
+}
+
+double ScanViewport::zoomRatio() const
+{
+    const double full_span = std::max(1.0, full_to_khz - full_from_khz);
+    const double cur_span = std::max(1e-6, view_to_khz - view_from_khz);
+    return std::max(1.0, full_span / cur_span);
+}
+
+double ScanViewport::viewSpanKhz() const
+{
+    return std::max(0.0, view_to_khz - view_from_khz);
+}
+
 RadioController::RadioController(std::unique_ptr<io::Transport> transport)
     : transport_(std::move(transport))
 {
@@ -980,6 +1065,14 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.scan_seek_done = false;
             break;
         case protocol::WireEvent::Type::Mode:
+            if (ev.mode != state_.mode && !state_.scan_active && !state_.scan_points.empty()) {
+                state_.scan_points.clear();
+                state_.has_scan_peak = false;
+                state_.scan_peak = protocol::ScanPoint {};
+                scan_ctx_from_khz_ = 0;
+                scan_ctx_to_khz_ = 0;
+                scan_ctx_step_khz_ = 0;
+            }
             state_.mode = ev.mode;
             state_.raw_mode = protocol::RawMode::Off;
             state_.demod = ev.mode == protocol::TunerMode::AM ? protocol::Demod::AM
@@ -1103,21 +1196,22 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.scan_last_level = ev.level;
             protocol::ScanPoint current {ev.freq_khz, ev.level};
             constexpr size_t kMaxScanPoints = 16384;
-            if (state_.scan_max_hold) {
-                auto it = std::find_if(state_.scan_points.begin(), state_.scan_points.end(),
-                                       [&](const protocol::ScanPoint& pt) {
-                                           return pt.freq_khz == ev.freq_khz;
-                                       });
-                if (it != state_.scan_points.end()) {
+            // Keep scan_points sorted by freq_khz so single/repeat Max Hold merges
+            // cleanly without zigzag lines or duplicate frequencies.
+            auto it = std::lower_bound(
+                state_.scan_points.begin(), state_.scan_points.end(), ev.freq_khz,
+                [](const protocol::ScanPoint& pt, uint32_t f) { return pt.freq_khz < f; });
+            if (it != state_.scan_points.end() && it->freq_khz == ev.freq_khz) {
+                if (state_.scan_max_hold) {
                     if (ev.level > it->level) {
                         it->level = ev.level;
                     }
-                    current = *it;
-                } else if (state_.scan_points.size() < kMaxScanPoints) {
-                    state_.scan_points.push_back(current);
+                } else {
+                    it->level = ev.level;
                 }
+                current = *it;
             } else if (state_.scan_points.size() < kMaxScanPoints) {
-                state_.scan_points.push_back(current);
+                state_.scan_points.insert(it, current);
             }
             if (!state_.has_scan_peak || current.level > state_.scan_peak.level) {
                 state_.scan_peak = current;
@@ -1175,6 +1269,14 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.sig_draft = ev.flag2;
             break;
         case protocol::WireEvent::Type::ExtBand:
+            if (ev.band != state_.band && !state_.scan_active && !state_.scan_points.empty()) {
+                state_.scan_points.clear();
+                state_.has_scan_peak = false;
+                state_.scan_peak = protocol::ScanPoint {};
+                scan_ctx_from_khz_ = 0;
+                scan_ctx_to_khz_ = 0;
+                scan_ctx_step_khz_ = 0;
+            }
             state_.band = ev.band;
             if (ev.freq_hz > 0) {
                 state_.freq_hz = ev.freq_hz;
@@ -1799,6 +1901,14 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
         if (!connected_.load() || !state_.session_ready || state_.auth_role == AuthRole::Guest) {
             return false;
         }
+        const bool same_context = scan_ctx_from_khz_ == from_khz &&
+                                  scan_ctx_to_khz_ == to_khz &&
+                                  scan_ctx_step_khz_ == step_khz &&
+                                  scan_ctx_band_ == state_.band;
+        scan_ctx_band_ = state_.band;
+        scan_ctx_from_khz_ = from_khz;
+        scan_ctx_to_khz_ = to_khz;
+        scan_ctx_step_khz_ = step_khz;
         state_.scan_from_khz = from_khz;
         state_.scan_to_khz = to_khz;
         state_.scan_step_khz = step_khz;
@@ -1810,10 +1920,18 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
             (to_khz >= from_khz && step_khz > 0)
                 ? static_cast<int>((to_khz - from_khz) / step_khz + 1)
                 : 0;
-        if (!state_.scan_max_hold) {
+        if (!state_.scan_max_hold || !same_context) {
             state_.scan_points.clear();
             state_.has_scan_peak = false;
             state_.scan_peak = protocol::ScanPoint {};
+        } else {
+            state_.has_scan_peak = false;
+            for (const protocol::ScanPoint& pt : state_.scan_points) {
+                if (!state_.has_scan_peak || pt.level > state_.scan_peak.level) {
+                    state_.scan_peak = pt;
+                    state_.has_scan_peak = true;
+                }
+            }
         }
     }
     notify();
@@ -1858,9 +1976,25 @@ bool RadioController::stopScan()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_.scan_active = false;
+        scan_saw_begin_ = false;
     }
     notify();
     return sent;
+}
+
+void RadioController::clearScanData()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_.scan_points.clear();
+        state_.has_scan_peak = false;
+        state_.scan_peak = protocol::ScanPoint {};
+        state_.scan_round_points = 0;
+        scan_ctx_from_khz_ = 0;
+        scan_ctx_to_khz_ = 0;
+        scan_ctx_step_khz_ = 0;
+    }
+    notify();
 }
 
 bool RadioController::tuneToScanFrequency(uint32_t freq_khz)

@@ -163,6 +163,12 @@ void ConsoleEngine::poll()
             iq_demod_.processStereoIqToStereo(frames.data(), iq_audio_scratch_.data(), frame_count);
             audio_.pushMonitorFrames(iq_audio_scratch_.data(), frame_count);
             downstream_stereo = iq_audio_scratch_.data();
+            // Mirror demodulated audio into the oscilloscope ring buffer (zero extra thread).
+            mono_scratch_.resize(frame_count);
+            for (size_t i = 0; i < frame_count; ++i) {
+                mono_scratch_[i] = iq_audio_scratch_[i * 2U];
+            }
+            spectrum_.pushOscilloscopeAudio(mono_scratch_.data(), frame_count);
             audio_level_dbfs_.store(
                 dsp::SpectrumAnalyzer::rmsDbfs(downstream_stereo, frame_count));
         } else if (mode == SignalMode::DiscIf) {

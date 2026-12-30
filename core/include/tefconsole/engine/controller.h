@@ -247,6 +247,23 @@ uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
 bool nearestScanPoint(const std::vector<protocol::ScanPoint>& points, double freq_khz,
                       protocol::ScanPoint* out);
 
+// Bounded horizontal zoom & pan viewport for Band Scan plots.
+struct ScanViewport {
+    double full_from_khz = 87500.0;
+    double full_to_khz = 108000.0;
+    double view_from_khz = 87500.0;
+    double view_to_khz = 108000.0;
+    double min_span_khz = 150.0;
+
+    void setFullRange(double from_khz, double to_khz, double step_khz);
+    void clamp();
+    void reset();
+    void zoomBy(double factor, double anchor_ratio = 0.5);
+    void panByNormalizedDelta(double delta_norm);
+    double zoomRatio() const;
+    double viewSpanKhz() const;
+};
+
 struct LogEntry {
     enum class Kind { Tx, Rx, System, Error };
     Kind kind = Kind::System;
@@ -347,6 +364,7 @@ public:
     bool startScan(uint32_t from_khz, uint32_t to_khz, uint32_t step_khz,
                    int bandwidth_hz, bool repeat);
     bool stopScan();
+    void clearScanData();
     bool tuneToScanPeak();
     bool tuneToScanFrequency(uint32_t freq_khz);
     bool requestStateDump();
@@ -386,6 +404,10 @@ private:
     bool capabilities_requested_ = false;
     bool cap_multipart_in_progress_ = false;
     bool scan_saw_begin_ = false;
+    protocol::Band scan_ctx_band_ = protocol::Band::FM;
+    uint32_t scan_ctx_from_khz_ = 0;
+    uint32_t scan_ctx_to_khz_ = 0;
+    uint32_t scan_ctx_step_khz_ = 0;
     std::string rx_buffer_;
 };
 

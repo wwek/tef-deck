@@ -10,6 +10,7 @@
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/engine/radio_map.h"
 #include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/engine/signal_routing.h"
 #include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/queue_transport.h"
 #include "tefconsole/protocol/protocol.h"
@@ -74,6 +75,10 @@ struct AndroidSession {
     } decoder_cfg;
     std::atomic<float> audio_level_dbfs {-120.0f};
     std::atomic<uint64_t> audio_frames {0};
+    std::atomic<int> signal_mode {static_cast<int>(tefconsole::engine::SignalMode::Audio)};
+    std::atomic<int> ui_control_plane {static_cast<int>(tefconsole::engine::ControlPlane::AudioOnly)};
+    std::atomic<int> ui_data_plane {static_cast<int>(tefconsole::engine::DataPlane::None)};
+    std::atomic<bool> ui_data_running {false};
     std::vector<float> mono;
     std::vector<float> stereo;
     std::vector<float> iq_audio;
@@ -366,9 +371,21 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDecoder(JNIEnv*, jobject, jlong han
         std::lock_guard<std::mutex> lock(session->audio_mutex);
         session->decoders.selectMode(modes[mode]);
     }
-    // Data presets also route the firmware signal path (e.g. @MODE,rtty or
-    // @IQ,lowif12,12 for DRM30) so demod and decoder stay consistent.
-    (void)tefconsole::engine::applyDecoderPreset(session->controller, modes[mode]);
+    const auto cur_sig = static_cast<tefconsole::engine::SignalMode>(session->signal_mode.load());
+    if (cur_sig == tefconsole::engine::SignalMode::Iq40k) {
+        const auto rec = tefconsole::engine::recommendedIqForDecoder(modes[mode]);
+        if (rec.should_apply) {
+            session->iq_demod.setMode(rec.mode);
+            session->iq_demod.setBandwidthHz(rec.bandwidth_hz);
+        }
+    } else {
+        const auto st = session->controller.snapshot();
+        if (st.connected && st.auth_role != tefconsole::engine::AuthRole::Guest) {
+            // Data presets also route the firmware signal path (e.g. @MODE,rtty or
+            // @IQ,lowif12,12 for DRM30) so demod and decoder stay consistent.
+            (void)tefconsole::engine::applyDecoderPreset(session->controller, modes[mode]);
+        }
+    }
     return JNI_TRUE;
 }
 
@@ -778,7 +795,114 @@ Java_cn_tefconsole_app_NativeBridge_nativeConfigureIq(
     cfg.dc_remove = (dc_remove == JNI_TRUE);
     session->iq_demod.configure(cfg);
     session->pipeline.setMonitorBypassCapture(cfg.enabled);
+    if (cfg.enabled) {
+        session->signal_mode.store(static_cast<int>(tefconsole::engine::SignalMode::Iq40k));
+    } else if (session->signal_mode.load() ==
+               static_cast<int>(tefconsole::engine::SignalMode::Iq40k)) {
+        session->signal_mode.store(static_cast<int>(tefconsole::engine::SignalMode::Audio));
+    }
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetSignalMode(JNIEnv*, jobject, jlong handle, jint mode)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const int clamped = std::clamp<int>(static_cast<int>(mode), 0, 2);
+    const auto sm = static_cast<tefconsole::engine::SignalMode>(clamped);
+    session->signal_mode.store(clamped);
+    const bool iq_on = (sm == tefconsole::engine::SignalMode::Iq40k);
+    session->iq_demod.setEnabled(iq_on);
+    session->pipeline.setMonitorBypassCapture(iq_on);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetPlaneState(
+    JNIEnv*, jobject, jlong handle, jint control_plane, jint data_plane, jboolean data_running)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    session->ui_control_plane.store(std::clamp<int>(static_cast<int>(control_plane), 0, 2));
+    session->ui_data_plane.store(std::clamp<int>(static_cast<int>(data_plane), 0, 4));
+    session->ui_data_running.store(data_running == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeDecoderQuickPresetsJson(JNIEnv* env, jobject,
+                                                                  jint decoder_mode)
+{
+    static const tefconsole::decode::DecoderMode modes[] = {
+        tefconsole::decode::DecoderMode::Off,
+        tefconsole::decode::DecoderMode::CW,
+        tefconsole::decode::DecoderMode::RTTY,
+        tefconsole::decode::DecoderMode::PSK31,
+        tefconsole::decode::DecoderMode::NAVTEX,
+        tefconsole::decode::DecoderMode::WSPR,
+        tefconsole::decode::DecoderMode::FT8,
+        tefconsole::decode::DecoderMode::APRS,
+        tefconsole::decode::DecoderMode::SSTV,
+        tefconsole::decode::DecoderMode::WEFAX,
+        tefconsole::decode::DecoderMode::DRM,
+    };
+    const int idx = std::clamp<int>(static_cast<int>(decoder_mode), 0, 10);
+    const auto list = tefconsole::engine::decoderQuickPresetsFor(modes[idx]);
+    json arr = json::array();
+    for (const auto& p : list) {
+        arr.push_back({
+            {"id", p.id},
+            {"decoder", static_cast<int>(p.decoder)},
+            {"label_en", p.label_en},
+            {"label_zh", p.label_zh},
+            {"freq_khz", p.freq_khz},
+            {"band", tefconsole::protocol::bandName(p.band)},
+            {"demod", tefconsole::protocol::demodName(p.demod)},
+            {"iq_mode", static_cast<int>(p.iq_mode)},
+            {"iq_bw_hz", p.iq_bw_hz},
+            {"prefer_disc_if", p.prefer_disc_if},
+            {"note_en", p.note_en},
+            {"note_zh", p.note_zh},
+        });
+    }
+    return utf8ToJstring(env, arr.dump(-1, ' ', false, json::error_handler_t::replace));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeApplyQuickPreset(JNIEnv* env, jobject, jlong handle,
+                                                           jstring preset_id)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || preset_id == nullptr) {
+        return -1;
+    }
+    const std::string target_id = jstringToUtf8(env, preset_id);
+    const auto& all = tefconsole::engine::decoderQuickPresets();
+    const tefconsole::engine::DecoderQuickPreset* found = nullptr;
+    for (const auto& p : all) {
+        if (target_id == p.id) {
+            found = &p;
+            break;
+        }
+    }
+    if (found == nullptr) {
+        return -1;
+    }
+    const auto st = session->controller.snapshot();
+    const bool writable = st.connected && st.auth_role != tefconsole::engine::AuthRole::Guest;
+    auto sm = static_cast<tefconsole::engine::SignalMode>(session->signal_mode.load());
+    {
+        std::lock_guard<std::mutex> lock(session->audio_mutex);
+        (void)tefconsole::engine::applyDecoderQuickPreset(
+            &session->controller, &session->iq_demod, &session->decoders, &sm, *found, writable);
+    }
+    session->signal_mode.store(static_cast<int>(sm));
+    session->pipeline.setMonitorBypassCapture(sm == tefconsole::engine::SignalMode::Iq40k);
+    return static_cast<jint>(found->decoder);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1057,6 +1181,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["firmware_version"] = state.firmware_version;
     root["cap_iq_supported"] = state.cap_iq_supported;
     root["cap_iq_draft_q"] = state.cap_iq_draft_q;
+    root["cap_disc_supported"] = state.cap_disc_supported;
+    root["cap_has_i2s"] = tefconsole::protocol::triStateName(state.cap_has_i2s);
     root["cap_fmsi"] = state.cap_fmsi;
     root["deemphasis"] = state.deemphasis;
     root["agc"] = state.agc;
@@ -1186,6 +1312,13 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"bins", bins},
     };
     const auto iq_cfg_snap = session->iq_demod.config();
+    const auto active_signal_mode =
+        iq_cfg_snap.enabled
+            ? tefconsole::engine::SignalMode::Iq40k
+            : static_cast<tefconsole::engine::SignalMode>(
+                  std::clamp<int>(session->signal_mode.load(), 0, 2));
+    root["signal_mode"] = tefconsole::engine::signalModeKey(active_signal_mode);
+    root["signal_mode_int"] = static_cast<int>(active_signal_mode);
     root["iq_sdr"] = {
         {"enabled", iq_cfg_snap.enabled},
         {"mode", static_cast<int>(iq_cfg_snap.mode)},
@@ -1194,6 +1327,44 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
         {"bandwidth_hz", iq_cfg_snap.bandwidth_hz},
         {"swap_iq", iq_cfg_snap.swap_iq},
         {"dc_remove", iq_cfg_snap.dc_remove},
+    };
+
+    // Dual-plane routing advice evaluated by shared C++ SignalRoutingAdvisor.
+    tefconsole::engine::RoutingContext rctx;
+    rctx.control_connected = state.connected;
+    if (state.connected) {
+        rctx.control_plane = state.transport_kind == tefconsole::engine::TransportKind::XdrTcp
+                                 ? tefconsole::engine::ControlPlane::XdrTcp
+                                 : tefconsole::engine::ControlPlane::UsbSerial;
+    } else {
+        rctx.control_plane = static_cast<tefconsole::engine::ControlPlane>(
+            std::clamp<int>(session->ui_control_plane.load(), 0, 2));
+    }
+    rctx.data_plane = static_cast<tefconsole::engine::DataPlane>(
+        std::clamp<int>(session->ui_data_plane.load(), 0, 4));
+    rctx.data_running = session->ui_data_running.load();
+    rctx.signal_mode = active_signal_mode;
+    rctx.active_decoder = dec.mode;
+    rctx.cap_has_i2s = state.cap_has_i2s;
+    rctx.tuner_band = state.band;
+    rctx.tuner_demod = state.demod;
+    rctx.tuner_raw_mode = state.raw_mode;
+    rctx.iq_demod_mode = iq_cfg_snap.mode;
+    rctx.iq_bandwidth_hz = iq_cfg_snap.bandwidth_hz;
+    rctx.cap_ssb = state.cap_ssb;
+    rctx.cap_iq_supported = state.cap_iq_supported;
+    rctx.cap_disc_supported = state.cap_disc_supported;
+    const auto advice = tefconsole::engine::SignalRoutingAdvisor::evaluate(rctx);
+    root["routing"] = {
+        {"flow_chain_en", advice.flow_chain_en},
+        {"flow_chain_zh", advice.flow_chain_zh},
+        {"severity", tefconsole::engine::hintSeverityKey(advice.severity)},
+        {"hint_key", advice.hint_key},
+        {"hint_en", advice.hint_en},
+        {"hint_zh", advice.hint_zh},
+        {"action", tefconsole::engine::hintActionKey(advice.action)},
+        {"action_label_en", advice.action_label_en},
+        {"action_label_zh", advice.action_label_zh},
     };
 
     json logs = json::array();

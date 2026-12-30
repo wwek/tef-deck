@@ -87,6 +87,12 @@ class TefSessionService : Service() {
     @Volatile
     private var netAudioRunning: Boolean = false
 
+    @Volatile
+    private var netAudioModeInt: Int = 0
+
+    @Volatile
+    var audioOnlyMode: Boolean = false
+
     private val netAudioGen = AtomicLong(0L)
 
     @Volatile
@@ -470,6 +476,7 @@ class TefSessionService : Service() {
         }
         signalStopNetAudioNonBlocking()
         if (mode <= 0) {
+            netAudioModeInt = 0
             submitConnTask {
                 withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
                 postRefreshForeground()
@@ -481,6 +488,7 @@ class TefSessionService : Service() {
         audioCapture?.stop()
         audioCapture = null
         val myGen = netAudioGen.incrementAndGet()
+        netAudioModeInt = mode
         netAudioRunning = true
         val clampedPort = rtpPort.coerceIn(1, 65535)
         submitConnTask {
@@ -716,7 +724,23 @@ class TefSessionService : Service() {
     }
 
     fun snapshot(): JSONObject {
-        val raw = withHandle("") { h -> NativeBridge.nativeSnapshotJson(h) }
+        val raw = withHandle("") { h ->
+            val ctrlPlane = when {
+                tcpActive -> 2
+                usbSession != null -> 1
+                audioOnlyMode -> 0
+                else -> 1
+            }
+            val dataRunning = audioCapture != null || netAudioRunning
+            val dataPlane = when {
+                netAudioRunning && netAudioModeInt == 2 -> 4 // RtpPush
+                netAudioRunning && netAudioModeInt == 1 -> 3 // HttpPull
+                audioCapture != null -> 1 // LocalSoundCard (mic / USB audio on Android)
+                else -> 0
+            }
+            NativeBridge.nativeSetPlaneState(h, ctrlPlane, dataPlane, dataRunning)
+            NativeBridge.nativeSnapshotJson(h)
+        }
         if (raw.isEmpty()) return JSONObject()
         return try {
             JSONObject(raw)
@@ -867,6 +891,15 @@ class TefSessionService : Service() {
     ): Boolean = withHandle(false) { h ->
         NativeBridge.nativeConfigureIq(h, enabled, mode, offsetHz, bandwidthHz, swapIq, dcRemove)
     }
+
+    fun setSignalMode(mode: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetSignalMode(h, mode) }
+
+    fun decoderQuickPresetsJson(decoderMode: Int): String =
+        NativeBridge.nativeDecoderQuickPresetsJson(decoderMode)
+
+    fun applyQuickPreset(presetId: String): Int =
+        withHandle(-1) { h -> NativeBridge.nativeApplyQuickPreset(h, presetId) }
 
     fun exportLogFile(): File? {
         val text = withHandle<String?>(null) { h -> NativeBridge.nativeLogsText(h) } ?: return null

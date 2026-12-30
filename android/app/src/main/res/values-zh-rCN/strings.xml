@@ -246,4 +246,35 @@
     <string name="update_action_github">前往 GitHub 下载</string>
     <string name="update_action_skip">跳过此版本</string>
 
+    <!-- 双平面（控制面 × 数据面）与 3 档信号形态 -->
+    <string name="conn_mode_audio_only">纯音频</string>
+    <string name="conn_pill_audio_only">纯音频</string>
+    <string name="conn_audio_only_hint">免串口控制，直接通过手机麦克风、3.5mm 音频线或 USB 声卡接入任意收音机进行瀑布图、录音与数字解码。</string>
+    <string name="action_enter_audio_only">进入纯音频模式</string>
+    <string name="data_plane_sheet_title">数据面与场景中心</string>
+    <string name="data_plane_pill_none">仅控台</string>
+    <string name="data_plane_pill_local">声卡</string>
+    <string name="data_plane_pill_http">HTTP</string>
+    <string name="data_plane_pill_rtp">RTP</string>
+    <string name="data_plane_scenes_title">一键场景模板</string>
+    <string name="data_plane_transport_title">音频传输通路</string>
+    <string name="data_plane_signal_mode_title">信号形态（3 档）</string>
+    <string name="signal_mode_audio">标准音频</string>
+    <string name="signal_mode_iq40k">40 kHz IQ</string>
+    <string name="signal_mode_disc_if">Disc / IF</string>
+    <string name="signal_mode_audio_desc">标准已解调音频，适配 FM/AM 广播收听与外置 SSB 电台声卡解码。</string>
+    <string name="signal_mode_iq40k_desc">40 kHz 复数 I/Q 流：联动 ±20 kHz 复数瀑布与正交软解（USB/LSB/CW/AM/SAM）。</string>
+    <string name="signal_mode_disc_if_desc">鉴频 / 12 kHz 中频无滤波直通：宽带频谱观察 + 原始无滤波 WAV 录制（供外部 Dream 解 DRM）。</string>
+    <string name="scene_digital_title">一线数字直连（I2S/UAC）</string>
+    <string name="scene_digital_desc">USB OTG 控制 + 数字音频直连</string>
+    <string name="scene_remote_title">远程接收站（TCP+网络音频）</string>
+    <string name="scene_remote_desc">XDR TCP 远程控台 + HTTP/RTP 音频</string>
+    <string name="scene_analog_title">模拟机 + 3.5mm 音频线</string>
+    <string name="scene_analog_desc">适配 DP-666 无 I2S 机型与普通收音机</string>
+    <string name="scene_audio_only_title">纯音频 / 外置电台解码</string>
+    <string name="scene_audio_only_desc">免串口接声卡直接瀑布与数字解码</string>
+    <string name="action_apply_scene">应用</string>
+    <string name="action_data_plane_short">数据面</string>
+    <string name="quick_presets_title">常用频点快捷预设</string>
+
 </resources>

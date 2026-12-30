@@ -89,6 +89,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -101,6 +102,9 @@ private class ConsoleUiState {
     var decoderIndex by mutableStateOf(0)
     var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=Map, 3=RDS
     var signalUnit by mutableStateOf(0) // 0=dBf, 1=dBµV (75 ohm), 2=dBm
+    var signalMode by mutableStateOf(0) // 0=Audio, 1=40 kHz IQ, 2=Disc/IF
+    var audioOnlyMode by mutableStateOf(false)
+    var dismissedHintKey by mutableStateOf("")
     var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
     var alertKeywords by mutableStateOf("")
     var navtexUrgentAlert by mutableStateOf(true)
@@ -653,6 +657,7 @@ class MainActivity : ComponentActivity() {
         }
         var showSettings by remember { mutableStateOf(false) }
         var showConnectionHub by remember { mutableStateOf(false) }
+        var showDataPlaneSheet by remember { mutableStateOf(false) }
         var showModePicker by remember { mutableStateOf(false) }
         var showTuneEditor by remember { mutableStateOf(false) }
         var showStepPicker by remember { mutableStateOf(false) }
@@ -707,6 +712,7 @@ class MainActivity : ComponentActivity() {
                     ui.ssbAgc = json.optInt("ssb_agc", ui.ssbAgc)
                     ui.narrowPitch = json.optInt("narrow_pitch", ui.narrowPitch)
                     ui.ppm = json.optInt("ppm", ui.ppm)
+                    ui.signalMode = json.optInt("signal_mode_int", ui.signalMode).coerceIn(0, 2)
                     val cfg = json.optJSONObject("decoder")?.optJSONObject("config")
                     if (cfg != null) {
                         ui.cwTone = cfg.optDouble("cw_tone_hz", ui.cwTone)
@@ -744,7 +750,9 @@ class MainActivity : ComponentActivity() {
         ) {
             ConsoleTopBar(
                 snapshot = snap,
+                audioOnlyMode = ui.audioOnlyMode,
                 onOpenConnection = { showConnectionHub = true },
+                onOpenDataPlane = { showDataPlaneSheet = true },
                 onSettings = { showSettings = true },
             )
 
@@ -845,7 +853,7 @@ class MainActivity : ComponentActivity() {
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AudioCard(ui)
+                            AudioCard(ui, onOpenDataPlane = { showDataPlaneSheet = true })
                             RadioMapCard(
                                 service = sessionService,
                                 onFeedback = { msg, err -> showFeedback(msg, err) },
@@ -885,7 +893,7 @@ class MainActivity : ComponentActivity() {
                         )
                         when (ui.activeTab) {
                             0 -> ScanCard(ui = ui, readOnly = readOnly)
-                            1 -> AudioCard(ui)
+                            1 -> AudioCard(ui, onOpenDataPlane = { showDataPlaneSheet = true })
                             2 -> RadioMapCard(
                                 service = sessionService,
                                 onFeedback = { msg, err -> showFeedback(msg, err) },
@@ -915,12 +923,30 @@ class MainActivity : ComponentActivity() {
                 ui = ui,
                 onDismiss = { showConnectionHub = false },
                 onConnectUsb = {
+                    ui.audioOnlyMode = false
+                    sessionService?.audioOnlyMode = false
                     showConnectionHub = false
                     startConnectUsb()
                 },
                 onDisconnect = {
                     stopTuner()
                     showConnectionHub = false
+                },
+            )
+        }
+        if (showDataPlaneSheet) {
+            DataPlaneSheetDialog(
+                ui = ui,
+                onDismiss = { showDataPlaneSheet = false },
+                onOpenConnection = {
+                    showDataPlaneSheet = false
+                    showConnectionHub = true
+                },
+                onConnectUsb = {
+                    ui.audioOnlyMode = false
+                    sessionService?.audioOnlyMode = false
+                    showDataPlaneSheet = false
+                    startConnectUsb()
                 },
             )
         }
@@ -971,90 +997,147 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ConsoleTopBar(
         snapshot: JSONObject,
+        audioOnlyMode: Boolean,
         onOpenConnection: () -> Unit,
+        onOpenDataPlane: () -> Unit,
         onSettings: () -> Unit,
     ) {
         val phase = snapshot.optString("conn_phase", "disconnected")
         val transportKind = snapshot.optString("transport_kind", "none")
         val rtt = snapshot.optInt("rtt_ms", -1)
         val authRole = snapshot.optString("auth_role", "owner")
+        val netAudio = snapshot.optJSONObject("net_audio")
+        val netAudioRunning = netAudio?.optBoolean("running", false) == true || sessionService?.isNetAudioRunning == true
+        val netAudioMode = netAudio?.optString("mode", "none").orEmpty()
+        val localAudioRunning = sessionService?.isLocalAudioRunning == true
+        val dataRunning = localAudioRunning || netAudioRunning
+        val sigMode = snapshot.optInt("signal_mode_int", 0).coerceIn(0, 2)
 
         val dotColor = when (phase) {
             "ready" -> if (authRole == "guest") ConsoleColors.Warning else ConsoleColors.Success
             "connecting", "authenticating" -> ConsoleColors.Accent
             "handshaking", "reconnecting" -> ConsoleColors.Warning
             "auth_failed" -> ConsoleColors.Danger
-            else -> ConsoleColors.TextSecondary
+            else -> if (audioOnlyMode) ConsoleColors.Accent else ConsoleColors.TextSecondary
         }
         val pillLabel = when (phase) {
             "ready" -> if (transportKind == "tcp") {
                 val extra = buildString {
                     if (rtt >= 0) append("${rtt}ms")
                     if (authRole == "guest") {
-                        if (isNotEmpty()) append(" · ")
-                        append(getString(R.string.badge_guest))
+                        if (isNotEmpty()) append("·G")
+                        else append("G")
                     }
                 }
-                stringResource(R.string.conn_pill_ready_tcp, extra.ifEmpty { "OK" })
+                if (extra.isNotEmpty()) "TCP $extra" else "TCP"
             } else {
-                stringResource(R.string.conn_pill_ready_usb)
+                "USB"
             }
             "connecting" -> stringResource(R.string.conn_pill_connecting)
             "authenticating" -> stringResource(R.string.conn_pill_authenticating)
             "handshaking" -> stringResource(R.string.conn_pill_handshaking)
             "reconnecting" -> stringResource(R.string.conn_pill_reconnecting)
             "auth_failed" -> stringResource(R.string.conn_pill_auth_failed)
-            else -> stringResource(R.string.conn_pill_standby)
+            else -> if (audioOnlyMode) stringResource(R.string.conn_pill_audio_only)
+            else stringResource(R.string.conn_pill_standby)
+        }
+
+        val dataDotColor = when {
+            !dataRunning -> ConsoleColors.TextSecondary
+            sigMode == 1 -> ConsoleColors.Accent
+            sigMode == 2 -> ConsoleColors.Warning
+            else -> ConsoleColors.Success
+        }
+        val dataLabel = if (!dataRunning) {
+            stringResource(R.string.data_plane_pill_none)
+        } else {
+            val src = when {
+                netAudioRunning && netAudioMode == "rtp_push" -> stringResource(R.string.data_plane_pill_rtp)
+                netAudioRunning && netAudioMode == "http_pull" -> stringResource(R.string.data_plane_pill_http)
+                else -> stringResource(R.string.data_plane_pill_local)
+            }
+            val modeShort = when (sigMode) {
+                1 -> "40k IQ"
+                2 -> "Disc/IF"
+                else -> stringResource(R.string.signal_mode_audio)
+            }
+            "$src·$modeShort"
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 stringResource(R.string.app_name),
                 color = ConsoleColors.TextPrimary,
-                fontSize = 17.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(8.dp))
-            // Single compact Connection Hub pill (eliminates duplicate blue Connect buttons).
+            Spacer(Modifier.width(6.dp))
+            // Left slot: Control Plane pill (USB / TCP / Audio-Only).
             Row(
                 modifier = Modifier
-                    .height(38.dp)
+                    .height(36.dp)
                     .clip(CircleShape)
                     .background(ConsoleColors.SurfaceHigh)
                     .border(
                         1.dp,
-                        if (phase == "ready") dotColor.copy(alpha = 0.55f) else ConsoleColors.Outline,
+                        if (phase == "ready" || audioOnlyMode) dotColor.copy(alpha = 0.55f) else ConsoleColors.Outline,
                         CircleShape,
                     )
                     .clickable(onClick = onOpenConnection)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StatusDot(dotColor, 7.dp)
-                Spacer(Modifier.width(7.dp))
+                StatusDot(dotColor, 6.dp)
+                Spacer(Modifier.width(5.dp))
                 Text(
                     pillLabel,
                     color = ConsoleColors.TextPrimary,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(4.dp))
-                Text("⌄", color = ConsoleColors.TextSecondary, fontSize = 12.sp)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(5.dp))
+            // Right slot: Data Plane pill (Transport · Signal Mode).
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(ConsoleColors.SurfaceHigh)
+                    .border(
+                        1.dp,
+                        if (dataRunning) dataDotColor.copy(alpha = 0.55f) else ConsoleColors.Outline,
+                        CircleShape,
+                    )
+                    .clickable(onClick = onOpenDataPlane)
+                    .padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(dataDotColor, 6.dp)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    dataLabel,
+                    color = ConsoleColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(5.dp))
             SecondaryButton(
                 text = stringResource(R.string.action_settings),
                 onClick = onSettings,
-                height = 38.dp,
+                height = 36.dp,
             )
         }
     }
@@ -1743,7 +1826,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AudioCard(ui: ConsoleUiState) {
+    private fun AudioCard(ui: ConsoleUiState, onOpenDataPlane: () -> Unit) {
         val snap = ui.snapshot
         val decoder = snap.optJSONObject("decoder")
         val spectrum = snap.optJSONObject("spectrum")
@@ -1856,7 +1939,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 val iqSdr = snap.optJSONObject("iq_sdr")
-                val iqEnabled = iqSdr?.optBoolean("enabled", false) == true
+                val sigMode = snap.optInt("signal_mode_int", ui.signalMode).coerceIn(0, 2)
+                val iqEnabled = sigMode == 1 || iqSdr?.optBoolean("enabled", false) == true
                 val iqMode = iqSdr?.optInt("mode", 0) ?: 0
                 val iqOffsetHz = iqSdr?.optDouble("offset_hz", 0.0) ?: 0.0
                 val iqBwHz = iqSdr?.optDouble("bandwidth_hz", 2800.0) ?: 2800.0
@@ -1864,21 +1948,38 @@ class MainActivity : ComponentActivity() {
                 val iqDc = iqSdr?.optBoolean("dc_remove", true) != false
 
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Chip(
-                        label = if (iqEnabled) "IQ 40k SDR: ON" else "IQ 40k SDR",
-                        selected = iqEnabled,
-                        onClick = {
-                            sessionService?.configureIq(!iqEnabled, iqMode, iqOffsetHz, iqBwHz, iqSwap, iqDc)
-                        },
+                // 3-tier Signal Morphology selector (Audio / 40 kHz IQ / Disc-IF).
+                SegmentedToggle(
+                    options = listOf(
+                        stringResource(R.string.signal_mode_audio),
+                        stringResource(R.string.signal_mode_iq40k),
+                        stringResource(R.string.signal_mode_disc_if),
+                    ),
+                    selectedIndex = sigMode,
+                    onSelect = { idx ->
+                        ui.signalMode = idx
+                        ui.dismissedHintKey = ""
+                        sessionService?.setSignalMode(idx)
+                    },
+                )
+                if (sigMode == 2) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.signal_mode_disc_if_desc),
+                        color = ConsoleColors.Warning,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
                     )
-                    if (iqEnabled) {
+                }
+                if (iqEnabled) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         val iqModes = listOf("USB", "LSB", "CW", "AM", "SAM")
                         iqModes.forEachIndexed { idx, label ->
                             Chip(
@@ -2171,10 +2272,166 @@ class MainActivity : ComponentActivity() {
                                     onClick = {
                                         menuOpen = false
                                         ui.decoderIndex = idx
+                                        ui.dismissedHintKey = ""
                                         sessionService?.setDecoder(idx)
                                     },
                                 )
                             }
+                        }
+                    }
+                }
+                // 24dp Signal Flow Chain capsule + gentle dismissible fallback hint banner.
+                val routing = snap.optJSONObject("routing")
+                val isZh = Locale.getDefault().language.startsWith("zh", ignoreCase = true)
+                val flowChain = routing?.optString(if (isZh) "flow_chain_zh" else "flow_chain_en", "").orEmpty()
+                if (flowChain.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val flowDot = when {
+                            !audioRunning -> ConsoleColors.TextSecondary
+                            sigMode == 1 -> ConsoleColors.Accent
+                            sigMode == 2 -> ConsoleColors.Warning
+                            else -> ConsoleColors.Success
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(24.dp)
+                                .clip(CircleShape)
+                                .background(ConsoleColors.Inset)
+                                .border(1.dp, ConsoleColors.Outline, CircleShape)
+                                .padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StatusDot(flowDot, 6.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                flowChain,
+                                color = ConsoleColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        SubtleButton(
+                            text = stringResource(R.string.action_data_plane_short),
+                            onClick = onOpenDataPlane,
+                        )
+                    }
+                }
+                val hintSeverity = routing?.optString("severity", "none").orEmpty()
+                val hintKey = routing?.optString("hint_key", "").orEmpty()
+                val hintText = routing?.optString(if (isZh) "hint_zh" else "hint_en", "").orEmpty()
+                val hintAction = routing?.optString("action", "none").orEmpty()
+                val hintActionLabel = routing?.optString(
+                    if (isZh) "action_label_zh" else "action_label_en",
+                    "",
+                ).orEmpty()
+                if (hintSeverity != "none" && hintText.isNotEmpty() && hintKey != ui.dismissedHintKey) {
+                    val accentCol = if (hintSeverity == "warning") ConsoleColors.Warning else ConsoleColors.Accent
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accentCol.copy(alpha = 0.12f))
+                            .border(1.dp, accentCol.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            hintText,
+                            color = ConsoleColors.TextPrimary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (hintAction != "none" && hintActionLabel.isNotEmpty()) {
+                            SecondaryButton(
+                                text = hintActionLabel,
+                                onClick = {
+                                    when (hintAction) {
+                                        "open_data_plane" -> onOpenDataPlane()
+                                        "switch_iq40k" -> {
+                                            ui.signalMode = 1
+                                            ui.dismissedHintKey = ""
+                                            sessionService?.setSignalMode(1)
+                                            sessionService?.setDecoder(ui.decoderIndex)
+                                        }
+                                        "switch_disc_if" -> {
+                                            ui.signalMode = 2
+                                            ui.dismissedHintKey = ""
+                                            sessionService?.setSignalMode(2)
+                                        }
+                                        "switch_audio" -> {
+                                            ui.signalMode = 0
+                                            ui.dismissedHintKey = ""
+                                            sessionService?.setSignalMode(0)
+                                        }
+                                    }
+                                },
+                                selected = true,
+                                height = 28.dp,
+                            )
+                        }
+                        Text(
+                            "×",
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { ui.dismissedHintKey = hintKey }
+                                .padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+                // Quick frequency + mode presets strip for the active decoder.
+                val quickPresets = remember(ui.decoderIndex, isZh) {
+                    val raw = sessionService?.decoderQuickPresetsJson(ui.decoderIndex)
+                        ?: NativeBridge.nativeDecoderQuickPresetsJson(ui.decoderIndex)
+                    try {
+                        val arr = JSONArray(raw)
+                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                if (quickPresets.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.quick_presets_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        quickPresets.forEach { qp ->
+                            val pid = qp.optString("id", "")
+                            val plabel = qp.optString(if (isZh) "label_zh" else "label_en", pid)
+                            Chip(
+                                label = plabel,
+                                selected = false,
+                                onClick = {
+                                    val decIdx = sessionService?.applyQuickPreset(pid) ?: -1
+                                    if (decIdx >= 0) {
+                                        ui.decoderIndex = decIdx
+                                        ui.dismissedHintKey = ""
+                                        showFeedback(plabel, isError = false)
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -2358,6 +2615,214 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun DataPlaneSheetDialog(
+        ui: ConsoleUiState,
+        onDismiss: () -> Unit,
+        onOpenConnection: () -> Unit,
+        onConnectUsb: () -> Unit,
+    ) {
+        val snap = ui.snapshot
+        val netAudio = snap.optJSONObject("net_audio")
+        val netAudioRunning = netAudio?.optBoolean("running", false) == true || sessionService?.isNetAudioRunning == true
+        val netAudioMode = netAudio?.optString("mode", "none").orEmpty()
+        val localRunning = sessionService?.isLocalAudioRunning == true
+        val sigMode = snap.optInt("signal_mode_int", ui.signalMode).coerceIn(0, 2)
+        var httpUrl by remember { mutableStateOf("http://127.0.0.1/audio") }
+        var rtpPort by remember { mutableStateOf("5004") }
+
+        DialogFrame(
+            title = stringResource(R.string.data_plane_sheet_title),
+            onDismiss = onDismiss,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(R.string.data_plane_scenes_title),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                data class SceneSpec(val titleRes: Int, val descRes: Int, val onApply: () -> Unit)
+                val scenes = listOf(
+                    SceneSpec(R.string.scene_digital_title, R.string.scene_digital_desc) {
+                        ui.audioOnlyMode = false
+                        sessionService?.audioOnlyMode = false
+                        val targetMode = if (snap.optBoolean("cap_iq_supported", false)) 1 else 0
+                        ui.signalMode = targetMode
+                        sessionService?.setSignalMode(targetMode)
+                        startAudioCapture()
+                        onConnectUsb()
+                    },
+                    SceneSpec(R.string.scene_remote_title, R.string.scene_remote_desc) {
+                        ui.audioOnlyMode = false
+                        sessionService?.audioOnlyMode = false
+                        ui.signalMode = 0
+                        sessionService?.setSignalMode(0)
+                        onOpenConnection()
+                    },
+                    SceneSpec(R.string.scene_analog_title, R.string.scene_analog_desc) {
+                        ui.audioOnlyMode = false
+                        sessionService?.audioOnlyMode = false
+                        ui.signalMode = 0
+                        sessionService?.setSignalMode(0)
+                        if (netAudioRunning) sessionService?.stopNetAudio()
+                        startAudioCapture()
+                        onDismiss()
+                    },
+                    SceneSpec(R.string.scene_audio_only_title, R.string.scene_audio_only_desc) {
+                        stopTuner()
+                        ui.audioOnlyMode = true
+                        sessionService?.audioOnlyMode = true
+                        ui.signalMode = 0
+                        sessionService?.setSignalMode(0)
+                        if (netAudioRunning) sessionService?.stopNetAudio()
+                        startAudioCapture()
+                        ui.activeTab = 1
+                        onDismiss()
+                    },
+                )
+                scenes.forEach { sc ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConsoleColors.Inset)
+                            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                            .clickable(onClick = sc.onApply)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(sc.titleRes),
+                                color = ConsoleColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                stringResource(sc.descRes),
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        SecondaryButton(
+                            text = stringResource(R.string.action_apply_scene),
+                            onClick = sc.onApply,
+                            height = 30.dp,
+                        )
+                    }
+                }
+
+                DividerLine()
+
+                Text(
+                    stringResource(R.string.data_plane_transport_title),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Chip(
+                        label = stringResource(R.string.data_plane_pill_local),
+                        selected = localRunning,
+                        onClick = {
+                            if (netAudioRunning) sessionService?.stopNetAudio()
+                            startAudioCapture()
+                        },
+                    )
+                    Chip(
+                        label = "HTTP Pull",
+                        selected = netAudioRunning && netAudioMode == "http_pull",
+                        onClick = {
+                            sessionService?.startNetAudio(1, httpUrl, rtpPort.toIntOrNull() ?: 5004)
+                        },
+                    )
+                    Chip(
+                        label = "RTP Push",
+                        selected = netAudioRunning && netAudioMode == "rtp_push",
+                        onClick = {
+                            sessionService?.startNetAudio(2, httpUrl, rtpPort.toIntOrNull() ?: 5004)
+                        },
+                    )
+                    Chip(
+                        label = stringResource(R.string.data_plane_pill_none),
+                        selected = !localRunning && !netAudioRunning,
+                        onClick = {
+                            if (netAudioRunning) sessionService?.stopNetAudio()
+                            stopAudioCapture()
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = httpUrl,
+                        onValueChange = { httpUrl = it },
+                        label = { Text("HTTP URL", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.6f),
+                    )
+                    OutlinedTextField(
+                        value = rtpPort,
+                        onValueChange = { rtpPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                        label = { Text("RTP Port", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.8f),
+                    )
+                }
+
+                DividerLine()
+
+                Text(
+                    stringResource(R.string.data_plane_signal_mode_title),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                SegmentedToggle(
+                    options = listOf(
+                        stringResource(R.string.signal_mode_audio),
+                        stringResource(R.string.signal_mode_iq40k),
+                        stringResource(R.string.signal_mode_disc_if),
+                    ),
+                    selectedIndex = sigMode,
+                    onSelect = { idx ->
+                        ui.signalMode = idx
+                        ui.dismissedHintKey = ""
+                        sessionService?.setSignalMode(idx)
+                    },
+                )
+                val modeDescRes = when (sigMode) {
+                    1 -> R.string.signal_mode_iq40k_desc
+                    2 -> R.string.signal_mode_disc_if_desc
+                    else -> R.string.signal_mode_audio_desc
+                }
+                Text(
+                    stringResource(modeDescRes),
+                    color = if (sigMode == 2) ConsoleColors.Warning else ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
+    }
+
+    @Composable
     private fun ConnectionHubDialog(
         ui: ConsoleUiState,
         onDismiss: () -> Unit,
@@ -2390,6 +2855,7 @@ class MainActivity : ComponentActivity() {
                     options = listOf(
                         stringResource(R.string.conn_mode_usb),
                         stringResource(R.string.conn_mode_tcp),
+                        stringResource(R.string.conn_mode_audio_only),
                     ),
                     selectedIndex = tabMode,
                     onSelect = { tabMode = it },
@@ -2407,6 +2873,26 @@ class MainActivity : ComponentActivity() {
                     AccentButton(
                         text = stringResource(R.string.action_connect_usb_tuner),
                         onClick = onConnectUsb,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (tabMode == 2) {
+                    Text(
+                        stringResource(R.string.conn_audio_only_hint),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    AccentButton(
+                        text = stringResource(R.string.action_enter_audio_only),
+                        onClick = {
+                            if (isActive) onDisconnect()
+                            ui.audioOnlyMode = true
+                            sessionService?.audioOnlyMode = true
+                            ui.activeTab = 1
+                            startAudioCapture()
+                            onDismiss()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {

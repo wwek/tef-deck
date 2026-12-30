@@ -245,4 +245,34 @@
     <string name="update_action_github">GitHub でダウンロード</string>
     <string name="update_action_skip">スキップ</string>
 
+    <string name="conn_mode_audio_only">音声のみ</string>
+    <string name="conn_pill_audio_only">音声のみ</string>
+    <string name="conn_audio_only_hint">シリアル／TCP 制御なしで、任意の受信機の音声を USB オーディオや 3.5 mm 入力から直接デコード・録音できます。</string>
+    <string name="action_enter_audio_only">音声のみモードへ</string>
+    <string name="data_plane_sheet_title">データプレーン・シーン</string>
+    <string name="data_plane_pill_none">制御のみ</string>
+    <string name="data_plane_pill_local">音声</string>
+    <string name="data_plane_pill_http">HTTP</string>
+    <string name="data_plane_pill_rtp">RTP</string>
+    <string name="data_plane_scenes_title">ワンタップ・シーン設定</string>
+    <string name="data_plane_transport_title">音声入力経路</string>
+    <string name="data_plane_signal_mode_title">信号モード（3 段階）</string>
+    <string name="signal_mode_audio">標準音声</string>
+    <string name="signal_mode_iq40k">40 kHz IQ</string>
+    <string name="signal_mode_disc_if">Disc / IF</string>
+    <string name="signal_mode_audio_desc">FM/AM 放送や外部 SSB 受信機の復調済み音声向け。</string>
+    <string name="signal_mode_iq40k_desc">40 kHz 複素 I/Q ストリーム（±20 kHz ウォーターフォール＋ソフト復調 USB/LSB/CW/AM/SAM）。</string>
+    <string name="signal_mode_disc_if_desc">12 kHz IF / 検波出力の無フィルタ直通（広帯域スペクトラム観察・外部 Dream 用生 WAV 録音）。</string>
+    <string name="scene_digital_title">USB 1 本デジタル直結 (I2S/UAC)</string>
+    <string name="scene_digital_desc">USB OTG 制御＋デジタル音声直結</string>
+    <string name="scene_remote_title">リモート受信局 (TCP＋ネット音声)</string>
+    <string name="scene_remote_desc">XDR TCP 制御＋HTTP/RTP 音声</string>
+    <string name="scene_analog_title">アナログ機＋3.5 mm ケーブル</string>
+    <string name="scene_analog_desc">DP-666 など I2S 非搭載機向け</string>
+    <string name="scene_audio_only_title">音声のみ／外部無線機デコード</string>
+    <string name="scene_audio_only_desc">シリアル不要で直接デコード</string>
+    <string name="action_apply_scene">適用</string>
+    <string name="action_data_plane_short">データ面</string>
+    <string name="quick_presets_title">定番周波数プリセット</string>
+
 </resources>

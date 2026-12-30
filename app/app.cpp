@@ -977,7 +977,16 @@ void DesktopApp::loadUiPrefs()
         } else if (key == "theme") {
             ui_light_ = value == "light";
         } else if (key == "conn_mode") {
-            conn_mode_ = (value == "tcp") ? 1 : 0;
+            if (value == "tcp") conn_mode_ = 1;
+            else if (value == "audio_only") conn_mode_ = 2;
+            else conn_mode_ = 0;
+        } else if (key == "signal_mode") {
+            engine::SignalMode parsed_sm = engine::SignalMode::Audio;
+            if (engine::parseSignalMode(value, &parsed_sm)) {
+                signal_mode_ = parsed_sm;
+                iq_sdr_enabled_ = (signal_mode_ == engine::SignalMode::Iq40k);
+                engine_.setSignalMode(signal_mode_);
+            }
         } else if (key == "signal_unit") {
             protocol::SignalUnit parsed_u = protocol::SignalUnit::Dbf;
             if (protocol::parseSignalUnit(value, &parsed_u)) {
@@ -1029,7 +1038,9 @@ void DesktopApp::saveUiPrefs()
     };
     out << "language=" << (ui_chinese_ ? "zh" : "en") << "\n";
     out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
-    out << "conn_mode=" << (conn_mode_ == 1 ? "tcp" : "serial") << "\n";
+    const char* conn_mode_str = conn_mode_ == 1 ? "tcp" : (conn_mode_ == 2 ? "audio_only" : "serial");
+    out << "conn_mode=" << conn_mode_str << "\n";
+    out << "signal_mode=" << engine::signalModeKey(signal_mode_) << "\n";
     out << "signal_unit=" << protocol::signalUnitKey(signal_unit_) << "\n";
     out << "scale=" << ui_scale_ << "\n";
     out << "auto_check_updates=" << (update_prefs_.auto_check_updates ? "1" : "0") << "\n";
@@ -1628,6 +1639,238 @@ void DesktopApp::pollEngine()
     was_connected_ = radio_.connected;
 }
 
+engine::RoutingContext DesktopApp::buildRoutingContext() const
+{
+    engine::RoutingContext ctx;
+    if (radio_.connected) {
+        ctx.control_connected = true;
+        ctx.control_plane = radio_.transport_kind == engine::TransportKind::XdrTcp
+                                ? engine::ControlPlane::XdrTcp
+                                : engine::ControlPlane::UsbSerial;
+    } else {
+        ctx.control_connected = false;
+        ctx.control_plane = conn_mode_ == 2
+                                ? engine::ControlPlane::AudioOnly
+                                : (conn_mode_ == 1 ? engine::ControlPlane::XdrTcp
+                                                   : engine::ControlPlane::UsbSerial);
+    }
+
+    const auto na_stat = engine_.netAudio().status();
+    const auto audio_snap = engine_.audio().snapshot();
+    if (na_stat.running) {
+        ctx.data_running = true;
+        ctx.data_plane = na_stat.mode == audio::NetAudioMode::RtpPush
+                             ? engine::DataPlane::RtpPush
+                             : engine::DataPlane::HttpPull;
+    } else if (audio_snap.running) {
+        ctx.data_running = true;
+        std::string dev_name;
+        if (input_index_ >= 0 && input_index_ < static_cast<int>(inputs_.size())) {
+            dev_name = inputs_[static_cast<size_t>(input_index_)].name;
+        }
+        std::string lower = dev_name;
+        for (char& ch : lower) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        const bool looks_uac = lower.find("usb") != std::string::npos ||
+                               lower.find("tef") != std::string::npos ||
+                               lower.find("uac") != std::string::npos ||
+                               lower.find("esp32") != std::string::npos;
+        ctx.data_plane =
+            looks_uac ? engine::DataPlane::UsbUac : engine::DataPlane::LocalSoundCard;
+    } else {
+        ctx.data_running = false;
+        ctx.data_plane = engine::DataPlane::None;
+    }
+
+    ctx.signal_mode = signal_mode_;
+    ctx.active_decoder = engine_.decoders().activeMode();
+    ctx.cap_has_i2s = radio_.cap_has_i2s;
+    ctx.tuner_band = radio_.band;
+    ctx.tuner_demod = radio_.demod;
+    ctx.tuner_raw_mode = radio_.raw_mode;
+    const auto iq_cfg = engine_.iqDemodulator().config();
+    ctx.iq_demod_mode = iq_cfg.mode;
+    ctx.iq_bandwidth_hz = iq_cfg.bandwidth_hz;
+    ctx.cap_ssb = radio_.cap_ssb;
+    ctx.cap_iq_supported = radio_.cap_iq_supported;
+    ctx.cap_disc_supported = radio_.cap_disc_supported;
+    return ctx;
+}
+
+void DesktopApp::setSignalMode(engine::SignalMode mode)
+{
+    signal_mode_ = mode;
+    iq_sdr_enabled_ = (mode == engine::SignalMode::Iq40k);
+    dsp::IqDemodConfig cfg;
+    cfg.enabled = iq_sdr_enabled_;
+    cfg.mode = static_cast<dsp::IqDemodMode>(std::clamp(iq_sdr_mode_index_, 0, 4));
+    cfg.offset_hz = static_cast<double>(std::clamp(iq_sdr_offset_hz_, -20000.0f, 20000.0f));
+    cfg.bandwidth_hz = static_cast<double>(std::clamp(iq_sdr_bw_hz_, 200, 12000));
+    cfg.swap_iq = iq_sdr_swap_;
+    cfg.dc_remove = iq_sdr_dc_remove_;
+    engine_.iqDemodulator().configure(cfg);
+    engine_.setSignalMode(mode);
+    if (mode == engine::SignalMode::DiscIf) {
+        wf_range_index_ = 4; // 0-24 kHz wideband view for 12 kHz IF / discriminator
+    }
+    dismissed_hint_key_.clear();
+    saveUiPrefs();
+}
+
+void DesktopApp::applySceneTemplate(int scene_idx)
+{
+    auto startLocalAudio = [&](bool prefer_usb) {
+        refreshDevices();
+        if (prefer_usb && !inputs_.empty()) {
+            for (size_t i = 0; i < inputs_.size(); ++i) {
+                std::string lower = inputs_[i].name;
+                for (char& ch : lower) {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                if (lower.find("usb") != std::string::npos ||
+                    lower.find("tef") != std::string::npos ||
+                    lower.find("uac") != std::string::npos) {
+                    input_index_ = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        net_audio_mode_idx_ = 0;
+        engine_.requestStopNetAudio();
+        const std::string in_id =
+            inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+        const std::string out_id =
+            outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+        audio_prefs_.input_id = in_id;
+        audio_prefs_.output_id = out_id;
+        audio_prefs_.monitor_enabled = monitor_enabled_;
+        audio_prefs_.monitor_volume = monitor_volume_;
+        persistAudioPrefs();
+        if (!engine_.audio().isRunning() || engine_.isNetAudioRunning()) {
+            if (!engine_.startAudio(in_id, out_id)) {
+                audio_error_ = engine_.audio().lastError();
+            } else {
+                audio_error_.clear();
+            }
+        }
+    };
+
+    if (scene_idx == 0) {
+        // Scene 1: Single-cable digital direct (USB CDC + USB UAC / I2S).
+        conn_mode_ = 0;
+        startLocalAudio(true);
+        setSignalMode(radio_.cap_iq_supported ? engine::SignalMode::Iq40k
+                                              : engine::SignalMode::Audio);
+        status_message_ = tr("Scene applied: Single-cable USB digital direct.",
+                             "已切换场景：一线数字直连（I2S / UAC）。");
+    } else if (scene_idx == 1) {
+        // Scene 2: Remote station (XDR TCP + Companion Network Audio).
+        conn_mode_ = 1;
+        if (net_audio_mode_idx_ == 0) {
+            net_audio_mode_idx_ = 2; // Default RTP Push :5004
+        }
+        setSignalMode(engine::SignalMode::Audio);
+        server_modal_open_requested_ = true;
+        status_message_ = tr("Scene applied: Remote XDR TCP + Network Audio.",
+                             "已切换场景：远程接收站（XDR TCP + 网络音频）。");
+    } else if (scene_idx == 2) {
+        // Scene 3: Analog radio + 3.5 mm audio cable (DP-666 / standalone).
+        conn_mode_ = 0;
+        startLocalAudio(false);
+        setSignalMode(engine::SignalMode::Audio);
+        status_message_ = tr("Scene applied: Analog tuner + 3.5 mm sound card input.",
+                             "已切换场景：模拟机 + 3.5mm 音频线输入。");
+    } else if (scene_idx == 3) {
+        // Scene 4: Audio-only / external transceiver decoder bench.
+        conn_mode_ = 2;
+        if (radio_.connected) {
+            enqueueConnTask([this]() { engine_.radio().disconnect(); });
+        }
+        startLocalAudio(false);
+        setSignalMode(engine::SignalMode::Audio);
+        requested_tab_ = 2; // Jump to Decoders tab
+        status_message_ = tr("Scene applied: Audio-only / external transceiver decoder mode.",
+                             "已切换场景：纯音频 / 外置电台解码模式。");
+    }
+    saveUiPrefs();
+}
+
+void DesktopApp::applyRoutingHintAction(engine::HintAction action)
+{
+    switch (action) {
+    case engine::HintAction::OpenDataPlane:
+        data_plane_modal_open_requested_ = true;
+        break;
+    case engine::HintAction::SwitchToIq40k: {
+        setSignalMode(engine::SignalMode::Iq40k);
+        const auto rec = engine::recommendedIqForDecoder(engine_.decoders().activeMode());
+        if (rec.should_apply) {
+            iq_sdr_mode_index_ = static_cast<int>(rec.mode);
+            iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
+            setSignalMode(engine::SignalMode::Iq40k);
+        }
+        status_message_ = tr("Switched signal mode to 40 kHz IQ.", "已切换到 40 kHz IQ 模式。");
+        break;
+    }
+    case engine::HintAction::SwitchToDiscIf:
+        setSignalMode(engine::SignalMode::DiscIf);
+        status_message_ = tr("Switched signal mode to Disc / IF passthrough.",
+                             "已切换到 Disc / IF 宽带直通模式。");
+        break;
+    case engine::HintAction::SwitchToAudio:
+        setSignalMode(engine::SignalMode::Audio);
+        status_message_ = tr("Switched signal mode to Standard Audio.",
+                             "已切回标准音频模式。");
+        break;
+    case engine::HintAction::None:
+    default:
+        break;
+    }
+}
+
+void DesktopApp::selectDecoderWithSmartRouting(decode::DecoderMode mode)
+{
+    engine_.decoders().selectMode(mode);
+    dismissed_hint_key_.clear();
+    if (signal_mode_ == engine::SignalMode::Iq40k) {
+        const auto rec = engine::recommendedIqForDecoder(mode);
+        if (rec.should_apply) {
+            iq_sdr_mode_index_ = static_cast<int>(rec.mode);
+            iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
+            setSignalMode(engine::SignalMode::Iq40k);
+            status_message_ = std::string(tr("40 kHz IQ auto-linked: ", "40 kHz IQ 自动联动：")) +
+                              dsp::iqDemodModeName(rec.mode) + " " +
+                              std::to_string(iq_sdr_bw_hz_) + " Hz";
+        }
+    } else if (radio_.connected && radio_.auth_role != engine::AuthRole::Guest) {
+        auto route = engine::applyDecoderPreset(engine_.radio(), mode);
+        if (!route.message.empty()) {
+            status_message_ = route.message;
+        }
+    }
+}
+
+void DesktopApp::applyQuickPreset(const engine::DecoderQuickPreset& preset)
+{
+    const bool writable = radio_.connected && radio_.auth_role != engine::AuthRole::Guest;
+    engine::SignalMode updated_mode = signal_mode_;
+    if (engine::applyDecoderQuickPreset(&engine_.radio(), &engine_.iqDemodulator(),
+                                        &engine_.decoders(), &updated_mode, preset, writable)) {
+        if (updated_mode != signal_mode_) {
+            setSignalMode(updated_mode);
+        } else if (signal_mode_ == engine::SignalMode::Iq40k) {
+            const auto iq_cfg = engine_.iqDemodulator().config();
+            iq_sdr_mode_index_ = static_cast<int>(iq_cfg.mode);
+            iq_sdr_bw_hz_ = static_cast<int>(iq_cfg.bandwidth_hz);
+        }
+        freq_khz_ = static_cast<int>(preset.freq_khz);
+        dismissed_hint_key_.clear();
+        status_message_ = std::string(tr("Preset applied: ", "已应用频点预设：")) +
+                          (ui_chinese_ ? preset.label_zh : preset.label_en);
+    }
+}
+
 void DesktopApp::drawToolbar()
 {
     const ThemePalette pal = makePalette(ui_light_);
@@ -1638,33 +1881,39 @@ void DesktopApp::drawToolbar()
     const bool busy_or_connected =
         radio_.conn_phase != engine::ConnectionPhase::Disconnected &&
         radio_.conn_phase != engine::ConnectionPhase::AuthFailed;
+    const bool compact = ImGui::GetIO().DisplaySize.x < 1220.0f;
 
-    // Transport mode switcher: Serial vs XDR TCP.
-    if (segmentButton(tr("USB/Serial", "串口/USB"), conn_mode_ == 0, pal)) {
+    // Left slot [Control Plane]: USB/Serial | XDR TCP | Audio-Only.
+    if (segmentButton(compact ? "USB" : tr("USB", "USB"), conn_mode_ == 0, pal)) {
         if (conn_mode_ != 0) {
             conn_mode_ = 0;
             saveUiPrefs();
         }
     }
-    ImGui::SameLine(0, 4);
-    if (segmentButton("XDR TCP", conn_mode_ == 1, pal)) {
+    ImGui::SameLine(0, 3);
+    if (segmentButton(compact ? "TCP" : "XDR TCP", conn_mode_ == 1, pal)) {
         if (conn_mode_ != 1) {
             conn_mode_ = 1;
             saveUiPrefs();
         }
     }
-    ImGui::SameLine(0, 10);
+    ImGui::SameLine(0, 3);
+    if (segmentButton(tr("Audio-Only", "纯音频"), conn_mode_ == 2, pal)) {
+        if (conn_mode_ != 2) {
+            conn_mode_ = 2;
+            saveUiPrefs();
+        }
+    }
+    ImGui::SameLine(0, 8);
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const bool compact = ImGui::GetIO().DisplaySize.x < 1120.0f;
 
     if (conn_mode_ == 0) {
-        const float port_w = compact ? 155.0f : 230.0f;
+        const float port_w = compact ? 130.0f : 185.0f;
         ImGui::SetNextItemWidth(port_w);
         if (ports_.empty() || custom_port_mode_) {
             ImGui::InputTextWithHint("##port", "/dev/cu.usbmodem...", port_input_, sizeof(port_input_));
         } else {
-            const int total_items = static_cast<int>(ports_.size()) + 1;
             const char* preview =
                 (port_index_ >= 0 && port_index_ < static_cast<int>(ports_.size()))
                     ? ports_[static_cast<size_t>(port_index_)].c_str()
@@ -1685,11 +1934,10 @@ void DesktopApp::drawToolbar()
                 }
                 ImGui::EndCombo();
             }
-            (void)total_items;
         }
         ImGui::SameLine(0, 4);
         if (!compact) {
-            ImGui::SetNextItemWidth(74.0f);
+            ImGui::SetNextItemWidth(68.0f);
             ImGui::InputInt("##baud", &baud_, 0, 0);
             ImGui::SameLine(0, 4);
         }
@@ -1697,7 +1945,7 @@ void DesktopApp::drawToolbar()
             custom_port_mode_ = false;
             refreshSerialPorts();
         }
-        ImGui::SameLine(0, 6);
+        ImGui::SameLine(0, 4);
         if (!busy_or_connected) {
             if (primaryButton(tr("Connect", "连接"), pal)) {
                 const std::string port_copy(port_input_);
@@ -1713,12 +1961,12 @@ void DesktopApp::drawToolbar()
                 enqueueConnTask([this]() { engine_.radio().disconnect(); });
             }
         }
-    } else {
+    } else if (conn_mode_ == 1) {
         const auto& profiles = server_profiles_.profiles();
         const int quick_idx = static_cast<int>(profiles.size());
         selected_server_index_ = std::clamp(selected_server_index_, 0, quick_idx);
 
-        const float sel_w = compact ? 150.0f : 210.0f;
+        const float sel_w = compact ? 130.0f : 175.0f;
         ImGui::SetNextItemWidth(sel_w);
         std::string preview;
         if (selected_server_index_ < quick_idx) {
@@ -1751,14 +1999,14 @@ void DesktopApp::drawToolbar()
         }
         if (selected_server_index_ == quick_idx) {
             ImGui::SameLine(0, 4);
-            ImGui::SetNextItemWidth(compact ? 112.0f : 145.0f);
+            ImGui::SetNextItemWidth(compact ? 102.0f : 132.0f);
             if (ImGui::InputTextWithHint("##quick_ep", "192.168.1.50:7373",
                                          quick_tcp_endpoint_, sizeof(quick_tcp_endpoint_),
                                          ImGuiInputTextFlags_EnterReturnsTrue)) {
                 connectSelectedServer();
             }
             ImGui::SameLine(0, 4);
-            ImGui::SetNextItemWidth(compact ? 74.0f : 96.0f);
+            ImGui::SetNextItemWidth(compact ? 66.0f : 86.0f);
             if (ImGui::InputTextWithHint("##quick_pw", tr("Password", "密码"),
                                          quick_tcp_password_, sizeof(quick_tcp_password_),
                                          ImGuiInputTextFlags_Password |
@@ -1774,7 +2022,7 @@ void DesktopApp::drawToolbar()
         if (ImGui::Button(tr("Servers", "服务器"))) {
             server_modal_open_requested_ = true;
         }
-        ImGui::SameLine(0, 6);
+        ImGui::SameLine(0, 4);
         if (!busy_or_connected) {
             if (primaryButton(tr("Connect", "连接"), pal)) {
                 connectSelectedServer();
@@ -1790,10 +2038,20 @@ void DesktopApp::drawToolbar()
                 enqueueConnTask([this]() { engine_.radio().disconnect(); });
             }
         }
+    } else {
+        // Audio-Only control plane: zero serial/TCP clutter.
+        if (busy_or_connected) {
+            if (ImGui::Button(tr("Disconnect Tuner", "断开控制面"))) {
+                enqueueConnTask([this]() { engine_.radio().disconnect(); });
+            }
+            ImGui::SameLine(0, 6);
+        }
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("External / Standalone Radio", "免串口 · 外置电台音频控台"));
     }
 
-    // Connection health pill.
-    ImGui::SameLine(0, 10);
+    // Control plane health pill.
+    ImGui::SameLine(0, 8);
     ImU32 dot_col = pal.u32_axis;
     std::string health_text;
     switch (radio_.conn_phase) {
@@ -1839,8 +2097,8 @@ void DesktopApp::drawToolbar()
         break;
     case engine::ConnectionPhase::Disconnected:
     default:
-        dot_col = pal.u32_axis;
-        health_text = tr("Standby", "待机未连");
+        dot_col = conn_mode_ == 2 ? pal.u32_accent : pal.u32_axis;
+        health_text = conn_mode_ == 2 ? tr("Audio-Only", "纯音频") : tr("Standby", "待机未连");
         break;
     }
 
@@ -1848,25 +2106,79 @@ void DesktopApp::drawToolbar()
     ImVec2 pill_pos = ImGui::GetCursorScreenPos();
     const float pill_h = ImGui::GetFrameHeight();
     const ImVec2 ts = ImGui::CalcTextSize(health_text.c_str());
-    const float pill_w = ts.x + 26.0f;
+    const float pill_w = ts.x + 24.0f;
     dl->AddRectFilled(pill_pos, ImVec2(pill_pos.x + pill_w, pill_pos.y + pill_h),
                       pal.u32_inset, pill_h * 0.5f);
     dl->AddRect(pill_pos, ImVec2(pill_pos.x + pill_w, pill_pos.y + pill_h),
                 pal.u32_border, pill_h * 0.5f);
-    dl->AddCircleFilled(ImVec2(pill_pos.x + 11.0f, pill_pos.y + pill_h * 0.5f), 4.0f, dot_col);
-    dl->AddText(ImVec2(pill_pos.x + 20.0f, pill_pos.y + (pill_h - ts.y) * 0.5f),
+    dl->AddCircleFilled(ImVec2(pill_pos.x + 10.0f, pill_pos.y + pill_h * 0.5f), 3.8f, dot_col);
+    dl->AddText(ImVec2(pill_pos.x + 19.0f, pill_pos.y + (pill_h - ts.y) * 0.5f),
                 pal.u32_text_primary, health_text.c_str());
     ImGui::Dummy(ImVec2(pill_w, pill_h));
     if (ImGui::IsItemHovered() && !radio_.endpoint_label.empty()) {
-        ImGui::SetTooltip("%s\n%s: %s\nRTT: %d ms  RX age: %d ms",
+        ImGui::SetTooltip("%s\n%s: %s\nRTT: %d ms  RX age: %d ms\nI2S: %s",
                           radio_.endpoint_label.c_str(),
                           tr("Phase", "状态"),
                           engine::connectionPhaseName(radio_.conn_phase),
-                          radio_.rtt_ms, radio_.last_rx_age_ms);
+                          radio_.rtt_ms, radio_.last_rx_age_ms,
+                          protocol::triStateName(radio_.cap_has_i2s));
+    }
+
+    // Right slot [Data Plane]: shows "Transport · Signal Mode" and opens Data Plane & Scenes modal.
+    ImGui::SameLine(0, 6);
+    const auto rctx = buildRoutingContext();
+    std::string data_slot_text;
+    ImU32 data_dot_col = pal.u32_axis;
+    if (!rctx.data_running) {
+        data_slot_text = tr("No Audio (Control only)", "未接入音频 (仅控台)");
+        data_dot_col = !audio_error_.empty() ? pal.u32_danger : pal.u32_axis;
+    } else {
+        const char* src_lbl = "";
+        switch (rctx.data_plane) {
+        case engine::DataPlane::UsbUac:
+            src_lbl = "USB UAC";
+            break;
+        case engine::DataPlane::HttpPull:
+            src_lbl = tr("HTTP Audio", "HTTP 网络音频");
+            break;
+        case engine::DataPlane::RtpPush:
+            src_lbl = tr("RTP Audio", "RTP 网络音频");
+            break;
+        case engine::DataPlane::LocalSoundCard:
+        default:
+            src_lbl = tr("Sound Card", "声卡输入");
+            break;
+        }
+        const char* mode_lbl = ui_chinese_ ? engine::signalModeDisplayZh(signal_mode_)
+                                           : engine::signalModeDisplayEn(signal_mode_);
+        data_slot_text = std::string(src_lbl) + " · " + mode_lbl;
+        data_dot_col = signal_mode_ == engine::SignalMode::Iq40k
+                           ? pal.u32_accent
+                           : (signal_mode_ == engine::SignalMode::DiscIf ? pal.u32_warn : pal.u32_good);
+    }
+    const std::string data_btn_label = data_slot_text + "  v";
+    ImVec2 dp_pos = ImGui::GetCursorScreenPos();
+    const ImVec2 dp_ts = ImGui::CalcTextSize(data_btn_label.c_str());
+    const float dp_w = dp_ts.x + 26.0f;
+    ImGui::InvisibleButton("##data_plane_slot", ImVec2(dp_w, pill_h));
+    const bool dp_hovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemClicked()) {
+        data_plane_modal_open_requested_ = true;
+    }
+    dl->AddRectFilled(dp_pos, ImVec2(dp_pos.x + dp_w, dp_pos.y + pill_h),
+                      dp_hovered ? pal.u32_border : pal.u32_inset, pill_h * 0.5f);
+    dl->AddRect(dp_pos, ImVec2(dp_pos.x + dp_w, dp_pos.y + pill_h),
+                rctx.data_running ? data_dot_col : pal.u32_border, pill_h * 0.5f);
+    dl->AddCircleFilled(ImVec2(dp_pos.x + 11.0f, dp_pos.y + pill_h * 0.5f), 3.8f, data_dot_col);
+    dl->AddText(ImVec2(dp_pos.x + 20.0f, dp_pos.y + (pill_h - dp_ts.y) * 0.5f),
+                pal.u32_text_primary, data_btn_label.c_str());
+    if (dp_hovered) {
+        ImGui::SetTooltip("%s", tr("Data Plane & Scene Templates\nSelect audio transport and signal mode (Audio / 40 kHz IQ / Disc-IF).",
+                                   "数据面与场景中心\n选择音频传输通路与信号形态（标准音频 / 40 kHz IQ / Disc-IF）"));
     }
 
     // Right-aligned utility controls.
-    const float right_group_w = compact ? 186.0f : 238.0f;
+    const float right_group_w = compact ? 160.0f : 228.0f;
     const float right_x = ImGui::GetWindowContentRegionMax().x - right_group_w;
     if (right_x > ImGui::GetCursorPosX() + 8.0f) {
         ImGui::SameLine(right_x);
@@ -2896,10 +3208,10 @@ void DesktopApp::drawSpectrumTab()
 
     ImGui::Separator();
 
-    // 40 kHz Complex IQ SDR Controls (software quadrature demodulation + +/-20 kHz waterfall).
+    // 3-Tier Signal Morphology Selector (Audio / 40 kHz IQ / Disc-IF) + IQ SDR Controls.
     auto syncIqConfig = [&]() {
         dsp::IqDemodConfig cfg;
-        cfg.enabled = iq_sdr_enabled_;
+        cfg.enabled = (signal_mode_ == engine::SignalMode::Iq40k);
         cfg.mode = static_cast<dsp::IqDemodMode>(std::clamp(iq_sdr_mode_index_, 0, 4));
         cfg.offset_hz = static_cast<double>(std::clamp(iq_sdr_offset_hz_, -20000.0f, 20000.0f));
         cfg.bandwidth_hz = static_cast<double>(std::clamp(iq_sdr_bw_hz_, 200, 12000));
@@ -2909,13 +3221,24 @@ void DesktopApp::drawSpectrumTab()
     };
 
     bool iq_changed = false;
-    if (segmentButton(iq_sdr_enabled_ ? tr("IQ 40k SDR: ON", "IQ 40k 软解: 开")
-                                      : tr("IQ 40k SDR", "IQ 40k 软解"),
-                      iq_sdr_enabled_, pal)) {
-        iq_sdr_enabled_ = !iq_sdr_enabled_;
-        iq_changed = true;
+    if (segmentButton(tr("Audio", "标准音频"), signal_mode_ == engine::SignalMode::Audio, pal)) {
+        setSignalMode(engine::SignalMode::Audio);
     }
-    if (iq_sdr_enabled_) {
+    ImGui::SameLine(0, 4);
+    if (segmentButton("40 kHz IQ", signal_mode_ == engine::SignalMode::Iq40k, pal)) {
+        setSignalMode(engine::SignalMode::Iq40k);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton("Disc / IF", signal_mode_ == engine::SignalMode::DiscIf, pal)) {
+        setSignalMode(engine::SignalMode::DiscIf);
+    }
+    if (signal_mode_ == engine::SignalMode::DiscIf) {
+        ImGui::SameLine(0, 8);
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("Unfiltered 12 kHz IF / Disc passthrough (wideband spectrum & raw WAV for Dream DRM)",
+                              "无语音滤波宽带直通（12 kHz 中频观察 + 原始 WAV 录制，可供外部 Dream 解 DRM）"));
+    }
+    if (signal_mode_ == engine::SignalMode::Iq40k) {
         static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
         ImGui::SameLine(0, 6);
         ImGui::SetNextItemWidth(72.0f);
@@ -3797,11 +4120,7 @@ void DesktopApp::drawDecoderTab()
         }, const_cast<std::vector<engine::DecoderPreset>*>(&presets),
         static_cast<int>(presets.size()))) {
         const auto& preset = presets[static_cast<size_t>(current_index)];
-        engine_.decoders().selectMode(preset.mode);
-        if (radio_.auth_role != engine::AuthRole::Guest) {
-            auto route = engine::applyDecoderPreset(engine_.radio(), preset.mode);
-            if (!route.message.empty()) status_message_ = route.message;
-        }
+        selectDecoderWithSmartRouting(preset.mode);
     }
     auto status = engine_.decoders().status();
     ImGui::SameLine(0, 10);
@@ -3813,6 +4132,96 @@ void DesktopApp::drawDecoderTab()
     if (status.snr_db > 0.0) {
         ImGui::SameLine(0, 8);
         ImGui::Text("%.1f dB", status.snr_db);
+    }
+
+    // 24px Signal Flow Chain pill + gentle dismissible fallback hint banner.
+    const engine::RoutingContext rctx = buildRoutingContext();
+    const engine::RoutingAdvice advice = engine::SignalRoutingAdvisor::evaluate(rctx);
+    {
+        const std::string& flow_txt = ui_chinese_ ? advice.flow_chain_zh : advice.flow_chain_en;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float pill_h = 24.0f;
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 ts = ImGui::CalcTextSize(flow_txt.c_str());
+        const float pill_w = ts.x + 28.0f;
+        const ImU32 dot_c = !rctx.data_running
+                                ? pal.u32_axis
+                                : (signal_mode_ == engine::SignalMode::Iq40k
+                                       ? pal.u32_accent
+                                       : (signal_mode_ == engine::SignalMode::DiscIf ? pal.u32_warn
+                                                                                      : pal.u32_good));
+        dl->AddRectFilled(p0, ImVec2(p0.x + pill_w, p0.y + pill_h), pal.u32_inset, pill_h * 0.5f);
+        dl->AddRect(p0, ImVec2(p0.x + pill_w, p0.y + pill_h), pal.u32_border, pill_h * 0.5f);
+        dl->AddCircleFilled(ImVec2(p0.x + 11.0f, p0.y + pill_h * 0.5f), 3.5f, dot_c);
+        dl->AddText(ImVec2(p0.x + 20.0f, p0.y + (pill_h - ts.y) * 0.5f),
+                    pal.u32_text_primary, flow_txt.c_str());
+        ImGui::Dummy(ImVec2(pill_w, pill_h));
+        ImGui::SameLine(0, 8);
+        if (ImGui::SmallButton(tr("Data Plane...", "配置数据面..."))) {
+            data_plane_modal_open_requested_ = true;
+        }
+    }
+
+    if (advice.severity != engine::HintSeverity::None &&
+        !advice.hint_key.empty() &&
+        advice.hint_key != dismissed_hint_key_) {
+        const std::string& hint_txt = ui_chinese_ ? advice.hint_zh : advice.hint_en;
+        const ImVec4 stripe_col =
+            advice.severity == engine::HintSeverity::Warning ? pal.warn : pal.accent;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                              ui_light_ ? ImVec4(0.99f, 0.96f, 0.88f, 1.0f)
+                                        : ImVec4(0.20f, 0.16f, 0.08f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, stripe_col);
+        ImGui::BeginChild("##routing_hint_bar", ImVec2(0, ImGui::GetFrameHeight() + 12.0f),
+                          ImGuiChildFlags_Border,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(stripe_col, "%s", hint_txt.c_str());
+        if (advice.action != engine::HintAction::None) {
+            const std::string& act_lbl =
+                ui_chinese_ ? advice.action_label_zh : advice.action_label_en;
+            ImGui::SameLine(0, 10);
+            if (primaryButton(act_lbl.c_str(), pal)) {
+                applyRoutingHintAction(advice.action);
+            }
+        }
+        ImGui::SameLine(0, 6);
+        if (ImGui::SmallButton("x##dismiss_hint")) {
+            dismissed_hint_key_ = advice.hint_key;
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+    }
+
+    // Quick frequency + mode presets strip for the active decoder (or curated list when Off).
+    {
+        const auto qpresets = engine::decoderQuickPresetsFor(current);
+        if (!qpresets.empty()) {
+            ImGui::TextColored(pal.text_secondary, "%s",
+                               tr("Quick Presets:", "常用频点预设："));
+            const float avail_x = ImGui::GetContentRegionAvail().x;
+            float line_x = ImGui::GetCursorPosX();
+            const float max_x = line_x + avail_x;
+            for (size_t i = 0; i < qpresets.size(); ++i) {
+                const auto& qp = qpresets[i];
+                const char* lbl = ui_chinese_ ? qp.label_zh : qp.label_en;
+                const float btn_w = ImGui::CalcTextSize(lbl).x + 18.0f;
+                if (i > 0 && line_x + btn_w + 6.0f < max_x) {
+                    ImGui::SameLine(0, 5);
+                } else if (i > 0) {
+                    line_x = ImGui::GetCursorPosX();
+                }
+                ImGui::PushID(qp.id);
+                if (ImGui::SmallButton(lbl)) {
+                    applyQuickPreset(qp);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", ui_chinese_ ? qp.note_zh : qp.note_en);
+                }
+                ImGui::PopID();
+                line_x = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+            }
+        }
     }
 
     const engine::DecoderPreset* active_preset = engine::findDecoderPreset(current);
@@ -4651,6 +5060,241 @@ void DesktopApp::drawUpdateBanner()
     ImGui::PopStyleColor(2);
 }
 
+void DesktopApp::drawDataPlaneModal()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    if (data_plane_modal_open_requested_) {
+        refreshDevices();
+        ImGui::OpenPopup("Data Plane & Scenes");
+        data_plane_modal_open_requested_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(660.0f * ui_scale_, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Data Plane & Scenes", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(pal.accent, "%s",
+                           tr("Data Plane & Scene Templates", "数据面与场景中心"));
+        ImGui::TextColored(
+            pal.text_secondary, "%s",
+            tr("Control Plane (USB/TCP/Audio-Only) and Data Plane (Audio Transport + Signal Mode) are independent and freely combinable.",
+               "控制面（USB / TCP / 纯音频）与数据面（音频通路 + 信号形态）相互独立，可自由混搭。"));
+        ImGui::Separator();
+
+        // 1. Four One-Click Scene Template Cards (2x2 grid).
+        ImGui::Text("%s", tr("Quick Scene Templates", "一键场景模板"));
+        struct SceneCard {
+            const char* title_en;
+            const char* title_zh;
+            const char* desc_en;
+            const char* desc_zh;
+            const char* tag_en;
+            const char* tag_zh;
+        };
+        static const SceneCard kScenes[4] = {
+            {"Single-Cable Digital (I2S / UAC)", "一线数字直连（I2S / UAC）",
+             "USB CDC control + USB audio card direct input.",
+             "一根 USB 线同时走串口控制与数字音频输入。",
+             "USB + UAC", "USB + 数字音频"},
+            {"Remote Station (TCP + Net Audio)", "远程接收站（TCP + 网络音频）",
+             "XDR-GTK TCP control + HTTP Pull or RTP Push audio.",
+             "XDR TCP 远程控台 + HTTP / RTP 伴随网络音频。",
+             "TCP + RTP/HTTP", "远程网络"},
+            {"Analog + 3.5 mm Cable (DP-666)", "模拟机 + 3.5mm 音频线",
+             "USB/Serial tuner control (no I2S) + sound card Line-In.",
+             "适配 DP-666 等无 I2S 机型，串口控制配 3.5mm 音频线。",
+             "USB + Line-In", "DP-666 / 模拟机"},
+            {"Audio-Only / External Radio", "纯音频 / 外置电台解码",
+             "No serial/TCP required; feed any SSB/VHF radio via sound card.",
+             "免串口直连声卡，外接 SSB/短波/VHF 电台直接瀑布与解码。",
+             "Sound Card Only", "免串口解码"},
+        };
+
+        const float card_gap = 8.0f;
+        const float card_w = (ImGui::GetContentRegionAvail().x - card_gap) * 0.5f;
+        const float card_h = 74.0f * ui_scale_;
+        for (int i = 0; i < 4; ++i) {
+            if (i % 2 == 1) {
+                ImGui::SameLine(0, card_gap);
+            }
+            ImGui::PushID(i + 100);
+            ImGui::BeginChild("scene_card", ImVec2(card_w, card_h), ImGuiChildFlags_Border,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::TextColored(pal.accent, "%s",
+                               ui_chinese_ ? kScenes[i].title_zh : kScenes[i].title_en);
+            ImGui::TextWrapped("%s", ui_chinese_ ? kScenes[i].desc_zh : kScenes[i].desc_en);
+            if (ImGui::SmallButton(tr("Apply Scene", "一键应用"))) {
+                applySceneTemplate(i);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine(0, 8);
+            ImGui::TextColored(pal.text_muted, "%s",
+                               ui_chinese_ ? kScenes[i].tag_zh : kScenes[i].tag_en);
+            ImGui::EndChild();
+            ImGui::PopID();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        // 2. Audio Transport Source.
+        ImGui::Text("%s", tr("Audio Transport Source", "音频传输通路"));
+        const auto audio_snap = engine_.audio().snapshot();
+        const auto na_stat = engine_.netAudio().status();
+        if (segmentButton(tr("Local Sound Card / UAC", "本机声卡 / USB UAC"),
+                          net_audio_mode_idx_ == 0, pal)) {
+            net_audio_mode_idx_ = 0;
+            if (na_stat.running) {
+                engine_.requestStopNetAudio();
+                enqueueConnTask([this]() { engine_.stopNetAudio(); });
+            }
+        }
+        ImGui::SameLine(0, 4);
+        if (segmentButton(tr("HTTP Pull", "HTTP 拉流"), net_audio_mode_idx_ == 1, pal)) {
+            net_audio_mode_idx_ = 1;
+        }
+        ImGui::SameLine(0, 4);
+        if (segmentButton(tr("RTP Push", "RTP 推流"), net_audio_mode_idx_ == 2, pal)) {
+            net_audio_mode_idx_ = 2;
+        }
+
+        if (net_audio_mode_idx_ == 0) {
+            if (!inputs_.empty()) {
+                ImGui::SetNextItemWidth(250.0f * ui_scale_);
+                if (ImGui::Combo(tr("Input", "输入设备"), &input_index_, [](void* data, int idx) {
+                        auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                        return idx >= 0 && idx < static_cast<int>(list->size())
+                                   ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                                   : "";
+                    }, &inputs_, static_cast<int>(inputs_.size()))) {
+                    audio_prefs_.input_id = inputs_[static_cast<size_t>(input_index_)].id;
+                    persistAudioPrefs();
+                }
+            }
+            if (!outputs_.empty()) {
+                ImGui::SetNextItemWidth(250.0f * ui_scale_);
+                if (ImGui::Combo(tr("Output", "监听输出"), &output_index_, [](void* data, int idx) {
+                        auto* list = static_cast<std::vector<audio::AudioDeviceInfo>*>(data);
+                        return idx >= 0 && idx < static_cast<int>(list->size())
+                                   ? (*list)[static_cast<size_t>(idx)].name.c_str()
+                                   : "";
+                    }, &outputs_, static_cast<int>(outputs_.size()))) {
+                    audio_prefs_.output_id = outputs_[static_cast<size_t>(output_index_)].id;
+                    persistAudioPrefs();
+                }
+            }
+            if (!audio_snap.running || na_stat.running) {
+                if (primaryButton(tr("Start Local Audio", "开启本地音频采集"), pal)) {
+                    const std::string in_id =
+                        inputs_.empty() ? "" : inputs_[static_cast<size_t>(input_index_)].id;
+                    const std::string out_id =
+                        outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+                    audio_prefs_.input_id = in_id;
+                    audio_prefs_.output_id = out_id;
+                    persistAudioPrefs();
+                    if (!engine_.startAudio(in_id, out_id)) {
+                        audio_error_ = engine_.audio().lastError();
+                    } else {
+                        audio_error_.clear();
+                    }
+                }
+            } else {
+                if (ImGui::Button(tr("Stop Audio (Control Only)", "停止音频 (切回仅控台)"))) {
+                    engine_.stopAudio();
+                }
+            }
+        } else {
+            if (net_audio_mode_idx_ == 1) {
+                ImGui::SetNextItemWidth(320.0f * ui_scale_);
+                ImGui::InputTextWithHint(tr("Stream URL", "音频流地址"), "http://192.168.1.50/audio",
+                                         net_audio_url_buf_, sizeof(net_audio_url_buf_));
+            } else {
+                ImGui::SetNextItemWidth(120.0f * ui_scale_);
+                ImGui::InputInt(tr("UDP Port", "UDP 端口"), &net_audio_rtp_port_, 1, 10);
+                net_audio_rtp_port_ = std::clamp(net_audio_rtp_port_, 1, 65535);
+            }
+            if (!na_stat.running) {
+                if (primaryButton(tr("Start Network Audio", "开启网络音频"), pal)) {
+                    audio::NetAudioConfig cfg;
+                    cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
+                    cfg.http_url = net_audio_url_buf_;
+                    cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
+                    const std::string out_id =
+                        outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+                    audio_error_.clear();
+                    engine_.requestStopNetAudio();
+                    enqueueConnTask([this, cfg, out_id]() {
+                        (void)engine_.startNetAudio(cfg, out_id);
+                    });
+                }
+            } else {
+                if (ImGui::Button(tr("Stop Network Audio", "停止网络音频"))) {
+                    engine_.requestStopNetAudio();
+                    enqueueConnTask([this]() { engine_.stopNetAudio(); });
+                }
+            }
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        // 3. Three-Tier Signal Morphology Selector.
+        ImGui::Text("%s", tr("Signal Morphology", "信号形态（3 档）"));
+        if (segmentButton(tr("Audio (Demodulated)", "标准音频 (Audio)"),
+                          signal_mode_ == engine::SignalMode::Audio, pal)) {
+            setSignalMode(engine::SignalMode::Audio);
+        }
+        ImGui::SameLine(0, 6);
+        if (segmentButton("40 kHz IQ (SDR)", signal_mode_ == engine::SignalMode::Iq40k, pal)) {
+            setSignalMode(engine::SignalMode::Iq40k);
+        }
+        ImGui::SameLine(0, 6);
+        if (segmentButton(tr("Disc / IF (12 kHz Raw)", "Disc / IF (12 kHz 中频直通)"),
+                          signal_mode_ == engine::SignalMode::DiscIf, pal)) {
+            setSignalMode(engine::SignalMode::DiscIf);
+        }
+
+        if (signal_mode_ == engine::SignalMode::Audio) {
+            ImGui::TextColored(
+                pal.text_secondary, "%s",
+                tr("Standard demodulated audio from TEF668x FM/AM/SSB or external radio sound card.",
+                   "常规已解调音频，适配 FM/AM 广播收听及外接 SSB 电台声卡解码。"));
+        } else if (signal_mode_ == engine::SignalMode::Iq40k) {
+            ImGui::TextColored(
+                pal.accent, "%s",
+                tr("40 kHz stereo complex I/Q (+/-20 kHz waterfall + software USB/LSB/CW/AM/SAM demod).",
+                   "40 kHz 复数 I/Q 流：联动 ±20 kHz 复数瀑布图与正交软解（USB/LSB/CW/AM/SAM）。"));
+            static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
+            ImGui::SetNextItemWidth(100.0f);
+            bool changed = ImGui::Combo(tr("Soft Demod", "软解模式"), &iq_sdr_mode_index_, kIqModes, 5);
+            ImGui::SameLine(0, 8);
+            ImGui::SetNextItemWidth(160.0f);
+            changed |= ImGui::SliderInt("##dp_iq_bw", &iq_sdr_bw_hz_, 200, 12000, "BW %d Hz");
+            if (changed) {
+                setSignalMode(engine::SignalMode::Iq40k);
+            }
+        } else {
+            ImGui::TextColored(
+                pal.warn, "%s",
+                tr("Unfiltered discriminator / 12 kHz IF passthrough: full 0-24 kHz wideband spectrum & raw WAV recording for Dream DRM.",
+                   "鉴频 / 12 kHz 中频无滤波直通：宽带频谱观察 + 原始无滤波 WAV 录制（供外部 Dream 等软件解 DRM）。"));
+        }
+
+        // Current flow chain preview.
+        const auto cur_advice = engine::SignalRoutingAdvisor::evaluate(buildRoutingContext());
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_secondary, "%s %s",
+                           tr("Active Signal Flow:", "当前信号流向："),
+                           (ui_chinese_ ? cur_advice.flow_chain_zh : cur_advice.flow_chain_en).c_str());
+
+        ImGui::Spacing();
+        if (ImGui::Button(tr("Close", "关闭"))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void DesktopApp::drawAboutModal()
 {
     const ThemePalette pal = makePalette(ui_light_);
@@ -4825,6 +5469,7 @@ void DesktopApp::drawUi()
 
     ImGui::End();
     drawServerManagerModal();
+    drawDataPlaneModal();
     drawAboutModal();
 }
 

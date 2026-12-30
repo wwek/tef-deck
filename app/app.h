@@ -50,7 +50,15 @@ private:
     void drawDecoderParameters(decode::DecoderMode mode);
     void drawDecoderImages(decode::DecoderMode mode);
     void drawServerManagerModal();
+    void drawDataPlaneModal();
     void drawAboutModal();
+
+    engine::RoutingContext buildRoutingContext() const;
+    void setSignalMode(engine::SignalMode mode);
+    void applySceneTemplate(int scene_idx);
+    void applyRoutingHintAction(engine::HintAction action);
+    void selectDecoderWithSmartRouting(decode::DecoderMode mode);
+    void applyQuickPreset(const engine::DecoderQuickPreset& preset);
 
     void applyFavorite(const engine::FavoriteItem& item);
     void saveFavorites();
@@ -116,8 +124,8 @@ private:
     bool synced_no_mute_tuning_ = false;
     bool has_synced_remote_controls_ = false;
 
-    // Connection hub state (Serial vs XDR TCP).
-    int conn_mode_ = 0; // 0 = Serial, 1 = XDR TCP
+    // Connection hub state (Control plane: 0 = Serial/USB, 1 = XDR TCP, 2 = Audio-Only).
+    int conn_mode_ = 0;
     std::vector<std::string> ports_;
     int port_index_ = -1;
     bool custom_port_mode_ = false;
@@ -325,7 +333,10 @@ private:
     float wf_hover_hz_ = -1.0f;
     std::vector<uint8_t> wf_rgba_scratch_;
 
-    // 40 kHz Complex IQ SDR UI state.
+    // 40 kHz Complex IQ SDR & Dual-Plane Data Plane UI state.
+    bool data_plane_modal_open_requested_ = false;
+    engine::SignalMode signal_mode_ = engine::SignalMode::Audio;
+    std::string dismissed_hint_key_;
     bool iq_sdr_enabled_ = false;
     int iq_sdr_mode_index_ = 0; // 0=USB, 1=LSB, 2=CW, 3=AM, 4=SAM
     float iq_sdr_offset_hz_ = 0.0f;

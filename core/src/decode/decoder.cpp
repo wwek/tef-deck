@@ -4656,6 +4656,187 @@ bool drmDecodeMsc16QamEep(const std::vector<std::complex<float>>& cells,
     return true;
 }
 
+bool drmViterbiTwoPart(const std::vector<float>& llr, int dataA, int rateA, int dataB,
+                       int rateB, int tail_rp, uint8_t* out_bits)
+{
+    const int steps = dataA + dataB + 6;
+    constexpr int states = 64;
+    const float neg_inf = -1e30f;
+    float metric[states], next_metric[states];
+    std::vector<int> prev(static_cast<size_t>(steps * states), 0);
+    std::vector<uint8_t> dec(static_cast<size_t>(steps * states), 0);
+    for (int st = 0; st < states; ++st) metric[st] = neg_inf;
+    metric[0] = 0.0f;
+    size_t r = 0;
+    for (int i = 0; i < steps; ++i) {
+        for (int st = 0; st < states; ++st) {
+            next_metric[st] = neg_inf;
+            prev[static_cast<size_t>(i * states + st)] = 0;
+            dec[static_cast<size_t>(i * states + st)] = 0;
+        }
+        float l0 = 0, l1 = 0, l2 = 0;
+        bool has0 = false, has1 = false, has2 = false;
+        if (i < dataA + dataB) {
+            const bool partA = i < dataA;
+            const int rate = partA ? rateA : rateB;
+            const int idx = partA ? i : i - dataA;
+            if (rate == 0) {
+                if (r + 3 > llr.size()) return false;
+                l0 = llr[r]; l1 = llr[r + 1]; l2 = llr[r + 2]; r += 3;
+                has0 = has1 = has2 = true;
+            } else if (rate == 1) {
+                if (r + 2 > llr.size()) return false;
+                l0 = llr[r]; l1 = llr[r + 1]; r += 2;
+                has0 = has1 = true;
+            } else if ((rate == 2 && idx % 2 == 0) || (rate == 3 && idx % 3 == 0)) {
+                if (r + 2 > llr.size()) return false;
+                l0 = llr[r]; l1 = llr[r + 1]; r += 2;
+                has0 = has1 = true;
+            } else {
+                if (r + 1 > llr.size()) return false;
+                l0 = llr[r]; ++r; has0 = true;
+            }
+        } else {
+            const int k = i - dataA - dataB;
+            if (r + 2 > llr.size()) return false;
+            l0 = llr[r]; l1 = llr[r + 1]; r += 2;
+            has0 = has1 = true;
+            if ((tail_rp == 1 && k == 0) || (tail_rp == 2 && (k == 0 || k == 3))) {
+                if (r + 1 > llr.size()) return false;
+                l2 = llr[r]; ++r; has2 = true;
+            }
+        }
+        for (int st = 0; st < states; ++st) {
+            if (metric[st] <= neg_inf * 0.5f) continue;
+            const int max_a = i >= dataA + dataB ? 0 : 1;
+            for (int a = 0; a <= max_a; ++a) {
+                auto bit = [&](int b) { return (st >> b) & 1; };
+                const int b0 = a ^ bit(1) ^ bit(2) ^ bit(4) ^ bit(5);
+                const int b1 = a ^ bit(0) ^ bit(1) ^ bit(2) ^ bit(5);
+                const int b2 = a ^ bit(0) ^ bit(3) ^ bit(5);
+                float score = metric[st];
+                if (has0) score += b0 == 0 ? l0 : -l0;
+                if (has1) score += b1 == 0 ? l1 : -l1;
+                if (has2) score += b2 == 0 ? l2 : -l2;
+                const int ns = ((st << 1) & 0x3F) | a;
+                if (score > next_metric[ns]) {
+                    next_metric[ns] = score;
+                    prev[static_cast<size_t>(i * states + ns)] = st;
+                    dec[static_cast<size_t>(i * states + ns)] = static_cast<uint8_t>(a);
+                }
+            }
+        }
+        for (int st = 0; st < states; ++st) metric[st] = next_metric[st];
+    }
+    if (r != llr.size()) return false;
+    int state = 0;
+    std::vector<uint8_t> decoded(static_cast<size_t>(steps), 0);
+    for (int i = steps - 1; i >= 0; --i) {
+        decoded[static_cast<size_t>(i)] = dec[static_cast<size_t>(i * states + state)];
+        state = prev[static_cast<size_t>(i * states + state)];
+    }
+    for (int i = 0; i < dataA + dataB; ++i) out_bits[i] = decoded[static_cast<size_t>(i)];
+    return true;
+}
+
+bool drmDecodeMsc16QamUep(const std::vector<std::complex<float>>& cells, int protA,
+                          int protB, int part_a_bytes, std::vector<uint8_t>* out_bits)
+{
+    if (cells.size() != 2337 || protA < 0 || protA > 1 || protB < 0 || protB > 1 ||
+        part_a_bytes <= 0) return false;
+    const int lcm = protA == 0 ? 3 : 4;
+    const long sum_num = protA == 0 ? 3L : 5L; // sum(R) over den 3 or 4
+    const long den = protA == 0 ? 3L : 4L;
+    const long step_den = sum_num * lcm;
+    const long k = (4L * part_a_bytes * den + step_den - 1) / step_den;
+    const long n1l = k * lcm;
+    if (n1l < 1 || n1l >= 2337) return false;
+    const int N1 = static_cast<int>(n1l);
+    const int N2 = 2337 - N1;
+    const int numA[2] = {protA == 0 ? 1 : 1, protA == 0 ? 2 : 3};
+    const int denA[2] = {protA == 0 ? 3 : 2, protA == 0 ? 3 : 4};
+    const int numB[2] = {protB == 0 ? 1 : 1, protB == 0 ? 2 : 3};
+    const int denB[2] = {protB == 0 ? 3 : 2, protB == 0 ? 3 : 4};
+    const int rateA[2] = {protA == 0 ? 0 : 1, protA == 0 ? 2 : 3};
+    const int rateB[2] = {protB == 0 ? 0 : 1, protB == 0 ? 2 : 3};
+    std::vector<float> inter0(4674, 0.0f), inter1(4674, 0.0f);
+    const double a = 1.0 / std::sqrt(10.0);
+    const double re_levels[4] = {-3*a, -1*a, 1*a, 3*a};
+    const int re_i0[4] = {1,0,1,0}, re_i1[4] = {1,1,0,0};
+    const double im_levels[4] = {3*a, 1*a, -1*a, -3*a};
+    const int im_q0[4] = {0,1,0,1}, im_q1[4] = {0,0,1,1};
+    for (int m = 0; m < 2337; ++m) {
+        const double r = cells[static_cast<size_t>(m)].real();
+        const double im = cells[static_cast<size_t>(m)].imag();
+        double rm[4], mm[4];
+        for (int j = 0; j < 4; ++j) {
+            rm[j] = -(r - re_levels[j]) * (r - re_levels[j]);
+            mm[j] = -(im - im_levels[j]) * (im - im_levels[j]);
+        }
+        double i0, i1, q0, q1;
+        {
+            double a0=-1e30,a1=-1e30,c0=-1e30,c1=-1e30;
+            for(int j=0;j<4;++j){if(re_i0[j]==0)a0=std::max(a0,rm[j]);else a1=std::max(a1,rm[j]);
+                if(re_i1[j]==0)c0=std::max(c0,rm[j]);else c1=std::max(c1,rm[j]);}
+            i0=a0-a1; i1=c0-c1;
+        }
+        {
+            double a0=-1e30,a1=-1e30,c0=-1e30,c1=-1e30;
+            for(int j=0;j<4;++j){if(im_q0[j]==0)a0=std::max(a0,mm[j]);else a1=std::max(a1,mm[j]);
+                if(im_q1[j]==0)c0=std::max(c0,mm[j]);else c1=std::max(c1,mm[j]);}
+            q0=a0-a1; q1=c0-c1;
+        }
+        inter0[static_cast<size_t>(m*2)] = static_cast<float>(i0);
+        inter0[static_cast<size_t>(m*2+1)] = static_cast<float>(q0);
+        inter1[static_cast<size_t>(m*2)] = static_cast<float>(i1);
+        inter1[static_cast<size_t>(m*2+1)] = static_cast<float>(q1);
+    }
+    std::vector<uint8_t> lv[2];
+    int dataTotal[2] = {0, 0};
+    int dataAall[2] = {0, 0};
+    int dataBall[2] = {0, 0};
+    const int body = 2 * N2 - 12;
+    for (int p = 0; p < 2; ++p) {
+        const int xinA = 2 * N1;
+        const int xinB = 2 * N2;
+        const int t = p == 0 ? 13 : 21;
+        const std::vector<int> pA = drmBitInterleaver(xinA, t);
+        const std::vector<int> pB = drmBitInterleaver(xinB, t);
+        const std::vector<float>& src = p == 0 ? inter0 : inter1;
+        std::vector<float> v(4674, 0.0f);
+        for (int i = 0; i < xinA; ++i)
+            v[static_cast<size_t>(pA[static_cast<size_t>(i)])] = src[static_cast<size_t>(i)];
+        for (int i = 0; i < xinB; ++i)
+            v[static_cast<size_t>(xinA + pB[static_cast<size_t>(i)])] =
+                src[static_cast<size_t>(xinA + i)];
+        const int dataA = (2 * N1 * numA[p]) / denA[p];
+        const int dataB = numB[p] * (body / denB[p]);
+        const int rem = body - denB[p] * (body / denB[p]);
+        if (rem > 2) return false;
+        dataTotal[p] = dataA + dataB;
+        dataAall[p] = dataA;
+        dataBall[p] = dataB;
+        lv[p].assign(static_cast<size_t>(dataTotal[p]), 0);
+        if (!drmViterbiTwoPart(v, dataA, rateA[p], dataB, rateB[p], rem, lv[p].data()))
+            return false;
+    }
+    const int total = dataTotal[0] + dataTotal[1];
+    uint16_t prbs = 0x1FF;
+    out_bits->assign(static_cast<size_t>(total), 0);
+    size_t pos = 0;
+    auto emit = [&](const std::vector<uint8_t>& src, int offset, int count) {
+        for (int i = 0; i < count; ++i) {
+            (*out_bits)[pos++] =
+                static_cast<uint8_t>(src[static_cast<size_t>(offset + i)] ^ drmNextPrbsBit(prbs));
+        }
+    };
+    emit(lv[0], 0, dataAall[0]);
+    emit(lv[1], 0, dataAall[1]);
+    emit(lv[0], dataAall[0], dataBall[0]);
+    emit(lv[1], dataAall[1], dataBall[1]);
+    return true;
+}
+
 } // namespace
 
 DrmDecoder::DrmDecoder()
@@ -5325,12 +5506,16 @@ void DrmDecoder::finishMscFrame()
         info.superframes_decoded = msc_info_.superframes_decoded + 1;
         info.frames.resize(3);
         info.logical_frames_decoded = msc_info_.logical_frames_decoded;
-        const bool decode_16qam_eep =
-            fac_info_.msc_mode == 3 && sdc_info_.valid &&
-            sdc_info_.has_multiplex_description && sdc_info_.protection_a == 0 &&
-            sdc_info_.part_a_bytes == 0 &&
-            (sdc_info_.protection_b == 0 || sdc_info_.protection_b == 1);
+        const bool base16 = fac_info_.msc_mode == 3 && sdc_info_.valid &&
+            sdc_info_.has_multiplex_description && sdc_info_.protection_a >= 0 &&
+            sdc_info_.protection_a <= 1 && sdc_info_.protection_b >= 0 &&
+            sdc_info_.protection_b <= 1;
+        const bool decode_16qam_eep = base16 && sdc_info_.protection_a == 0 &&
+            sdc_info_.part_a_bytes == 0;
+        const bool decode_16qam_uep = base16 && sdc_info_.part_a_bytes > 0;
         info.protection_level = decode_16qam_eep ? sdc_info_.protection_b : -1;
+        info.protection_a = decode_16qam_uep ? sdc_info_.protection_a : -1;
+        info.uep = decode_16qam_uep;
         for (size_t f = 0; f < 3; ++f) {
             info.frames[f].assign(cells_per_frame, std::complex<float>(0.0f, 0.0f));
             const size_t base = f * cells_per_frame;
@@ -5338,12 +5523,17 @@ void DrmDecoder::finishMscFrame()
                 info.frames[f][static_cast<size_t>(perm[i])] =
                     superframe_msc_cells_[base + i];
             }
+            std::vector<uint8_t> bits;
+            bool ok = false;
             if (decode_16qam_eep) {
-                std::vector<uint8_t> bits;
-                if (drmDecodeMsc16QamEep(info.frames[f], info.protection_level, &bits)) {
-                    info.logical_bits.push_back(std::move(bits));
-                    ++info.logical_frames_decoded;
-                }
+                ok = drmDecodeMsc16QamEep(info.frames[f], info.protection_level, &bits);
+            } else if (decode_16qam_uep) {
+                ok = drmDecodeMsc16QamUep(info.frames[f], sdc_info_.protection_a,
+                                           sdc_info_.protection_b, sdc_info_.part_a_bytes, &bits);
+            }
+            if (ok) {
+                info.logical_bits.push_back(std::move(bits));
+                ++info.logical_frames_decoded;
             }
         }
         msc_info_ = std::move(info);

@@ -318,3 +318,13 @@
   extended synthetic test with fourth super frame verifying level-1
   logical frames bit-exact and flush tail handling. Desktop ctest 2/2 pass;
   Android debug/release builds + APK smoke pass.
+- 2026-12-30 slot 40: DRM30 Mode B MSC 16-QAM UEP (part A/B): compute N1
+  from SDC part-A bytes + protection levels (RYlcm rounding), part-A/B
+  separate bit deinterleavers (xin=2N1/2N2, t0=13/t1=21), two-part K=7
+  Viterbi with per-level part-A/part-B rates and part-B tail rp=0/1/2,
+  reassemble logical frames in x0A/x1A/x0B/x1B order + descramble; expose
+  `uep`/`protection_a` in `DrmMscInfo`; synthetic fifth super frame
+  (protA=1, protB=0, part A=5 bytes) decodes 4669 logical bits (isolated
+  equalization hard errors bounded in test). Desktop ctest 2/2 pass;
+  Android debug/release builds + APK smoke pass. Next: DRM30 64-QAM MSC +
+  AAC/HE-AAC; Phase 6 hardware validation still requires human device testing.

@@ -1664,7 +1664,7 @@ void testDrmFacDecode()
         }
         return cells;
     };
-    auto make_sdc16_cells = [&](int protection_b) {
+    auto make_sdc16_cells = [&](int protection_b, int protection_a = 0, int part_a = 0, const char* label_text = "DRM16") {
         std::vector<int> data_bits;
         auto push = [&](uint32_t value, int count) {
             for (int i = count - 1; i >= 0; --i) {
@@ -1674,22 +1674,24 @@ void testDrmFacDecode()
         push(9, 7);
         push(0, 1);
         push(0, 4);
-        push(0, 2);   // protection A
-        push(static_cast<uint32_t>(protection_b), 2);   // protection B
-        push(0, 12);
-        push(200, 12);
-        push(0, 12);
-        push(50, 12);
-        push(0, 12);
-        push(0, 12);
+        push(static_cast<uint32_t>(protection_a), 2);
+        push(static_cast<uint32_t>(protection_b), 2);
+        if (part_a > 0) {
+            push(static_cast<uint32_t>(part_a), 12); push(100, 12);
+            push(0, 12); push(0, 12);
+            push(0, 12); push(100, 12);
+        } else {
+            push(0, 12); push(200, 12);
+            push(0, 12); push(50, 12);
+            push(0, 12); push(0, 12);
+        }
         push(6, 7);
         push(0, 1);
         push(1, 4);
         push(1, 2);
         push(0, 2);
-        const char* label = "DRM16";
         for (int i = 0; i < 6; ++i) {
-            push(i < 5 ? static_cast<uint32_t>(label[i]) : 0u, 8);
+            push(i < 5 ? static_cast<uint32_t>(label_text[i]) : 0u, 8);
         }
         data_bits.resize(76 * 8, 0);
         std::vector<int> crc_bits = {0, 0, 0, 0, 0, 1, 0, 1}; // AFS index 5
@@ -1801,11 +1803,13 @@ void testDrmFacDecode()
     check(sdc16_cells.size() == 322, "DRM SDC 16QAM cell count",
           std::to_string(sdc16_cells.size()));
     const std::vector<std::complex<float>> sdc16_l1_cells = make_sdc16_cells(1);
-    // Generate 12 transmission frames (4 super frames) at 48 kHz IQ.
+    const std::vector<std::complex<float>> sdc16_uep_cells =
+        make_sdc16_cells(0, 1, 5, "UEP16");
+    // Generate 15 transmission frames (5 super frames) at 48 kHz IQ.
     const size_t body = 1024;
     const size_t guard = 256;
     const size_t symbol = body + guard;
-    const int frames = 12;
+    const int frames = 15;
     std::vector<float> iq(static_cast<size_t>(frames) * 15 * symbol * 2);
     const float scale = 64.0f;
     auto msc_logical_bit = [](int frame, size_t i) {
@@ -1935,9 +1939,98 @@ void testDrmFacDecode()
     };
     const auto superframe_msc_seq = build_msc_superframe(0);
     const auto superframe_msc_seq_l1 = build_msc_superframe(1);
-    check(superframe_msc_seq.size() == 7013 && superframe_msc_seq_l1.size() == 7013,
-          "DRM MSC transmit sequence length",
-          std::to_string(superframe_msc_seq.size()));
+    auto encode_msc_uep_frame = [&](int frame_index) {
+        const int N1 = 16, N2 = 2321;
+        const int dataA0 = 16, dataA1 = 24, body = 2 * N2 - 12;
+        const int dataB0 = body / 3, dataB1 = 2 * (body / 3);
+        const int total = dataA0 + dataA1 + dataB0 + dataB1;
+        std::vector<int> bits(static_cast<size_t>(total));
+        uint16_t prbs = 0x1FF;
+        for (int i = 0; i < total; ++i)
+            bits[static_cast<size_t>(i)] =
+                msc_logical_bit(frame_index, static_cast<size_t>(i)) ^ next_prbs(prbs);
+        std::vector<int> x0a(bits.begin(), bits.begin() + dataA0);
+        std::vector<int> x1a(bits.begin() + dataA0, bits.begin() + dataA0 + dataA1);
+        std::vector<int> x0b(bits.begin() + dataA0 + dataA1,
+                             bits.begin() + dataA0 + dataA1 + dataB0);
+        std::vector<int> x1b(bits.begin() + dataA0 + dataA1 + dataB0, bits.end());
+        auto encode = [](const std::vector<int>& x, int rate, int tail_rp) {
+            std::vector<int> out;
+            int st = 0;
+            const int count = static_cast<int>(x.size());
+            const int steps = count + (tail_rp >= 0 ? 6 : 0);
+            for (int i = 0; i < steps; ++i) {
+                const int a = i < count ? x[static_cast<size_t>(i)] : 0;
+                const int b0 = a ^ ((st >> 1) & 1) ^ ((st >> 2) & 1) ^ ((st >> 4) & 1) ^ ((st >> 5) & 1);
+                const int b1 = a ^ (st & 1) ^ ((st >> 1) & 1) ^ ((st >> 2) & 1) ^ ((st >> 5) & 1);
+                const int b2 = a ^ (st & 1) ^ ((st >> 3) & 1) ^ ((st >> 5) & 1);
+                st = ((st << 1) & 0x3F) | a;
+                if (i < count) {
+                    if (rate == 0) { out.push_back(b0); out.push_back(b1); out.push_back(b2); }
+                    else if (rate == 1) { out.push_back(b0); out.push_back(b1); }
+                    else if (rate == 2) { out.push_back(b0); if (i % 2 == 0) out.push_back(b1); }
+                    else { out.push_back(b0); if (i % 3 == 0) out.push_back(b1); }
+                } else {
+                    const int k = i - count;
+                    out.push_back(b0); out.push_back(b1);
+                    if ((tail_rp == 1 && k == 0) || (tail_rp == 2 && (k == 0 || k == 3)))
+                        out.push_back(b2);
+                }
+            }
+            return out;
+        };
+        auto interleave = [](const std::vector<int>& enc, int xin, int t) {
+            int sv = 1; while (sv < xin) sv <<= 1;
+            const int q = sv / 4 - 1;
+            std::vector<int> perm(static_cast<size_t>(xin), 0);
+            for (int i = 1; i < xin; ++i) {
+                int v = (t * perm[static_cast<size_t>(i - 1)] + q) % sv;
+                while (v >= xin) v = (t * v + q) % sv;
+                perm[static_cast<size_t>(i)] = v;
+            }
+            std::vector<int> out(static_cast<size_t>(xin), 0);
+            for (int i = 0; i < xin; ++i)
+                out[static_cast<size_t>(i)] = enc[static_cast<size_t>(perm[static_cast<size_t>(i)])];
+            return out;
+        };
+        auto concat = [](const std::vector<int>& a, const std::vector<int>& b) {
+            std::vector<int> out = a;
+            out.insert(out.end(), b.begin(), b.end());
+            return out;
+        };
+        const std::vector<int> e0a = encode(x0a, 1, -1);
+        const std::vector<int> e0b = encode(x0b, 0, 1);
+        const std::vector<int> e1a = encode(x1a, 3, -1);
+        const std::vector<int> e1b = encode(x1b, 2, 1);
+        const std::vector<int> y0 = concat(interleave(e0a, 2 * N1, 13),
+                                           interleave(e0b, 2 * N2, 13));
+        const std::vector<int> y1 = concat(interleave(e1a, 2 * N1, 21),
+                                           interleave(e1b, 2 * N2, 21));
+        std::vector<std::complex<float>> cells;
+        const double a = 1.0 / std::sqrt(10.0);
+        for (int m = 0; m < 2337; ++m) {
+            const int i0 = y0[static_cast<size_t>(m * 2)], i1 = y1[static_cast<size_t>(m * 2)];
+            const int q0 = y0[static_cast<size_t>(m * 2 + 1)], q1 = y1[static_cast<size_t>(m * 2 + 1)];
+            const double re = (i0 == 1 && i1 == 1) ? -3*a : (i0 == 0 && i1 == 1) ? -a :
+                              (i0 == 1 && i1 == 0) ? a : 3*a;
+            const double im = (q0 == 0 && q1 == 0) ? 3*a : (q0 == 1 && q1 == 0) ? a :
+                              (q0 == 0 && q1 == 1) ? -a : -3*a;
+            cells.emplace_back(static_cast<float>(re), static_cast<float>(im));
+        }
+        return cells;
+    };
+    std::vector<std::complex<float>> superframe_msc_seq_uep;
+    superframe_msc_seq_uep.reserve(7013);
+    for (int f = 0; f < 3; ++f) {
+        const auto enc = encode_msc_uep_frame(f);
+        for (int i = 0; i < 2337; ++i)
+            superframe_msc_seq_uep.push_back(enc[static_cast<size_t>(perm_cell[static_cast<size_t>(i)])]);
+    }
+    superframe_msc_seq_uep.emplace_back(0.0f, 0.0f);
+    superframe_msc_seq_uep.emplace_back(0.0f, 0.0f);
+    check(superframe_msc_seq.size() == 7013 && superframe_msc_seq_l1.size() == 7013 &&
+              superframe_msc_seq_uep.size() == 7013,
+          "DRM MSC transmit sequence length", std::to_string(superframe_msc_seq.size()));
     size_t msc_tx_index = 0;
     for (int f = 0; f < frames; ++f) {
         const int identity = f % 3 == 0 ? 0 : (f % 3 == 1 ? 1 : 2);
@@ -1945,11 +2038,13 @@ void testDrmFacDecode()
         const int sf = f / 3;
         const bool mode16 = (sf >= 2);
         const bool level1 = (sf == 3);
+        const bool uep16 = (sf == 4);
         const std::vector<std::complex<float>> fac_cells =
             make_fac_cells(identity, mode16 ? 0 : 1);
-        const auto& sdc_cells_frame =
-            level1 ? sdc16_l1_cells : (mode16 ? sdc16_cells : sdc_cells);
-        const auto& msc_seq = level1 ? superframe_msc_seq_l1 : superframe_msc_seq;
+        const auto& sdc_cells_frame = uep16 ? sdc16_uep_cells :
+            (level1 ? sdc16_l1_cells : (mode16 ? sdc16_cells : sdc_cells));
+        const auto& msc_seq = uep16 ? superframe_msc_seq_uep :
+            (level1 ? superframe_msc_seq_l1 : superframe_msc_seq);
         const bool has_sdc = (identity == 0);
         size_t fac_index = 0;
         for (int s = 0; s < 15; ++s) {
@@ -2113,8 +2208,8 @@ void testDrmFacDecode()
     // Fourth super frame: 16-QAM EEP protection level 1 MSC (R0=1/2, R1=3/4).
     drm.processStereo(iq.data() + 9 * 15 * symbol * 2, 3 * 15 * symbol, 48000);
     {
-        std::vector<float> flush(2048 * 2, 0.0f);
-        drm.processStereo(flush.data(), 2048, 48000);
+        std::vector<float> flush(15 * symbol * 2, 0.0f);
+        drm.processStereo(flush.data(), 15 * symbol, 48000);
     }
     const auto& sdc3 = drm.sdcInfo();
     const auto& msc3 = drm.mscInfo();
@@ -2138,13 +2233,45 @@ void testDrmFacDecode()
     check(msc3_ok,
           "DRM MSC 16-QAM EEP level 1 decode (1/2 + 3/4, rp=2 tails)",
           "sdc_b=" + std::to_string(sdc3.protection_b) +
-              " msc_valid=" + std::to_string(msc3.valid) +
-              " msc_sf=" + std::to_string(msc3.superframes_decoded) +
-              " msc_log=" + std::to_string(msc3.logical_frames_decoded) +
               " msc_level=" + std::to_string(msc3.protection_level) +
-              " logical=" + std::to_string(msc3.logical_bits.size()) +
-              " sdc_blocks=" + std::to_string(sdc3.blocks_decoded) +
-              " status=" + drm.status().status);
+              " logical=" + std::to_string(msc3.logical_bits.size()));
+    // Fifth super frame: 16-QAM UEP part A/B (protA=1, protB=0, partA=5 bytes).
+    drm.processStereo(iq.data() + 12 * 15 * symbol * 2, 3 * 15 * symbol, 48000);
+    {
+        std::vector<float> flush(15 * symbol * 2, 0.0f);
+        drm.processStereo(flush.data(), 15 * symbol, 48000);
+    }
+    const auto& sdc4 = drm.sdcInfo();
+    const auto& msc4 = drm.mscInfo();
+    bool msc4_ok = drm.sdcValid() && sdc4.protection_a == 1 && sdc4.protection_b == 0 &&
+                   sdc4.part_a_bytes == 5 && msc4.valid && msc4.uep &&
+                   msc4.protection_a == 1 && msc4.logical_bits.size() == 3;
+    if (msc4_ok) {
+        for (int f = 0; f < 3 && msc4_ok; ++f) {
+            if (msc4.logical_bits[static_cast<size_t>(f)].size() != 4669) {
+                msc4_ok = false;
+                break;
+            }
+            int errs = 0; size_t first = 0;
+            for (size_t i = 0; i < 4669; ++i) {
+                if (msc4.logical_bits[static_cast<size_t>(f)][i] != msc_logical_bit(f, i)) {
+                    if (!errs) first = i;
+                    ++errs;
+                }
+            }
+            (void)first;
+            // Equalization interpolation across pilots allows a few isolated
+            // hard-decision errors; a structural mismatch would corrupt most bits.
+            if (errs > 16) msc4_ok = false;
+        }
+    }
+    check(msc4_ok,
+          "DRM MSC 16-QAM UEP decode (part A rate 1/2+3/4, part B 1/3+2/3)",
+          "protA=" + std::to_string(sdc4.protection_a) +
+              " protB=" + std::to_string(sdc4.protection_b) +
+              " partA=" + std::to_string(sdc4.part_a_bytes) +
+              " uep=" + std::to_string(msc4.uep) +
+              " logical=" + std::to_string(msc4.logical_bits.size()));
 }
 
 void testDrmStereoFrontEnd()

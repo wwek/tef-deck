@@ -123,11 +123,18 @@ Work rules for each nightly slot:
       level-1 parameters R0=1/2 (2331 bits) + R1=3/4 (3495 bits) = 5826
       logical bits, expose `protection_level` in `DrmMscInfo`; synthetic
       fourth super frame verifies level-1 decode bit-exact.
-- [ ] TODO: DRM30 full decoder — MSC 16-QAM UEP part A/B, 64-QAM
-      multilevel demapping/Viterbi (cell -> soft bits -> logical frames),
-      and AAC/HE-AAC audio decode on the Mode B OFDM/FAC/SDC front-end
-      (needs ETSI ES 201 980 tables and a permissive AAC/HE-AAC decoder or
-      vendoring Dream/drmm; DRM+ stays external-SDR only).
+- [x] DRM30 Mode B MSC 16-QAM UEP (part A/B): compute N1 from SDC part-A
+      bytes and protection levels (rounded to RYlcm), separate part-A/part-B
+      deinterleavers (xin=2N1/2N2 with t0=13/t1=21), two-part K=7 Viterbi
+      with per-level part-A/part-B rates and part-B tail puncturing
+      (rp=0/1/2), logical frame reassembly in x0A/x1A/x0B/x1B order plus
+      descrambling; expose `uep`/`protection_a`; synthetic fifth super frame
+      (protA=1, protB=0, 5-byte part A) decodes 4669-bit logical frames.
+- [ ] TODO: DRM30 full decoder — MSC 64-QAM multilevel demapping/Viterbi
+      (cell -> soft bits -> logical frames), and AAC/HE-AAC audio decode on
+      the Mode B OFDM/FAC/SDC front-end (needs ETSI ES 201 980 tables and a
+      permissive AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays
+      external-SDR only).
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

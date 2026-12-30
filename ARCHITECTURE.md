@@ -112,6 +112,12 @@ Rules:
   exposes Record/Stop, elapsed time, Share through `FileProvider`
   (`ACTION_SEND`) and Save to `Music/TefConsole` (MediaStore API 29+,
   legacy public-storage copy with runtime permission below 29).
+- Android Compose parity: JNI exposes protocol-builder wrappers for tuner
+  controls (`D/A/B/Z/Q/G/L/N/O/W`) and decoder configure methods (CW/RTTY/
+  PSK31/NAVTEX/WEFAX) with config included in snapshot JSON; UI includes
+  tuner-controls panel, scan chart tap-to-tune/zoom/pan, per-decoder
+  parameter panels, log export via FileProvider, and a two-column scrolling
+  layout on wide (>=840dp) screens.
 
 ## Mode organization
 

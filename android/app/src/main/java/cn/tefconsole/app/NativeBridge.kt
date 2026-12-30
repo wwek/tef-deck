@@ -28,4 +28,19 @@ object NativeBridge {
     external fun nativeStopScan(handle: Long): Boolean
     external fun nativeSetVolume(handle: Long, value: Int): Boolean
     external fun nativeSetBandwidth(handle: Long, value: Int): Boolean
+    external fun nativeSetDeemphasis(handle: Long, value: Int): Boolean
+    external fun nativeSetAgc(handle: Long, value: Int): Boolean
+    external fun nativeSetOutputMode(handle: Long, value: Int): Boolean
+    external fun nativeSetSquelch(handle: Long, value: Int): Boolean
+    external fun nativeSetAntenna(handle: Long, value: Int): Boolean
+    external fun nativeSetEqIms(handle: Long, eq: Boolean, ims: Boolean, nr: Boolean): Boolean
+    external fun nativeSetSsbAgc(handle: Long, fast: Boolean): Boolean
+    external fun nativeSetNarrowPitch(handle: Long, hz: Int): Boolean
+    external fun nativeSetCalibrationPpm(handle: Long, ppm: Int): Boolean
+    external fun nativeConfigureCw(handle: Long, toneHz: Double, wpm: Double): Boolean
+    external fun nativeConfigureRtty(handle: Long, markHz: Double, spaceHz: Double, baud: Double, reverse: Boolean): Boolean
+    external fun nativeConfigurePsk31(handle: Long, toneHz: Double, autoTone: Boolean, afc: Boolean, invert: Boolean): Boolean
+    external fun nativeConfigureNavtex(handle: Long, markHz: Double, spaceHz: Double, autoTone: Boolean, invert: Boolean): Boolean
+    external fun nativeConfigureWefaxLpm(handle: Long, lpm: Int): Boolean
+    external fun nativeLogsText(handle: Long): String
 }

@@ -31,6 +31,23 @@ struct AndroidSession {
     tefconsole::audio::WavRecorder recorder;
     tefconsole::audio::AudioPipeline pipeline {48000, 2, 4};
     tefconsole::io::QueueTransport* transport = nullptr;
+    struct DecoderConfig {
+        double cw_tone_hz = 700.0;
+        double cw_wpm = 20.0;
+        double rtty_mark_hz = 2125.0;
+        double rtty_space_hz = 2295.0;
+        double rtty_baud = 45.45;
+        bool rtty_reverse = false;
+        double psk_tone_hz = 1000.0;
+        bool psk_auto_tone = true;
+        bool psk_afc = true;
+        bool psk_invert = false;
+        double navtex_mark_hz = 1615.0;
+        double navtex_space_hz = 1785.0;
+        bool navtex_auto_tone = true;
+        bool navtex_invert = false;
+        int wefax_lpm = 120;
+    } decoder_cfg;
     std::atomic<float> audio_level_dbfs {-120.0f};
     std::atomic<uint64_t> audio_frames {0};
     std::vector<float> mono;
@@ -206,10 +223,111 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDecoder(JNIEnv*, jobject, jlong han
     if (mode < 0 || mode >= count) {
         return JNI_FALSE;
     }
-    session->decoders.selectMode(modes[mode]);
+    {
+        std::lock_guard<std::mutex> lock(session->audio_mutex);
+        session->decoders.selectMode(modes[mode]);
+    }
     // Data presets also route the firmware signal path (e.g. @MODE,rtty or
     // @IQ,lowif12,12 for DRM30) so demod and decoder stay consistent.
     (void)tefconsole::engine::applyDecoderPreset(session->controller, modes[mode]);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureCw(JNIEnv*, jobject, jlong handle,
+                                                      jdouble tone_hz, jdouble wpm)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const double tone = std::clamp(static_cast<double>(tone_hz), 200.0, 3000.0);
+    const double speed = std::clamp(static_cast<double>(wpm), 5.0, 60.0);
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.cw_tone_hz = tone;
+    session->decoder_cfg.cw_wpm = speed;
+    session->decoders.configureCw(tone, speed);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureRtty(JNIEnv*, jobject, jlong handle,
+                                                        jdouble mark_hz, jdouble space_hz,
+                                                        jdouble baud, jboolean reverse)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const double mark = std::clamp(static_cast<double>(mark_hz), 200.0, 4000.0);
+    const double space = std::clamp(static_cast<double>(space_hz), 200.0, 4000.0);
+    const double rate = std::clamp(static_cast<double>(baud), 10.0, 300.0);
+    const bool rev = reverse == JNI_TRUE;
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.rtty_mark_hz = mark;
+    session->decoder_cfg.rtty_space_hz = space;
+    session->decoder_cfg.rtty_baud = rate;
+    session->decoder_cfg.rtty_reverse = rev;
+    session->decoders.configureRtty(mark, space, rate, rev);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigurePsk31(JNIEnv*, jobject, jlong handle,
+                                                         jdouble tone_hz, jboolean auto_tone,
+                                                         jboolean afc, jboolean invert)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const double tone = std::clamp(static_cast<double>(tone_hz), 200.0, 4000.0);
+    const bool auto_enabled = auto_tone == JNI_TRUE;
+    const bool afc_enabled = afc == JNI_TRUE;
+    const bool inv = invert == JNI_TRUE;
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.psk_tone_hz = tone;
+    session->decoder_cfg.psk_auto_tone = auto_enabled;
+    session->decoder_cfg.psk_afc = afc_enabled;
+    session->decoder_cfg.psk_invert = inv;
+    session->decoders.configurePsk31(tone, auto_enabled, afc_enabled, inv);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureNavtex(JNIEnv*, jobject, jlong handle,
+                                                          jdouble mark_hz, jdouble space_hz,
+                                                          jboolean auto_tone, jboolean invert)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const double mark = std::clamp(static_cast<double>(mark_hz), 200.0, 4000.0);
+    const double space = std::clamp(static_cast<double>(space_hz), 200.0, 4000.0);
+    const bool auto_enabled = auto_tone == JNI_TRUE;
+    const bool inv = invert == JNI_TRUE;
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.navtex_mark_hz = mark;
+    session->decoder_cfg.navtex_space_hz = space;
+    session->decoder_cfg.navtex_auto_tone = auto_enabled;
+    session->decoder_cfg.navtex_invert = inv;
+    session->decoders.configureNavtex(mark, space, auto_enabled, inv);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureWefaxLpm(JNIEnv*, jobject, jlong handle,
+                                                            jint lpm)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    const int chosen = (lpm == 60 || lpm == 120 || lpm == 240) ? lpm : 120;
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->decoder_cfg.wefax_lpm = chosen;
+    session->decoders.configureWefaxLpm(chosen);
     return JNI_TRUE;
 }
 
@@ -460,7 +578,30 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     };
 
     const auto* decoder_preset = tefconsole::engine::findDecoderPreset(dec.mode);
+    json decoder_config;
+    {
+        std::lock_guard<std::mutex> lock(session->audio_mutex);
+        const auto& cfg = session->decoder_cfg;
+        decoder_config = {
+            {"cw_tone_hz", cfg.cw_tone_hz},
+            {"cw_wpm", cfg.cw_wpm},
+            {"rtty_mark_hz", cfg.rtty_mark_hz},
+            {"rtty_space_hz", cfg.rtty_space_hz},
+            {"rtty_baud", cfg.rtty_baud},
+            {"rtty_reverse", cfg.rtty_reverse},
+            {"psk_tone_hz", cfg.psk_tone_hz},
+            {"psk_auto_tone", cfg.psk_auto_tone},
+            {"psk_afc", cfg.psk_afc},
+            {"psk_invert", cfg.psk_invert},
+            {"navtex_mark_hz", cfg.navtex_mark_hz},
+            {"navtex_space_hz", cfg.navtex_space_hz},
+            {"navtex_auto_tone", cfg.navtex_auto_tone},
+            {"navtex_invert", cfg.navtex_invert},
+            {"wefax_lpm", cfg.wefax_lpm},
+        };
+    }
     root["decoder"] = {
+        {"config", decoder_config},
         {"mode", tefconsole::decode::decoderModeId(dec.mode)},
         {"name", tefconsole::decode::decoderModeName(dec.mode)},
         {"running", dec.running},
@@ -546,4 +687,101 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetBandwidth(JNIEnv*, jobject, jlong h
 {
     AndroidSession* session = sessionFrom(handle);
     return session != nullptr && session->controller.setBandwidth(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetDeemphasis(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setDeemphasis(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetAgc(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setAgc(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetOutputMode(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setOutputMode(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetSquelch(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setSquelch(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetAntenna(JNIEnv*, jobject, jlong handle, jint v)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setAntenna(v) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetEqIms(JNIEnv*, jobject, jlong handle,
+                                                   jboolean eq, jboolean ims, jboolean nr)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    return session->controller.setEqIms(eq == JNI_TRUE, ims == JNI_TRUE, nr == JNI_TRUE)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetSsbAgc(JNIEnv*, jobject, jlong handle, jboolean fast)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setSsbAgc(fast == JNI_TRUE)
+               ? JNI_TRUE
+               : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetNarrowPitch(JNIEnv*, jobject, jlong handle, jint hz)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setNarrowPitch(hz) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetCalibrationPpm(JNIEnv*, jobject, jlong handle, jint ppm)
+{
+    AndroidSession* session = sessionFrom(handle);
+    return session != nullptr && session->controller.setCalibrationPpm(ppm) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeLogsText(JNIEnv* env, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return utf8ToJstring(env, "");
+    }
+    std::string out;
+    auto entries = session->controller.logs();
+    for (const auto& entry : entries) {
+        const char* prefix = "SYS";
+        switch (entry.kind) {
+        case tefconsole::engine::LogEntry::Kind::Tx: prefix = "TX"; break;
+        case tefconsole::engine::LogEntry::Kind::Rx: prefix = "RX"; break;
+        case tefconsole::engine::LogEntry::Kind::Error: prefix = "ERR"; break;
+        default: break;
+        }
+        out += '[';
+        out += prefix;
+        out += "] ";
+        out += entry.text;
+        out += '\n';
+    }
+    return utf8ToJstring(env, out);
 }

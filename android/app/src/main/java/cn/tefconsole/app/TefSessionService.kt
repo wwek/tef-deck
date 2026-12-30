@@ -302,6 +302,74 @@ class TefSessionService : Service() {
         return handle != 0L && NativeBridge.nativeStopScan(handle)
     }
 
+    fun setDeemphasis(value: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetDeemphasis(handle, value)
+
+    fun setAgc(value: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetAgc(handle, value)
+
+    fun setOutputMode(value: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetOutputMode(handle, value)
+
+    fun setSquelch(value: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetSquelch(handle, value)
+
+    fun setAntenna(value: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetAntenna(handle, value)
+
+    fun setEqIms(eq: Boolean, ims: Boolean, nr: Boolean): Boolean =
+        handle != 0L && NativeBridge.nativeSetEqIms(handle, eq, ims, nr)
+
+    fun setSsbAgc(fast: Boolean): Boolean =
+        handle != 0L && NativeBridge.nativeSetSsbAgc(handle, fast)
+
+    fun setNarrowPitch(hz: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetNarrowPitch(handle, hz)
+
+    fun setCalibrationPpm(ppm: Int): Boolean =
+        handle != 0L && NativeBridge.nativeSetCalibrationPpm(handle, ppm)
+
+    fun configureCw(toneHz: Double, wpm: Double): Boolean =
+        handle != 0L && NativeBridge.nativeConfigureCw(handle, toneHz, wpm)
+
+    fun configureRtty(markHz: Double, spaceHz: Double, baud: Double, reverse: Boolean): Boolean =
+        handle != 0L &&
+            NativeBridge.nativeConfigureRtty(handle, markHz, spaceHz, baud, reverse)
+
+    fun configurePsk31(toneHz: Double, autoTone: Boolean, afc: Boolean, invert: Boolean): Boolean =
+        handle != 0L &&
+            NativeBridge.nativeConfigurePsk31(handle, toneHz, autoTone, afc, invert)
+
+    fun configureNavtex(markHz: Double, spaceHz: Double, autoTone: Boolean, invert: Boolean): Boolean =
+        handle != 0L &&
+            NativeBridge.nativeConfigureNavtex(handle, markHz, spaceHz, autoTone, invert)
+
+    fun configureWefaxLpm(lpm: Int): Boolean =
+        handle != 0L && NativeBridge.nativeConfigureWefaxLpm(handle, lpm)
+
+    fun exportLogFile(): File? {
+        if (handle == 0L) return null
+        val dir = File(
+            getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir,
+            "logs",
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            statusMessage = "Cannot create logs directory"
+            return null
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val file = File(dir, "tef-log-$stamp.txt")
+        return try {
+            file.writeText(NativeBridge.nativeLogsText(handle))
+            statusMessage = "Exported ${file.name}"
+            file
+        } catch (t: Throwable) {
+            Log.w(TAG, "log export failed", t)
+            statusMessage = "Log export failed: ${t.message}"
+            null
+        }
+    }
+
     private fun hasActiveSession(): Boolean = usbSession != null || audioCapture != null
 
     private fun stopUsbInternal() {

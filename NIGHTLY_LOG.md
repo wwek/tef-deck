@@ -209,6 +209,16 @@
   public-storage copy with runtime `WRITE_EXTERNAL_STORAGE` request
   (manifest maxSdkVersion 28) below that. Verified desktop CMake build +
   ctest (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
-- Next: Phase 5 Compose parity (tuner controls, scan chart interactions,
-  decoder parameter panels, log export, landscape/tablet) and release APK;
+- 2026-12-30 slot 30: Android Compose parity: added typed JNI wrappers for
+  tuner controls (deemphasis/AGC/output/antenna/squelch/EQ+IMS+NR/SSB AGC/
+  narrow pitch/ppm/bandwidth via controller `D/A/B/Z/Q/G/L/N/O/W` builders)
+  and decoder parameter configure methods (CW tone/WPM, RTTY mark/space/
+  baud/reverse, PSK31 tone/auto/AFC/invert, NAVTEX mark/space/auto/invert,
+  WEFAX LPM) plus decoder config in snapshot JSON. Compose adds tuner
+  advanced-controls panel, scan chart tap-to-tune nearest point with zoom
+  buttons and drag pan, per-mode decoder parameter panels, protocol log
+  export (full log file + FileProvider share), and responsive two-column
+  landscape/tablet layout at >=840dp. Verified desktop CMake build + ctest
+  (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
+- Next: Phase 5 release build (`assembleRelease`) and APK smoke on arm64-v8a;
   then Phase 6 hardware validation.

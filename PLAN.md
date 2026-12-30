@@ -166,9 +166,15 @@ Work rules for each nightly slot:
       Record/Stop, elapsed time, Share (FileProvider `ACTION_SEND`) and Save
       to `Music/TefConsole` (MediaStore on API 29+, legacy permission flow +
       `WRITE_EXTERNAL_STORAGE` maxSdk 28 below).
-- [ ] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
+- [x] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
       antenna/squelch/EQ/IMS/NR/SSB AGC/N/ppm), scan chart interactions,
-      decoder parameter panels, log export, landscape/tablet layout.
+      decoder parameter panels, log export, landscape/tablet layout:
+      typed JNI wrappers call controller setters (`D/A/B/Z/Q/G/L/N/O`,
+      legacy `W` bandwidth options per demod); Compose adds tuner-controls
+      panel, scan chart tap-nearest-point tune + zoom buttons + drag pan,
+      per-mode decoder panels (CW/RTTY/PSK31/NAVTEX/WEFAX) backed by JNI
+      decoder configure methods and config snapshot, protocol log export
+      via FileProvider share, and two-column layout at >=840dp width.
 - [ ] Release build (`assembleRelease`) and APK smoke on arm64-v8a.
 
 ## Phase 6 — Hardware validation (human required)

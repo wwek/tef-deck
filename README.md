@@ -185,7 +185,8 @@ requires an arm64 physical device.
   FAC cell extraction/deinterleaving/rate-3/5 Viterbi/CRC-8/field parsing,
   SDC 4-QAM rate-1/2 and 16-QAM two-level (1/3+2/3) extraction/CRC-16/
   data-entity parsing with labels, MSC super-frame cell extraction + cell
-  deinterleaving; MSC multilevel demap/Viterbi + audio decode is the next
+  deinterleaving, 16-QAM EEP level-0 MSC logical-frame decode
+  (demap/Viterbi/descramble); remaining MSC modes + audio decode is the next
   stage).
 - WAV recorder (PCM16 stereo) with mute-pause level gate (threshold dBFS,
   hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame

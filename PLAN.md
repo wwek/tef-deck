@@ -108,11 +108,19 @@ Work rules for each nightly slot:
       (rp=2, B2 at tail positions 0/3), 630-bit descrambling, CRC-16 and
       76-byte data-entity/label parsing; shared entity parser refactor;
       synthetic third super-frame with 16-QAM SDC verifies label/entity data.
-- [ ] TODO: DRM30 full decoder — MSC multilevel demapping + Viterbi for
-      16/64-QAM (MSC cell -> soft bits -> logical frames), and AAC/HE-AAC
-      audio decode on the Mode B OFDM/FAC/SDC front-end (needs ETSI
-      ES 201 980 tables and a permissive AAC/HE-AAC decoder or vendoring
-      Dream/drmm; DRM+ stays external-SDR only).
+- [x] DRM30 Mode B MSC 16-QAM EEP protection level 0 logical-frame decode:
+      parse SDC type-0 multiplex description protection levels, soft-demap
+      16-QAM MSC cells (2337 cells/frame), two-level deinterleavers
+      (xin=4674, t0=13/t1=21), tail-punctured K=7 Viterbi (rate 1/3 + 2/3,
+      rp=0 tail 12 bits), 4662-bit descrambling; expose `logical_bits` /
+      `logical_frames_decoded` in `DrmMscInfo`; synthetic transmitter test
+      encodes 3 multiplex frames with PRBS + 16-QAM mapping + cell
+      interleaver and verifies all 3 decoded logical frames bit-exact.
+- [ ] TODO: DRM30 full decoder — MSC 16-QAM level 1, UEP part A/B, 64-QAM
+      multilevel demapping/Viterbi (cell -> soft bits -> logical frames),
+      and AAC/HE-AAC audio decode on the Mode B OFDM/FAC/SDC front-end
+      (needs ETSI ES 201 980 tables and a permissive AAC/HE-AAC decoder or
+      vendoring Dream/drmm; DRM+ stays external-SDR only).
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

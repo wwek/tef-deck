@@ -760,6 +760,9 @@ struct DrmSdcInfo {
     std::vector<uint8_t> data;
     std::vector<DrmSdcEntity> entities;
     std::vector<std::string> labels;
+    bool has_multiplex_description = false;
+    int protection_a = 0;
+    int protection_b = 0;
     uint64_t blocks_decoded = 0;
     uint64_t crc_errors = 0;
 };
@@ -769,6 +772,8 @@ struct DrmMscInfo {
     size_t cells_per_frame = 0;
     uint64_t superframes_decoded = 0;
     std::vector<std::vector<std::complex<float>>> frames;
+    std::vector<std::vector<uint8_t>> logical_bits;
+    uint64_t logical_frames_decoded = 0;
 };
 
 // DRM30 front-end on stereo/IQ input: auto-detects L=I/R=Q complex IQ vs

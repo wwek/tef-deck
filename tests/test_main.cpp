@@ -1527,7 +1527,7 @@ void testDrmFacDecode()
         push_bits(0, 1);
         push_bits(3, 3);
         push_bits(1, 1);
-        push_bits(1, 2);
+        push_bits(3, 2);  // MSC mode: 16-QAM, no hierarchical
         push_bits(static_cast<uint32_t>(sdc_mode), 1);
         push_bits(4, 4);
         push_bits(0, 3);
@@ -1593,7 +1593,7 @@ void testDrmFacDecode()
         push(0, 1);
         push(0, 4);
         push(0, 2);   // protection A
-        push(1, 2);   // protection B
+        push(0, 2);   // protection B (EEP level 0)
         push(100, 12);
         push(200, 12);
         push(0, 12);
@@ -1675,7 +1675,7 @@ void testDrmFacDecode()
         push(0, 1);
         push(0, 4);
         push(0, 2);
-        push(1, 2);
+        push(0, 2);
         push(100, 12);
         push(200, 12);
         push(0, 12);
@@ -1807,11 +1807,108 @@ void testDrmFacDecode()
     const int frames = 9;
     std::vector<float> iq(static_cast<size_t>(frames) * 15 * symbol * 2);
     const float scale = 64.0f;
-    auto msc_value = [](size_t idx) {
-        const float re = (static_cast<float>((idx * 7) % 101) - 50.0f) / 100.0f;
-        const float im = (static_cast<float>((idx * 13) % 97) - 48.0f) / 100.0f;
-        return std::complex<float>(re, im);
+    auto msc_logical_bit = [](int frame, size_t i) {
+        return ((i * 37 + 11 + static_cast<size_t>(frame) * 17) % 101) < 50 ? 1 : 0;
     };
+    auto encode_msc_frame = [&](int frame_index) {
+        std::vector<int> bits(4662);
+        uint16_t msc_prbs = 0x1FF;
+        for (size_t i = 0; i < 4662; ++i) {
+            bits[i] = msc_logical_bit(frame_index, i) ^ next_prbs(msc_prbs);
+        }
+        std::vector<int> x0(bits.begin(), bits.begin() + 1554);
+        std::vector<int> x1(bits.begin() + 1554, bits.end());
+        auto encode_level_clean = [](const std::vector<int>& x, bool one_third) {
+            std::vector<int> out;
+            int state = 0;
+            const int count = static_cast<int>(x.size());
+            for (int i = 0; i < count + 6; ++i) {
+                const int a = i < count ? x[static_cast<size_t>(i)] : 0;
+                const int b0 = a ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
+                               ((state >> 4) & 1) ^ ((state >> 5) & 1);
+                const int b1 = a ^ (state & 1) ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
+                               ((state >> 5) & 1);
+                const int b2 = a ^ (state & 1) ^ ((state >> 3) & 1) ^ ((state >> 5) & 1);
+                state = ((state << 1) & 0x3F) | a;
+                if (i < count) {
+                    if (one_third) {
+                        out.push_back(b0);
+                        out.push_back(b1);
+                        out.push_back(b2);
+                    } else if (i % 2 == 0) {
+                        out.push_back(b0);
+                        out.push_back(b1);
+                    } else {
+                        out.push_back(b0);
+                    }
+                } else {
+                    out.push_back(b0);
+                    out.push_back(b1);
+                }
+            }
+            return out;
+        };
+        const std::vector<int> enc0 = encode_level_clean(x0, true);
+        const std::vector<int> enc1 = encode_level_clean(x1, false);
+        auto interleave = [](const std::vector<int>& enc, int t) {
+            int s = 1;
+            while (s < 4674) s <<= 1;
+            const int q = s / 4 - 1;
+            std::vector<int> perm(4674, 0);
+            for (int i = 1; i < 4674; ++i) {
+                int v = (t * perm[static_cast<size_t>(i - 1)] + q) % s;
+                while (v >= 4674) v = (t * v + q) % s;
+                perm[static_cast<size_t>(i)] = v;
+            }
+            std::vector<int> out(4674, 0);
+            for (int i = 0; i < 4674; ++i) {
+                out[static_cast<size_t>(i)] =
+                    enc[static_cast<size_t>(perm[static_cast<size_t>(i)])];
+            }
+            return out;
+        };
+        const std::vector<int> y0 = interleave(enc0, 13);
+        const std::vector<int> y1 = interleave(enc1, 21);
+        std::vector<std::complex<float>> cells;
+        const double a = 1.0 / std::sqrt(10.0);
+        for (int m = 0; m < 2337; ++m) {
+            const int i0 = y0[static_cast<size_t>(m * 2)];
+            const int i1 = y1[static_cast<size_t>(m * 2)];
+            const int q0 = y0[static_cast<size_t>(m * 2 + 1)];
+            const int q1 = y1[static_cast<size_t>(m * 2 + 1)];
+            double re = (i0 == 1 && i1 == 1) ? -3.0 * a :
+                        (i0 == 0 && i1 == 1) ? -1.0 * a :
+                        (i0 == 1 && i1 == 0) ? 1.0 * a : 3.0 * a;
+            double im = (q0 == 0 && q1 == 0) ? 3.0 * a :
+                        (q0 == 1 && q1 == 0) ? 1.0 * a :
+                        (q0 == 0 && q1 == 1) ? -1.0 * a : -3.0 * a;
+            cells.emplace_back(static_cast<float>(re), static_cast<float>(im));
+        }
+        return cells;
+    };
+    std::vector<int> perm_cell(2337, 0);
+    {
+        const int s = 4096;
+        const int q = s / 4 - 1;
+        for (int i = 1; i < 2337; ++i) {
+            int v = (5 * perm_cell[static_cast<size_t>(i - 1)] + q) % s;
+            while (v >= 2337) v = (5 * v + q) % s;
+            perm_cell[static_cast<size_t>(i)] = v;
+        }
+    }
+    std::vector<std::complex<float>> superframe_msc_seq;
+    superframe_msc_seq.reserve(7013);
+    for (int f = 0; f < 3; ++f) {
+        const auto encoded = encode_msc_frame(f);
+        for (int i = 0; i < 2337; ++i) {
+            superframe_msc_seq.push_back(
+                encoded[static_cast<size_t>(perm_cell[static_cast<size_t>(i)])]);
+        }
+    }
+    superframe_msc_seq.emplace_back(0.0f, 0.0f);
+    superframe_msc_seq.emplace_back(0.0f, 0.0f);
+    check(superframe_msc_seq.size() == 7013, "DRM MSC transmit sequence length",
+          std::to_string(superframe_msc_seq.size()));
     size_t msc_tx_index = 0;
     for (int f = 0; f < frames; ++f) {
         const int identity = f % 3 == 0 ? 0 : (f % 3 == 1 ? 1 : 2);
@@ -1865,7 +1962,8 @@ void testDrmFacDecode()
                         }
                     }
                     if (is_fac) continue;
-                    bins[static_cast<size_t>((k + 1024) % 1024)] = msc_value(msc_tx_index) * scale;
+                    bins[static_cast<size_t>((k + 1024) % 1024)] =
+                        superframe_msc_seq[msc_tx_index] * scale;
                     ++msc_tx_index;
                 }
             }
@@ -1934,41 +2032,28 @@ void testDrmFacDecode()
               " status=" + drm.status().status);
     const auto& msc = drm.mscInfo();
     bool msc_ok = msc.valid && msc.superframes_decoded >= 1 && msc.frames.size() == 3 &&
-                  msc.cells_per_frame == 2337;
+                  msc.cells_per_frame == 2337 && msc.logical_bits.size() == 3 &&
+                  msc.logical_frames_decoded >= 3;
     if (msc_ok) {
-        int s = 1;
-        while (s < 2337) s <<= 1;
-        const int q = s / 4 - 1;
-        std::vector<int> perm(2337, 0);
-        for (int i = 1; i < 2337; ++i) {
-            int v = (5 * perm[static_cast<size_t>(i - 1)] + q) % s;
-            while (v >= 2337) v = (5 * v + q) % s;
-            perm[static_cast<size_t>(i)] = v;
-        }
-        double dot = 0.0;
-        double act_energy = 0.0;
-        double exp_energy = 0.0;
-        for (size_t f = 0; f < 3; ++f) {
-            for (int i = 0; i < 2337; ++i) {
-                const auto expected = msc_value(f * 2337 + static_cast<size_t>(i));
-                const auto actual = msc.frames[f][static_cast<size_t>(perm[static_cast<size_t>(i)])];
-                dot += static_cast<double>(actual.real()) * expected.real() +
-                       static_cast<double>(actual.imag()) * expected.imag();
-                act_energy += static_cast<double>(
-                    actual.real() * actual.real() + actual.imag() * actual.imag());
-                exp_energy += static_cast<double>(
-                    expected.real() * expected.real() + expected.imag() * expected.imag());
+        for (int f = 0; f < 3 && msc_ok; ++f) {
+            if (msc.logical_bits[static_cast<size_t>(f)].size() != 4662) {
+                msc_ok = false;
+                break;
+            }
+            for (size_t i = 0; i < 4662; ++i) {
+                if (msc.logical_bits[static_cast<size_t>(f)][i] != msc_logical_bit(f, i)) {
+                    msc_ok = false;
+                    break;
+                }
             }
         }
-        const double correlation = dot / std::sqrt(act_energy * exp_energy + 1e-12);
-        if (correlation < 0.95) msc_ok = false;
     }
     check(msc_ok && drm.status().status.find("MSC ok") != std::string::npos,
-          "DRM MSC super-frame cell extraction + cell deinterleaving",
+          "DRM MSC 16-QAM EEP logical frame decode (demap + Viterbi + descramble)",
           "valid=" + std::to_string(msc.valid) +
               " frames=" + std::to_string(msc.frames.size()) +
-              " per_frame=" + std::to_string(msc.cells_per_frame) +
-              " superframes=" + std::to_string(msc.superframes_decoded) +
+              " logical=" + std::to_string(msc.logical_bits.size()) +
+              " logical_decoded=" + std::to_string(msc.logical_frames_decoded) +
               " status=" + drm.status().status);
     // Third super frame carries 16-QAM SDC mode 0 (76-byte data field).
     const size_t second_frames = 3 * 15 * symbol;
@@ -1982,7 +2067,8 @@ void testDrmFacDecode()
               sdc2.crc_errors == 0 && sdc2.afs_index == 5 && has_drm16 &&
               sdc2.entities.size() >= 2 && sdc2.entities[0].type == 0 &&
               sdc2.entities[1].type == 1 && sdc2.entities[1].length == 6 &&
-              drm.mscInfo().superframes_decoded >= 2,
+              drm.mscInfo().superframes_decoded >= 2 &&
+              drm.mscInfo().logical_frames_decoded >= 3,
           "DRM SDC 16-QAM mode 0 decode (2-level rate 1/3 + 2/3 + CRC16)",
           "valid=" + std::to_string(sdc2.valid) +
               " data=" + std::to_string(sdc2.data.size()) +

@@ -297,5 +297,15 @@
   multi-superframe test with a third super-frame carrying 16-QAM SDC
   ("DRM16" label, AFS=5), verifying 76-byte field and entity parsing;
   desktop ctest 2/2 pass, Android debug/release builds + APK smoke pass.
-  Next: DRM30 MSC multilevel demapping/Viterbi + AAC/HE-AAC audio decode;
-  Phase 6 hardware validation still requires human device testing.
+  Next: DRM30 MSC multilevel demapping/Viterbi + AAC/HE-AAC audio decode.
+- 2026-12-30 slot 38: DRM30 Mode B MSC 16-QAM EEP level-0 logical-frame
+  decode: SDC entity type-0 protection-level parsing stored in `DrmSdcInfo`,
+  16-QAM soft demap for 2337-cell multiplex frames, two-level bit
+  deinterleavers (xin=4674, t0=13/t1=21), K=7 Viterbi (rate 1/3 + 2/3,
+  rp=0 12-bit tails), 4662-bit energy-dispersal descramble; `DrmMscInfo`
+  gains `logical_bits`/`logical_frames_decoded`; synthetic transmitter now
+  PRBS-scrambles, 16-QAM encodes, bit-interleaves and cell-interleaves three
+  multiplex frames and verifies all three decoded logical frames bit-exact.
+  Desktop ctest 2/2 pass; Android debug/release builds + APK smoke pass.
+  Next: DRM30 MSC 16-QAM level 1, UEP, 64-QAM + AAC/HE-AAC; Phase 6 hardware
+  validation still requires human device testing.

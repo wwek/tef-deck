@@ -222,4 +222,21 @@
     <string name="settings_guest_banner">Guest read-only mode — tuner settings cannot be modified.</string>
     <string name="badge_guest">Guest</string>
 
+    <!-- Updates & About -->
+    <string name="update_section_title">Updates &amp; About</string>
+    <string name="update_auto_check">Auto-check on startup (24h)</string>
+    <string name="update_check_now">Check for updates</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_available_banner">New version %1$s available</string>
+    <string name="update_up_to_date">Up to date (v%1$s)</string>
+    <string name="update_no_release">No published GitHub release yet.</string>
+    <string name="update_rate_limited">GitHub API rate limit reached. Try again later.</string>
+    <string name="update_network_error">Could not reach GitHub Releases.</string>
+    <string name="update_dialog_title">Update %1$s</string>
+    <string name="update_current_version">Installed: v%1$s</string>
+    <string name="update_no_notes">No release notes provided.</string>
+    <string name="update_action_download">Download</string>
+    <string name="update_action_github">Download on GitHub</string>
+    <string name="update_action_skip">Skip version</string>
+
 </resources>

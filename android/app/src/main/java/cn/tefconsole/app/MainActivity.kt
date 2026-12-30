@@ -83,8 +83,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -159,6 +161,93 @@ class MainActivity : ComponentActivity() {
     private var feedbackMessage by mutableStateOf<String?>(null)
     private var feedbackIsError by mutableStateOf(false)
 
+    // Lightweight GitHub Releases update state.
+    private lateinit var updateManager: UpdateManager
+    private var availableUpdate by mutableStateOf<ReleaseInfo?>(null)
+    private var updateChecking by mutableStateOf(false)
+    private var updateDownloading by mutableStateOf(false)
+    private var updateDownloadProgress by mutableStateOf(0f)
+    private var updateStatusText by mutableStateOf<String?>(null)
+    private var autoCheckUpdates by mutableStateOf(true)
+    private var updateSource by mutableStateOf(UpdateLogic.SOURCE_AUTO)
+    private var updateMirrorTemplate by mutableStateOf("")
+    private var showUpdateDialog by mutableStateOf(false)
+
+    private fun triggerUpdateCheck(manual: Boolean) {
+        if (updateChecking) return
+        updateChecking = true
+        if (manual) {
+            updateStatusText = getString(R.string.update_checking)
+        }
+        lifecycleScope.launch {
+            val outcome = updateManager.checkForUpdates(BuildConfig.VERSION_NAME, manual)
+            updateChecking = false
+            when (outcome) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    availableUpdate = outcome.release
+                    updateStatusText = getString(R.string.update_available_banner, outcome.release.tag)
+                    if (manual) {
+                        showUpdateDialog = true
+                    }
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    availableUpdate = null
+                    if (manual) {
+                        updateStatusText = getString(R.string.update_up_to_date, outcome.currentVersion)
+                    }
+                }
+                is UpdateCheckOutcome.Suppressed -> {
+                    availableUpdate = null
+                }
+                is UpdateCheckOutcome.Error -> {
+                    if (manual) {
+                        updateStatusText = when (outcome.reason) {
+                            UpdateCheckOutcome.ErrorReason.NO_RELEASE -> getString(R.string.update_no_release)
+                            UpdateCheckOutcome.ErrorReason.RATE_LIMITED -> getString(R.string.update_rate_limited)
+                            UpdateCheckOutcome.ErrorReason.BAD_MIRROR -> "Invalid HTTPS mirror template"
+                            UpdateCheckOutcome.ErrorReason.NETWORK -> getString(R.string.update_network_error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerApkDownloadAndInstall(release: ReleaseInfo) {
+        if (updateDownloading) return
+        updateDownloading = true
+        updateDownloadProgress = 0f
+        updateStatusText = getString(R.string.update_checking)
+        lifecycleScope.launch {
+            val res = updateManager.downloadAndVerifyApk(
+                this@MainActivity,
+                release,
+                BuildConfig.VERSION_NAME,
+            ) { p -> updateDownloadProgress = p }
+            updateDownloading = false
+            when (res) {
+                is DownloadApkOutcome.Ready -> {
+                    when (updateManager.launchApkInstaller(this@MainActivity, res.apkFile)) {
+                        InstallLaunchResult.LAUNCHED -> {
+                            showUpdateDialog = false
+                            updateStatusText = null
+                        }
+                        InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION -> {
+                            showFeedback("Allow unknown app installs, then tap Download again.", isError = false)
+                        }
+                        InstallLaunchResult.FAILED -> {
+                            updateManager.openReleaseDownload(this@MainActivity, release)
+                        }
+                    }
+                }
+                is DownloadApkOutcome.Failed -> {
+                    showFeedback(res.reason, isError = true)
+                    updateStatusText = res.reason
+                }
+            }
+        }
+    }
+
     private fun showFeedback(message: String, isError: Boolean = false) {
         feedbackMessage = message
         feedbackIsError = isError
@@ -212,6 +301,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        updateManager = UpdateManager(this)
+        autoCheckUpdates = updateManager.autoCheckEnabled
+        updateSource = updateManager.updateSource
+        updateMirrorTemplate = updateManager.mirrorTemplate
+        if (updateManager.shouldRunAutoCheck()) {
+            triggerUpdateCheck(manual = false)
+        }
         if (!bindService(
                 Intent(this, TefSessionService::class.java),
                 serviceConnection,
@@ -257,12 +353,12 @@ class MainActivity : ComponentActivity() {
 
     private fun registerUsbReceiver() {
         val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(usbPermissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(usbPermissionReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            usbPermissionReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     private fun handleUsbIntent(intent: Intent?) {
@@ -624,6 +720,21 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            // Optional in-app update notification banner (only opens browser on explicit tap).
+            availableUpdate?.let { rel ->
+                FeedbackBanner(
+                    text = stringResource(R.string.update_available_banner, rel.tag),
+                    isError = false,
+                    actionLabel = stringResource(R.string.update_action_download),
+                    onAction = { showUpdateDialog = true },
+                    onDismiss = {
+                        updateManager.skippedVersion = rel.version
+                        availableUpdate = null
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+
             // Protocol connection health banners (AuthFailed / Reconnecting / Guest read-only).
             when {
                 connPhase == "auth_failed" -> {
@@ -787,6 +898,26 @@ class MainActivity : ComponentActivity() {
         }
         if (showLogs) {
             LogDialog(ui = ui, onDismiss = { showLogs = false })
+        }
+        if (showUpdateDialog) {
+            availableUpdate?.let { rel ->
+                UpdateReleaseDialog(
+                    release = rel,
+                    downloading = updateDownloading,
+                    progress = updateDownloadProgress,
+                    onDismiss = { showUpdateDialog = false },
+                    onInstallApk = { triggerApkDownloadAndInstall(rel) },
+                    onOpenBrowser = {
+                        showUpdateDialog = false
+                        updateManager.openReleaseDownload(this@MainActivity, rel)
+                    },
+                    onSkip = {
+                        updateManager.skippedVersion = rel.version
+                        availableUpdate = null
+                        showUpdateDialog = false
+                    },
+                )
+            } ?: run { showUpdateDialog = false }
         }
     }
 
@@ -2319,6 +2450,174 @@ class MainActivity : ComponentActivity() {
                     onClick = onShowLogs,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                DividerLine()
+                Text(
+                    stringResource(R.string.update_section_title),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "TEF Deck v${BuildConfig.VERSION_NAME}",
+                    color = ConsoleColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    Chip(
+                        label = stringResource(R.string.update_auto_check),
+                        selected = autoCheckUpdates,
+                        onClick = {
+                            autoCheckUpdates = !autoCheckUpdates
+                            updateManager.autoCheckEnabled = autoCheckUpdates
+                        },
+                    )
+                    listOf(
+                        UpdateLogic.SOURCE_AUTO to "Auto",
+                        UpdateLogic.SOURCE_GITHUB_ONLY to "GitHub",
+                        UpdateLogic.SOURCE_MIRROR_ONLY to "Mirror",
+                    ).forEach { (src, lbl) ->
+                        Chip(
+                            label = lbl,
+                            selected = updateSource == src,
+                            onClick = {
+                                updateSource = src
+                                updateManager.updateSource = src
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = updateMirrorTemplate,
+                    onValueChange = { v ->
+                        updateMirrorTemplate = v
+                        updateManager.mirrorTemplate = v
+                    },
+                    label = { Text("HTTPS Mirror ({url} / {urlenc})") },
+                    colors = consoleTextFieldColors(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryButton(
+                        text = stringResource(if (updateChecking) R.string.update_checking else R.string.update_check_now),
+                        enabled = !updateChecking,
+                        onClick = { triggerUpdateCheck(manual = true) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    availableUpdate?.let { rel ->
+                        AccentButton(
+                            text = stringResource(R.string.update_action_download),
+                            onClick = {
+                                onDismiss()
+                                showUpdateDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            height = 42.dp,
+                        )
+                    }
+                }
+                updateStatusText?.let { status ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        status,
+                        color = if (availableUpdate != null) ConsoleColors.Accent else ConsoleColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun UpdateReleaseDialog(
+        release: ReleaseInfo,
+        downloading: Boolean,
+        progress: Float,
+        onDismiss: () -> Unit,
+        onInstallApk: () -> Unit,
+        onOpenBrowser: () -> Unit,
+        onSkip: () -> Unit,
+    ) {
+        val canDirectInstall = release.apkName.isNotEmpty() &&
+            (release.sumsUrl.isNotEmpty() || release.digest.isNotEmpty())
+        DialogFrame(
+            title = stringResource(R.string.update_dialog_title, release.tag),
+            onDismiss = onDismiss,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    stringResource(R.string.update_current_version, BuildConfig.VERSION_NAME),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    release.notes.ifBlank { stringResource(R.string.update_no_notes) },
+                    color = ConsoleColors.TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 80.dp, max = 260.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ConsoleColors.Inset)
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+                if (downloading) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        String.format(Locale.US, "Downloading & verifying SHA-256… %d%%", (progress * 100f).toInt()),
+                        color = ConsoleColors.Accent,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                if (canDirectInstall) {
+                    AccentButton(
+                        text = if (downloading) stringResource(R.string.update_checking)
+                        else "${stringResource(R.string.update_action_download)} (SHA-256)",
+                        enabled = !downloading,
+                        onClick = onInstallApk,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SecondaryButton(
+                        text = stringResource(R.string.update_action_skip),
+                        enabled = !downloading,
+                        onClick = onSkip,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryButton(
+                        text = stringResource(R.string.update_action_github),
+                        enabled = !downloading,
+                        onClick = onOpenBrowser,
+                        selected = !canDirectInstall,
+                        modifier = Modifier.weight(1.3f),
+                    )
+                }
             }
         }
     }

@@ -4,6 +4,7 @@
 #include "tefconsole/engine/console_engine.h"
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/engine/update_checker.h"
 
 #include <SDL.h>
 
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +37,7 @@ private:
     void drawUi();
     void drawToolbar();
     void drawConnectionBanner();
+    void drawUpdateBanner();
     void drawHeroDeck();
     void drawFavoritesPanel();
     void drawReceiverControlsPanel();
@@ -51,6 +54,8 @@ private:
     void applyFavorite(const engine::FavoriteItem& item);
     void saveFavorites();
     void saveServerProfiles();
+    void startUpdateCheck(bool manual);
+    static void openReleaseUrl(const std::string& url);
     void enqueueConnTask(std::function<void()> task);
     void stopConnWorker();
     void connectSelectedServer();
@@ -258,6 +263,21 @@ private:
     int fav_filter_index_ = 0;
     bool fav_add_expanded_ = false;
     char fav_name_[128] = {};
+
+    // In-app GitHub release update check state (shared with async worker thread).
+    struct UpdateAsyncState {
+        std::mutex mutex;
+        bool checking = false;
+        bool available = false;
+        bool banner_dismissed = false;
+        engine::ReleaseInfo release;
+        std::string status_en;
+        std::string status_zh;
+    };
+    engine::UpdatePrefs update_prefs_;
+    char update_mirror_buf_[400] = {};
+    std::shared_ptr<UpdateAsyncState> update_state_ = std::make_shared<UpdateAsyncState>();
+    std::thread update_thread_;
     char fav_new_category_[64] = {};
     unsigned int image_texture_ = 0;
     uint32_t texture_key_id_ = 0;

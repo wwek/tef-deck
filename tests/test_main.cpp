@@ -8,6 +8,7 @@
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
 #include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/engine/update_checker.h"
 #include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
@@ -4033,6 +4034,160 @@ void testUtf8Sanitization()
           "utf8ToUtf16 maps NUL/invalid/overlong/surrogate/truncated bytes to U+FFFD");
 }
 
+void testUpdateChecker()
+{
+    // Semantic version comparisons (stable, beta, rc, prefixes, invalid input).
+    check(engine::compareSemVer("v0.2.0", "0.1.9") > 0, "SemVer v0.2.0 > 0.1.9");
+    check(engine::compareSemVer("0.2.0", "v0.2.0") == 0, "SemVer 0.2.0 == v0.2.0");
+    check(engine::compareSemVer("0.2.0", "0.2.0-beta.2") > 0, "SemVer stable > beta");
+    check(engine::compareSemVer("0.2.0-beta.2", "0.2.0-beta.1") > 0,
+          "SemVer beta.2 > beta.1");
+    check(engine::compareSemVer("0.2.0-beta.10", "0.2.0-beta.2") > 0,
+          "SemVer beta.10 > beta.2 numeric");
+    check(engine::compareSemVer("0.2.0-rc.1", "0.2.0-beta.9") > 0,
+          "SemVer rc > beta");
+    check(engine::compareSemVer("0.2.0", "0.2.0-debug") == 0,
+          "SemVer ignores -debug build suffix");
+    check(engine::compareSemVer("0.1.0", "not-a-version") > 0,
+          "SemVer valid version > garbage");
+    check(engine::compareSemVer("garbage", "") == 0,
+          "SemVer two invalid strings safely compare equal");
+    check(!engine::parseSemVer("1.2.3.4").valid, "SemVer rejects 4-part version");
+
+    // Official release URL whitelist.
+    check(engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v0.2.0"),
+          "Accepts official GitHub release tag URL");
+    check(engine::isOfficialReleaseUrl(
+              "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-macos-arm64.zip"),
+          "Accepts official GitHub release asset URL");
+    check(!engine::isOfficialReleaseUrl("https://evil.example/wwek/tef-deck/releases/v0.2.0"),
+          "Rejects non-GitHub URL");
+    check(!engine::isOfficialReleaseUrl("http://github.com/wwek/tef-deck/releases/tag/v0.2.0"),
+          "Rejects insecure HTTP URL");
+    check(!engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v1;rm"),
+          "Rejects URL with suspicious characters"); // semicolon allowed or rejected check below
+    check(!engine::isOfficialReleaseUrl("https://github.com/wwek/tef-deck/releases/tag/v1 \"x"),
+          "Rejects URL with spaces or quotes");
+
+    // Platform asset selection & fallback to html_url.
+    const std::string sample_json = R"({
+        "tag_name": "v0.2.0",
+        "draft": false,
+        "prerelease": false,
+        "html_url": "https://github.com/wwek/tef-deck/releases/tag/v0.2.0",
+        "body": "Release notes here",
+        "assets": [
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/wwek/tef-deck/releases/download/v0.2.0/SHA256SUMS.txt", "size": 512},
+            {"name": "tef-deck-0.2.0-macos-arm64.zip", "browser_download_url": "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-macos-arm64.zip", "size": 2000000},
+            {"name": "tef-deck-0.2.0-windows-x64.zip", "browser_download_url": "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-windows-x64.zip", "size": 3000000},
+            {"name": "tef-deck-0.2.0-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-linux-x86_64.tar.gz", "size": 2500000},
+            {"name": "tef-deck-0.2.0-android-arm64-v8a.apk", "browser_download_url": "https://github.com/wwek/tef-deck/releases/download/v0.2.0/tef-deck-0.2.0-android-arm64-v8a.apk", "size": 9000000},
+            {"name": "evil.dmg", "browser_download_url": "https://evil.example/evil.dmg", "size": 100}
+        ]
+    })";
+
+    engine::ReleaseInfo mac_rel, win_rel, lin_rel, and_rel;
+    check(engine::parseLatestReleaseJson(sample_json, engine::TargetPlatform::MacOS, &mac_rel) &&
+              mac_rel.asset_name == "tef-deck-0.2.0-macos-arm64.zip",
+          "Selects macOS asset and ignores untrusted host");
+    check(engine::parseLatestReleaseJson(sample_json, engine::TargetPlatform::Windows, &win_rel) &&
+              win_rel.asset_name == "tef-deck-0.2.0-windows-x64.zip",
+          "Selects Windows asset");
+    check(engine::parseLatestReleaseJson(sample_json, engine::TargetPlatform::Linux, &lin_rel) &&
+              lin_rel.asset_name == "tef-deck-0.2.0-linux-x86_64.tar.gz",
+          "Selects Linux asset");
+    check(engine::parseLatestReleaseJson(sample_json, engine::TargetPlatform::Android, &and_rel) &&
+              and_rel.asset_name == "tef-deck-0.2.0-android-arm64-v8a.apk",
+          "Selects Android APK asset");
+
+    // Fallback to html_url when no matching platform asset exists.
+    const std::string no_assets_json = R"({
+        "tag_name": "v0.3.0",
+        "draft": false,
+        "html_url": "https://github.com/wwek/tef-deck/releases/tag/v0.3.0",
+        "assets": []
+    })";
+    engine::ReleaseInfo fb_rel;
+    check(engine::parseLatestReleaseJson(no_assets_json, engine::TargetPlatform::MacOS, &fb_rel) &&
+              fb_rel.asset_name.empty() &&
+              fb_rel.download_url == "https://github.com/wwek/tef-deck/releases/tag/v0.3.0",
+          "Falls back to html_url when no matching asset");
+
+    // Rejects draft and malformed JSON.
+    check(!engine::parseLatestReleaseJson(R"({"tag_name":"v0.9.0","draft":true})",
+                                          engine::TargetPlatform::MacOS, &fb_rel),
+          "Rejects draft release");
+    check(!engine::parseLatestReleaseJson("not-json", engine::TargetPlatform::MacOS, &fb_rel),
+          "Rejects invalid JSON");
+
+    // 24h throttle & skipped_version policy.
+    engine::UpdatePrefs prefs;
+    prefs.auto_check_updates = true;
+    prefs.last_check_epoch = 100000;
+    check(!engine::shouldAutoCheckUpdates(prefs, 100000 + 3600),
+          "24h throttle blocks auto-check within 1 hour");
+    check(engine::shouldAutoCheckUpdates(prefs, 100000 + 86400),
+          "24h throttle allows auto-check at 24 hours");
+    prefs.auto_check_updates = false;
+    check(!engine::shouldAutoCheckUpdates(prefs, 100000 + 200000),
+          "Disabled auto_check_updates never triggers auto-check");
+
+    prefs.auto_check_updates = true;
+    prefs.skipped_version = "0.2.0";
+    check(!engine::shouldNotifyUpdate("0.1.0", mac_rel, prefs, false),
+          "Auto-check honors skipped_version");
+    check(engine::shouldNotifyUpdate("0.1.0", mac_rel, prefs, true),
+          "Manual check surfaces skipped_version when newer");
+    check(!engine::shouldNotifyUpdate("0.2.0", mac_rel, prefs, true),
+          "Does not notify when already on same version");
+
+    // Mirror template ({url}, {urlenc}, base append) & HTTPS enforcement.
+    const std::string official_api = engine::kLatestReleaseApiUrl;
+    check(engine::isOfficialReleaseUrl(official_api), "Accepts official GitHub API URL");
+    check(engine::buildMirrorUrl("https://mirror.example/{url}", official_api) ==
+              ("https://mirror.example/" + official_api),
+          "Mirror {url} template substitutes official URL");
+    check(engine::buildMirrorUrl("https://mirror.example/proxy", official_api) ==
+              ("https://mirror.example/proxy/" + official_api),
+          "Mirror base URL appends official URL");
+    const std::string enc =
+        engine::buildMirrorUrl("https://mirror.example/get?u={urlenc}", official_api);
+    check(enc.rfind("https://mirror.example/get?u=https%3A%2F%2Fapi.github.com", 0) == 0,
+          "Mirror {urlenc} template percent-encodes official URL");
+    check(engine::buildMirrorUrl("http://mirror.example/{url}", official_api).empty(),
+          "Mirror rejects non-HTTPS template");
+    check(engine::buildMirrorUrl("https://mirror.example/{url}", "https://evil.example/x").empty(),
+          "Mirror rejects non-official target URL");
+
+    // SHA-256 vector, SHA256SUMS.txt parsing & digest conflict detection.
+    const std::string abc_sha =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    check(engine::sha256Hex("abc") == abc_sha, "SHA-256 matches FIPS 180-4 test vector");
+    const std::string h1(64, 'a');
+    const std::string h2(64, 'B');
+    const std::string sums =
+        h1 + "  tef-deck-0.2.0-macos-arm64.zip\r\n" + h2 + " *other.zip\n" +
+        std::string(63, 'c') + "  short.bin\n";
+    check(engine::checksumForAsset(sums, "tef-deck-0.2.0-macos-arm64.zip") == h1,
+          "checksumForAsset parses standard two-space SHA256SUMS entry");
+    check(engine::checksumForAsset(sums, "other.zip") == std::string(64, 'b'),
+          "checksumForAsset parses binary-mode *filename and lowercases hex");
+    check(engine::checksumForAsset(sums, "short.bin").empty() &&
+              engine::checksumForAsset(sums, "macos-arm64.zip").empty(),
+          "checksumForAsset rejects short hash and partial filename match");
+    std::string resolved;
+    check(engine::resolveExpectedChecksum(sums, "tef-deck-0.2.0-macos-arm64.zip",
+                                          "sha256:" + h1, &resolved) &&
+              resolved == h1,
+          "resolveExpectedChecksum accepts matching SHA256SUMS and API digest");
+    check(!engine::resolveExpectedChecksum(sums, "tef-deck-0.2.0-macos-arm64.zip",
+                                           "sha256:" + std::string(64, 'd'), &resolved),
+          "resolveExpectedChecksum refuses conflicting SHA256SUMS and API digest");
+    check(mac_rel.sha256sums_url ==
+              "https://github.com/wwek/tef-deck/releases/download/v0.2.0/SHA256SUMS.txt",
+          "parseLatestReleaseJson extracts official SHA256SUMS.txt URL");
+}
+
 } // namespace
 
 int main()
@@ -4041,6 +4196,7 @@ int main()
     testProtocolParsing();
     testSha1AndXdrTcpProtocol();
     testUtf8Sanitization();
+    testUpdateChecker();
     testServerProfileStore();
 #ifndef _WIN32
     testXdrTcpMockServerScenarios();

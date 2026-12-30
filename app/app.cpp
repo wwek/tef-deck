@@ -25,6 +25,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace tefconsole::app {
 namespace {
 
@@ -831,6 +841,15 @@ bool DesktopApp::init(const char* title, int width, int height)
             }
         }
     });
+
+    // Throttled (24h) silent startup update check against GitHub Releases.
+    const int64_t now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+    if (engine::shouldAutoCheckUpdates(update_prefs_, now_epoch)) {
+        startUpdateCheck(false);
+    }
+
     return true;
 }
 
@@ -884,6 +903,11 @@ void DesktopApp::refreshSerialPorts()
 
 void DesktopApp::shutdown()
 {
+    if (update_thread_.joinable()) {
+        // Detach if an async HTTPS check is still in-flight so window close never stalls;
+        // the worker only touches the ref-counted UpdateAsyncState.
+        update_thread_.detach();
+    }
     engine_.radio().requestStop();
     stopConnWorker();
     engine_.radio().disconnect();
@@ -944,6 +968,24 @@ void DesktopApp::loadUiPrefs()
             if (endp != nullptr && *endp == '\0' && std::isfinite(v)) {
                 ui_scale_ = static_cast<float>(std::clamp(v, 0.85, 1.5));
             }
+        } else if (key == "auto_check_updates") {
+            update_prefs_.auto_check_updates = (value != "0" && value != "false");
+        } else if (key == "last_update_check") {
+            char* endp = nullptr;
+            const long long v = std::strtoll(value.c_str(), &endp, 10);
+            if (endp != nullptr && *endp == '\0' && v >= 0) {
+                update_prefs_.last_check_epoch = static_cast<int64_t>(v);
+            }
+        } else if (key == "skipped_version") {
+            update_prefs_.skipped_version = engine::normalizeVersionString(value);
+        } else if (key == "update_source") {
+            const int src = std::atoi(value.c_str());
+            if (src == 1) update_prefs_.update_source = engine::UpdateSource::GitHubOnly;
+            else if (src == 2) update_prefs_.update_source = engine::UpdateSource::MirrorOnly;
+            else update_prefs_.update_source = engine::UpdateSource::Auto;
+        } else if (key == "update_mirror") {
+            update_prefs_.mirror_template = value;
+            std::snprintf(update_mirror_buf_, sizeof(update_mirror_buf_), "%s", value.c_str());
         }
     }
 }
@@ -958,6 +1000,111 @@ void DesktopApp::saveUiPrefs()
     out << "theme=" << (ui_light_ ? "light" : "dark") << "\n";
     out << "conn_mode=" << (conn_mode_ == 1 ? "tcp" : "serial") << "\n";
     out << "scale=" << ui_scale_ << "\n";
+    out << "auto_check_updates=" << (update_prefs_.auto_check_updates ? "1" : "0") << "\n";
+    out << "last_update_check=" << update_prefs_.last_check_epoch << "\n";
+    out << "skipped_version=" << update_prefs_.skipped_version << "\n";
+    out << "update_source=" << static_cast<int>(update_prefs_.update_source) << "\n";
+    out << "update_mirror=" << update_prefs_.mirror_template << "\n";
+}
+
+void DesktopApp::openReleaseUrl(const std::string& url)
+{
+    if (!engine::isOfficialReleaseUrl(url)) {
+        return;
+    }
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        char cmd[] = "open";
+        std::string u = url;
+        char* argv[] = {cmd, u.data(), nullptr};
+        ::execvp("open", argv);
+        ::_exit(127);
+    }
+#else
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        char cmd[] = "xdg-open";
+        std::string u = url;
+        char* argv[] = {cmd, u.data(), nullptr};
+        ::execvp("xdg-open", argv);
+        ::_exit(127);
+    }
+#endif
+}
+
+void DesktopApp::startUpdateCheck(bool manual)
+{
+    {
+        std::lock_guard<std::mutex> lock(update_state_->mutex);
+        if (update_state_->checking) {
+            return;
+        }
+        update_state_->checking = true;
+        if (manual) {
+            update_state_->status_en = "Checking for updates...";
+            update_state_->status_zh = "正在检查更新...";
+        }
+    }
+    if (update_thread_.joinable()) {
+        update_thread_.join();
+    }
+
+    const int64_t now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+    update_prefs_.last_check_epoch = now_epoch;
+    saveUiPrefs();
+
+    auto shared = update_state_;
+    const engine::UpdatePrefs prefs_copy = update_prefs_;
+    const std::string cur_ver = engine::appVersionString();
+    const engine::TargetPlatform platform = engine::currentHostPlatform();
+
+    update_thread_ = std::thread([shared, prefs_copy, cur_ver, platform, manual]() {
+        std::string body;
+        std::string err;
+        const bool ok = engine::fetchLatestReleaseJson(cur_ver, prefs_copy, &body, &err);
+        engine::ReleaseInfo rel;
+        const bool parsed = ok && engine::parseLatestReleaseJson(body, platform, &rel);
+
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->checking = false;
+        if (!ok) {
+            if (manual) {
+                shared->status_en = "Update check failed: " + (err.empty() ? "network error" : err);
+                shared->status_zh = "检查更新失败：" + (err.empty() ? "网络错误" : err);
+            }
+            return;
+        }
+        if (!parsed) {
+            if (manual) {
+                shared->status_en = "No valid release found.";
+                shared->status_zh = "暂无可用发布版本。";
+            }
+            return;
+        }
+
+        shared->release = rel;
+        if (engine::shouldNotifyUpdate(cur_ver, rel, prefs_copy, manual)) {
+            shared->available = true;
+            shared->banner_dismissed = false;
+            shared->status_en = "New version " + rel.tag + " available!";
+            shared->status_zh = "发现新版本 " + rel.tag + "！";
+        } else if (engine::compareSemVer(rel.version, cur_ver) <= 0) {
+            shared->available = false;
+            if (manual) {
+                shared->status_en = "You are up to date (v" + cur_ver + ").";
+                shared->status_zh = "当前已是最新版本（v" + cur_ver + "）。";
+            }
+        } else if (manual) {
+            shared->available = true;
+            shared->status_en = "New version " + rel.tag + " available!";
+            shared->status_zh = "发现新版本 " + rel.tag + "！";
+        }
+    });
 }
 
 void DesktopApp::applyUiStyle()
@@ -3779,20 +3926,121 @@ void DesktopApp::drawServerManagerModal()
     ImGui::EndPopup();
 }
 
+void DesktopApp::drawUpdateBanner()
+{
+    bool show = false;
+    engine::ReleaseInfo rel;
+    {
+        std::lock_guard<std::mutex> lock(update_state_->mutex);
+        show = update_state_->available && !update_state_->banner_dismissed;
+        rel = update_state_->release;
+    }
+    if (!show) {
+        return;
+    }
+    const ThemePalette pal = makePalette(ui_light_);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.accent_soft);
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.accent);
+    ImGui::BeginChild("update_banner", ImVec2(0, ImGui::GetFrameHeight() + 10.0f),
+                      ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(pal.accent, "%s %s",
+                       tr("New version available:", "发现新版本："), rel.tag.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Download Update", "下载更新"))) {
+        openReleaseUrl(rel.download_url.empty() ? rel.html_url : rel.download_url);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Skip This Version", "跳过此版本"))) {
+        update_prefs_.skipped_version = rel.version;
+        saveUiPrefs();
+        std::lock_guard<std::mutex> lock(update_state_->mutex);
+        update_state_->banner_dismissed = true;
+        update_state_->available = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("x##dismiss_upd")) {
+        std::lock_guard<std::mutex> lock(update_state_->mutex);
+        update_state_->banner_dismissed = true;
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
 void DesktopApp::drawAboutModal()
 {
     const ThemePalette pal = makePalette(ui_light_);
     if (about_open_requested_) {
-        ImGui::OpenPopup("About TEF668X Console");
+        ImGui::OpenPopup("About TEF Deck");
         about_open_requested_ = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(540.0f * ui_scale_, 0.0f), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("About TEF668X Console", nullptr,
+    ImGui::SetNextWindowSize(ImVec2(560.0f * ui_scale_, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("About TEF Deck", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextColored(pal.accent, "TEF668X Console  v0.2");
+        const std::string ver = engine::appVersionString();
+        ImGui::TextColored(pal.accent, "TEF Deck  v%s", ver.c_str());
         ImGui::TextColored(pal.text_secondary, "%s",
                            tr("Precision Receiver Console · USB/Serial & XDR TCP",
                               "精密无线电控制台 · 支持本地串口/USB 与 XDR TCP 网络"));
+        ImGui::Separator();
+
+        // Update section
+        bool checking = false;
+        bool available = false;
+        engine::ReleaseInfo rel;
+        std::string status_txt;
+        {
+            std::lock_guard<std::mutex> lock(update_state_->mutex);
+            checking = update_state_->checking;
+            available = update_state_->available;
+            rel = update_state_->release;
+            status_txt = ui_chinese_ ? update_state_->status_zh : update_state_->status_en;
+        }
+        ImGui::TextColored(pal.text_secondary, "%s", tr("UPDATES", "版本更新"));
+        if (ImGui::Checkbox(tr("Auto-check for updates on startup (24h)", "启动时自动检查更新（每 24 小时）"),
+                            &update_prefs_.auto_check_updates)) {
+            saveUiPrefs();
+        }
+        int src_idx = static_cast<int>(update_prefs_.update_source);
+        const char* src_items[] = {
+            tr("Auto (GitHub -> Mirror fallback)", "自动（GitHub 优先，失败回退镜像）"),
+            tr("GitHub Only", "仅直连 GitHub"),
+            tr("HTTPS Mirror Only", "仅通过 HTTPS 镜像"),
+        };
+        ImGui::SetNextItemWidth(260.0f * ui_scale_);
+        if (ImGui::Combo(tr("Source", "更新源"), &src_idx, src_items, 3)) {
+            update_prefs_.update_source = static_cast<engine::UpdateSource>(src_idx);
+            saveUiPrefs();
+        }
+        ImGui::SetNextItemWidth(340.0f * ui_scale_);
+        if (ImGui::InputTextWithHint(tr("Mirror", "镜像模板"),
+                                     "https://mirror.example/{url}",
+                                     update_mirror_buf_, sizeof(update_mirror_buf_))) {
+            update_prefs_.mirror_template = update_mirror_buf_;
+            saveUiPrefs();
+        }
+        ImGui::BeginDisabled(checking);
+        if (ImGui::Button(checking ? tr("Checking...", "检查中...") : tr("Check for Updates", "检查更新"))) {
+            startUpdateCheck(true);
+        }
+        ImGui::EndDisabled();
+        if (available && !rel.tag.empty()) {
+            ImGui::SameLine();
+            if (primaryButton(tr("Download Update", "下载更新"), pal)) {
+                openReleaseUrl(rel.download_url.empty() ? rel.html_url : rel.download_url);
+            }
+        }
+        if (!status_txt.empty()) {
+            ImGui::TextColored(available ? pal.accent : pal.text_secondary, "%s",
+                               status_txt.c_str());
+        }
+        if (available && !rel.notes.empty()) {
+            ImGui::BeginChild("update_notes_box", ImVec2(0, 96.0f * ui_scale_),
+                              ImGuiChildFlags_Border);
+            ImGui::TextWrapped("%s", rel.notes.c_str());
+            ImGui::EndChild();
+        }
+
         ImGui::Separator();
         ImGui::TextColored(pal.text_secondary, "%s", tr("KEYBOARD SHORTCUTS", "快捷键"));
         if (ImGui::BeginTable("shortcuts_tbl", 2, ImGuiTableFlags_SizingStretchSame)) {
@@ -3837,6 +4085,7 @@ void DesktopApp::drawUi()
 
     drawToolbar();
     drawConnectionBanner();
+    drawUpdateBanner();
     drawHeroDeck();
 
     const float left_w = std::clamp(io.DisplaySize.x * 0.22f, 240.0f, 310.0f * ui_scale_);

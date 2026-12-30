@@ -221,4 +221,21 @@
     <string name="settings_guest_banner">ゲスト読み取り専用 — 設定は変更できません。</string>
     <string name="badge_guest">ゲスト</string>
 
+    <!-- 更新と情報 -->
+    <string name="update_section_title">アップデートと情報</string>
+    <string name="update_auto_check">起動時に自動確認（24時間）</string>
+    <string name="update_check_now">更新を確認</string>
+    <string name="update_checking">確認中…</string>
+    <string name="update_available_banner">新しいバージョン %1$s が利用可能です</string>
+    <string name="update_up_to_date">最新バージョンです（v%1$s）</string>
+    <string name="update_no_release">公開済みの GitHub リリースはありません。</string>
+    <string name="update_rate_limited">GitHub API のレート制限に達しました。</string>
+    <string name="update_network_error">GitHub Releases に接続できませんでした。</string>
+    <string name="update_dialog_title">アップデート %1$s</string>
+    <string name="update_current_version">現在: v%1$s</string>
+    <string name="update_no_notes">リリースノートはありません。</string>
+    <string name="update_action_download">ダウンロード</string>
+    <string name="update_action_github">GitHub でダウンロード</string>
+    <string name="update_action_skip">スキップ</string>
+
 </resources>

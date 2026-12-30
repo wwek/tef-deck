@@ -11,6 +11,7 @@ endif()
 
 option(TEF_CONSOLE_BUILD_DESKTOP "Build the Dear ImGui + SDL2 desktop app" ON)
 option(TEF_CONSOLE_BUILD_TESTS "Build host unit tests" ON)
+set(TEF_DECK_VERSION "${PROJECT_VERSION}" CACHE STRING "Application display version")
 
 find_package(Threads REQUIRED)
 
@@ -39,6 +40,7 @@ add_library(tef_console_core STATIC
     core/src/engine/favorites.cpp
     core/src/engine/server_profiles.cpp
     core/src/engine/operating_mode.cpp
+    core/src/engine/update_checker.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
     core/src/audio/audio_pipeline.cpp
@@ -56,7 +58,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_FLAGS "-w")
     set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES COMPILE_FLAGS "-w" COMPILE_DEFINITIONS "FT8_LIB_SILENT")
 endif()
-target_compile_definitions(tef_console_core PUBLIC NOMINMAX)
+target_compile_definitions(tef_console_core PUBLIC NOMINMAX TEF_DECK_VERSION="${TEF_DECK_VERSION}")
 target_link_libraries(tef_console_core PUBLIC Threads::Threads)
 if(APPLE)
     target_link_libraries(tef_console_core PUBLIC
@@ -65,7 +67,7 @@ if(APPLE)
         "-framework AudioToolbox"
     )
 elseif(WIN32)
-    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm ws2_32)
+    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm ws2_32 winhttp shell32)
 else()
     target_link_libraries(tef_console_core PUBLIC ${CMAKE_DL_LIBS} m)
 endif()

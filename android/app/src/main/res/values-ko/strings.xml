@@ -221,4 +221,21 @@
     <string name="settings_guest_banner">게스트 읽기 전용 — 튜너 설정을 변경할 수 없습니다.</string>
     <string name="badge_guest">게스트</string>
 
+    <!-- 업데이트 및 정보 -->
+    <string name="update_section_title">업데이트 및 정보</string>
+    <string name="update_auto_check">시작 시 자동 확인 (24시간)</string>
+    <string name="update_check_now">업데이트 확인</string>
+    <string name="update_checking">확인 중…</string>
+    <string name="update_available_banner">새 버전 %1$s 사용 가능</string>
+    <string name="update_up_to_date">최신 버전입니다 (v%1$s)</string>
+    <string name="update_no_release">게시된 GitHub 릴리스가 없습니다.</string>
+    <string name="update_rate_limited">GitHub API 요청 한도에 도달했습니다.</string>
+    <string name="update_network_error">GitHub Releases에 연결할 수 없습니다.</string>
+    <string name="update_dialog_title">업데이트 %1$s</string>
+    <string name="update_current_version">현재 버전: v%1$s</string>
+    <string name="update_no_notes">릴리스 노트가 없습니다.</string>
+    <string name="update_action_download">다운로드</string>
+    <string name="update_action_github">GitHub에서 다운로드</string>
+    <string name="update_action_skip">건너뛰기</string>
+
 </resources>

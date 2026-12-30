@@ -21,6 +21,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
@@ -849,6 +850,7 @@ class TefSessionService : Service() {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun foregroundTypes(): Int {
         var types = 0
         if (usbSession != null) {
@@ -857,7 +859,7 @@ class TefSessionService : Service() {
         if (tcpActive) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
-        if (audioCapture != null) {
+        if (audioCapture != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         if (types == 0) {

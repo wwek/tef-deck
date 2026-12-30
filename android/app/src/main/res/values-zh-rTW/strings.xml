@@ -221,4 +221,21 @@
     <string name="settings_guest_banner">訪客唯讀模式 — 無法修改遠端調諧器設定。</string>
     <string name="badge_guest">訪客</string>
 
+    <!-- 更新與關於 -->
+    <string name="update_section_title">更新與關於</string>
+    <string name="update_auto_check">啟動時自動檢查更新（24 小時）</string>
+    <string name="update_check_now">檢查更新</string>
+    <string name="update_checking">檢查中…</string>
+    <string name="update_available_banner">發現新版本 %1$s</string>
+    <string name="update_up_to_date">目前已是最新版本（v%1$s）</string>
+    <string name="update_no_release">GitHub 尚無已發布版本。</string>
+    <string name="update_rate_limited">GitHub API 速率受限，請稍後再試。</string>
+    <string name="update_network_error">無法連線至 GitHub Releases。</string>
+    <string name="update_dialog_title">發現更新 %1$s</string>
+    <string name="update_current_version">目前版本：v%1$s</string>
+    <string name="update_no_notes">暫無版本說明。</string>
+    <string name="update_action_download">下載</string>
+    <string name="update_action_github">前往 GitHub 下載</string>
+    <string name="update_action_skip">略過此版本</string>
+
 </resources>

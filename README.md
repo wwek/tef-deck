@@ -2,23 +2,27 @@
 
 # TEF Deck
 
-**Precision Cross-Platform Console for NXP TEF6686 / TEF6687 / TEF6688 / TEF6689 (TEF668x) DSP Radio Tuners**
+**Precision Cross-Platform Console for TEF6686 / TEF668x + ESP32 DSP Radio Tuners (USB Serial & XDR-GTK TCP)**
 
-**English** | [简体中文](README_zh.md)
+**English** | [简体中文](README_zh.md) | [繁體中文](README_zh-Hant.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 
 [![CI](https://github.com/wwek/tef-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/wwek/tef-deck/actions/workflows/ci.yml)
-![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-0ea5e9?style=flat)
+![Status](https://img.shields.io/badge/Status-Early%20Preview%20%2F%20Active%20Development-f59e0b?style=flat)
+![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android%207.0%2B-0ea5e9?style=flat)
 ![Protocol](https://img.shields.io/badge/Protocol-XDR--GTK%20TCP%20%7C%20FMDX%20%7C%20USB%20CDC%2FUAC-10b981?style=flat)
 ![Stack](https://img.shields.io/badge/Stack-C%2B%2B17%20%7C%20Dear%20ImGui%20%7C%20Jetpack%20Compose-6366f1?style=flat)
-[![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-*One shared C++17 DSP & protocol engine powering a native desktop workbench, an Android mobile/tablet app, and a headless CLI.*
+*One shared C++17 DSP & protocol engine powering a native desktop workbench, an Android 7.0+ (API 24+) mobile/tablet app, and a headless CLI.*
 
 <br />
 
 <img src="docs/screenshots/desktop-dark.png" alt="TEF Deck Desktop Workbench (Dark)" width="96%" />
 
 </div>
+
+> [!NOTE]
+> **Early Preview / Active Development** — TEF Deck is still in active early development and not yet feature-frozen or production-mature. Certain tuner hardware variants, remote server edge cases, and decoders are continuously being refined. Real-world hardware testing, bug reports, and Pull Requests are warmly welcome!
 
 ---
 
@@ -41,7 +45,7 @@
   <tr>
     <td width="27%" align="center">
       <img src="docs/screenshots/android-main.png" alt="Android Phone Console" width="100%" /><br />
-      <sub><b>Android Phone</b> · One-Hand Thumb Dock &amp; 24-Seg dBf S-Meter</sub>
+      <sub><b>Android Phone (7.0+)</b> · One-Hand Thumb Dock &amp; 24-Seg dBf S-Meter</sub>
     </td>
     <td width="27%" align="center">
       <img src="docs/screenshots/android-connection-hub.png" alt="Android Connection Hub" width="100%" /><br />
@@ -56,9 +60,17 @@
 
 ---
 
+## Installation & Updates
+
+- **Prebuilt Binaries**: Download packages for **macOS (arm64)**, **Windows (x64)**, **Linux (x86_64)**, and **Android 7.0+ (`arm64-v8a` APK)** plus `SHA256SUMS.txt` from [GitHub Releases](https://github.com/wwek/tef-deck/releases).
+- **In-App Update Checker**: Both Desktop and Android include a zero-dependency GitHub Releases check (24-hour throttled auto-check, **Skip this version**, manual **Check for Updates**, and official URL whitelist).
+- **Release Process**: Pushing a semantic version tag (`v0.1.0` for stable, `v0.1.0-beta.1` auto-marked as Pre-release) triggers `.github/workflows/release.yml` to build all 4 platforms and generate `SHA256SUMS.txt`. See [docs/INSTALL.md](docs/INSTALL.md).
+
+---
+
 ## Feature Highlights
 
-| Capability | Desktop (`macOS / Windows / Linux`) | Android (`Phone / Tablet`) | Headless CLI |
+| Capability | Desktop (`macOS / Windows / Linux`) | Android (`7.0+ / API 24–35`) | Headless CLI |
 | :--- | :---: | :---: | :---: |
 | **Local USB CDC / Serial (`115200 8N1`)** | ✅ | ✅ (USB OTG Host) | ✅ |
 | **XDR-GTK / xdrd TCP (`SHA-1`, `a0`/`a1`, `o<a,g>`)** | ✅ | ✅ (`Keystore AES-256-GCM`) | — |
@@ -69,8 +81,8 @@
 | **Band Scan (`Zoom / Pan / Max-Hold / Click-to-Tune`)** | ✅ | ✅ | ✅ (CSV export) |
 | **48 kHz Stereo Audio Capture, Monitor & WAV Gate** | ✅ (miniaudio) | ✅ (AudioRecord/Track) | — |
 | **Spectrum & GPU Waterfall (`FT8 / WSPR` markers)** | ✅ (OpenGL3) | ✅ (Spectrum Canvas) | — |
-| **Digital Decoders (`CW / RTTY / PSK31 / NAVTEX / APRS / SSTV / WEFAX / WSPR / FT8 / DRM30`)** | ✅ | ✅ | ✅ (Offline WAV) |
-| **Favorites & Multi-Server JSON Profiles** | ✅ (`0600` atomic) | ✅ (Keystore-separated) | — |
+| **10 Digital Decoders (`CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8/DRM30`)** | ✅ | ✅ | ✅ (Offline WAV) |
+| **In-App GitHub Releases Update Checker** | ✅ | ✅ | — |
 | **Themes & Localization** | Dark / Light · EN / 中文 | Dark · EN / 简 / 繁 / 日 / 韩 | — |
 
 ---
@@ -79,47 +91,24 @@
 
 | Target / Server | Transport | Protocol Support | Notes |
 | :--- | :--- | :--- | :--- |
-| **[wwek/tef6686-esp32-idf](https://github.com/wwek/tef6686-esp32-idf)** | USB CDC + UAC, XDR TCP | Full XDR/FMDX + V3 `@` extensions (`@CAP`, `@MODE`, `@IQ`, `@DISC`, `@FMSI`, `@DECODER`) | Reference ESP32-S3 headless firmware with composite USB audio & native XDR TCP |
+| **[wwek/tef6686-esp32-idf](https://github.com/wwek/tef6686-esp32-idf)** | USB CDC + UAC, XDR TCP | Full XDR/FMDX + V3 `@` extensions (`@CAP`, `@MODE`, `@IQ`, `@DISC`, `@FMSI`, `@DECODER`) | Companion ESP32-S3 headless firmware with composite USB audio & native XDR TCP |
 | **[PE5PVB / TEF6686_ESP32](https://github.com/PE5PVB/TEF6686_ESP32)** | USB Serial, XDR TCP | Standard XDR-GTK / FMDX commands + RDS + Scan | Full tuning, bandwidth, AGC, RDS, and scan support |
-| **`xdrd` / XDR-GTK TCP Servers** | XDR TCP (`:7373`) | SHA-1 challenge-response (`salt + password`), owner/guest (`a0`/`a1`), online user counts (`o<auth>,<guest>`) | Guest read-only sessions cleanly lock write controls & exempt idle `o0,*` from stall reconnect |
-| **USB Serial XDR-GTK / FMDX Receivers** | Serial / USB CDC | Standard XDR-GTK / FMDX serial framing | Works with Arduino / ESP32 XDR-GTK bridges |
+| **`xdrd` / XDR-GTK TCP Servers** | XDR TCP (`:7373`) | SHA-1 challenge-response (`salt + password`), owner/guest (`a0`/`a1`), online users (`o<a,g>`) | Guest read-only locks write controls; idle `o0,*` exempt from 6 s stall loop |
+| **USB Serial XDR-GTK / FMDX Bridges** | Serial / USB CDC | Standard XDR-GTK / FMDX serial framing | Works with Arduino / ESP32 XDR-GTK bridges |
 
 ---
 
-## Build & Run
+## Build from Source
 
-### macOS
+### macOS / Linux
 
 ```bash
-brew install cmake sdl2-compat pkg-config
+# macOS: brew install cmake sdl2-compat pkg-config
+# Ubuntu/Debian: sudo apt-get install -y cmake build-essential pkg-config libsdl2-dev libgl1-mesa-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/tef_console
-```
-
-One-shot helper & `.app` bundle packaging:
-
-```bash
-./scripts/build_desktop.sh /tmp/tef-deck-build
-./scripts/package_macos.sh
-```
-
-### Linux (Debian / Ubuntu)
-
-```bash
-sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libsdl2-dev libgl1-mesa-dev
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-./build/tef_console
-```
-
-Tarball / AppImage packaging:
-
-```bash
-./scripts/package_linux.sh          # dist/tef-console-linux-<arch>.tar.gz
-./scripts/package_linux.sh --appimage
 ```
 
 ### Windows (MSVC 2022 + vcpkg)
@@ -133,26 +122,20 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-### Core-Only / Headless CLI (No SDL2 / OpenGL Required)
+### Core-Only / Headless CLI
 
 ```bash
 cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release \
   -DTEF_CONSOLE_BUILD_DESKTOP=OFF -DTEF_CONSOLE_BUILD_TESTS=ON
 cmake --build build-core -j
 ctest --test-dir build-core --output-on-failure
-
-# Examples
-./build-core/tef_console_cli --port /dev/cu.usbmodem0001 --baud 115200 --tune 87500
-./build-core/tef_console_cli --port /dev/cu.usbmodem0001 --scan 87000 108000 100 --timeout-ms 60000
-./build-core/tef_console_cli --decode cw recording.wav
 ```
 
-### Android (JDK 17 · SDK 35 · NDK 27)
+### Android (`minSdk 24` / Android 7.0+ · `targetSdk 35`)
 
 ```bash
 cd android
-./gradlew :app:assembleDebug :app:testDebugUnitTest
-# Output: android/app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
 
 ---
@@ -163,40 +146,38 @@ cd android
 | :--- | :--- |
 | `[` / `]` | Step tune down / up |
 | **Mouse Wheel** (over frequency) | Fine-tune frequency by active step |
-| **Click Frequency** | Direct frequency entry (smart MHz / kHz parsing) |
-| `F1` | About & shortcut cheatsheet |
-| `F2` | Start / stop audio capture |
-| `F5` | Start / stop band scan |
-| `F6` | Start / stop WAV recording |
-| `M` | Toggle host monitor mute |
-| `Ctrl + L` | Switch Dark / Light theme |
-| `Ctrl + G` | Switch English / 简体中文 UI |
+| **Click Frequency** | Direct frequency entry (smart MHz / kHz; LW/MW decimals parse as kHz) |
+| `F1` | About, shortcuts & manual update check |
+| `F2` / `M` | Start/stop audio capture / Toggle monitor mute |
+| `F5` / `F6` | Start/stop band scan / Start/stop WAV recording |
+| `Ctrl + L` / `Ctrl + G` | Toggle Dark/Light theme / Switch English/Chinese UI |
 
 ---
 
-## Architecture & Directory Layout
+## Documentation & Security
 
-```text
-tef-deck/
-├── core/                  # GUI-agnostic C++17 library (protocol, RDS, SHA-1, poll() TCP,
-│   ├── include/tefconsole #   serial/queue transports, DSP/FFT, AudioPipeline, WAV, decoders)
-│   └── src/
-├── app/                   # Desktop workbench (Dear ImGui + SDL2 + OpenGL3) & headless CLI
-├── android/               # Native Kotlin + Jetpack Compose + JNI app (Android 14/15 FGS)
-├── tests/                 # CTest regression suite (408 checks incl. loopback Mock XDR TCP)
-├── scripts/               # Build, macOS/Linux packaging & Android APK smoke scripts
-├── docs/screenshots/      # Curated desktop & Android verification captures
-└── third_party/           # Vendored Dear ImGui, miniaudio, nlohmann/json, ft8_lib
-```
+- **[SECURITY.md](SECURITY.md)** ([中文](SECURITY.zh.md)) — XDR TCP plaintext warning (Tailscale/VPN/SSH), Keystore/`0600` credential protection, private vulnerability reporting
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** ([中文](docs/ARCHITECTURE.zh.md)) — `core/` / `app/` / `android/` layering & XDR TCP state machine
+- **[docs/BUILD.md](docs/BUILD.md)** ([中文](docs/BUILD.zh.md)) — Cross-platform build, CTest, Gradle Lint & `capdroid` verification
+- **[docs/INSTALL.md](docs/INSTALL.md)** ([中文](docs/INSTALL.zh.md)) — GitHub Releases download, SHA-256 verification & update mechanism
+- **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** ([中文](docs/CAPABILITIES.zh.md)) — USB vs XDR TCP matrix & all 10 digital decoders
+- **[docs/FAQ.md](docs/FAQ.md)** ([中文](docs/FAQ.zh.md)) — Auth `a0`, guest `a1`, Android 7+ OTG & remote audio FAQ
 
-Design principle: **Zero UI types leak into `core/`**. Both the Desktop ImGui app and Android Jetpack Compose app share the exact same protocol parser, XDR TCP state machine, DSP analyzer, and digital decoders.
+---
+
+## Contributing / PRs Welcome
+
+Community contributions, real-hardware test reports, and Pull Requests are very welcome!
+1. Follow **English Conventional Commits** for commit messages and PR titles (`feat(core): ...`, `fix(android): ...`, `docs: ...`).
+2. Run local checks before opening a PR:
+   - Host C++: `cmake -S . -B /tmp/tef-deck-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/tef-deck-build -j && ctest --test-dir /tmp/tef-deck-build --output-on-failure`
+   - Android: `cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon`
+3. Fill in all sections of `.github/pull_request_template.md` honestly (including **Not covered** and **AI Assistance**). See [AGENTS.md](AGENTS.md) and `.github/review-prompt.md` for architecture invariants.
 
 ---
 
 ## Compliance & Disclaimer (RX-Only)
 
-- **Receive-Only (RX-Only)**: TEF Deck is a **receive-only** console intended for civilian broadcast reception, DXing, and amateur radio learning. It has **no RF transmission capability** and **no decryption or encryption-bypass capability**.
-- **Zero Pre-Configured Public Servers**: TEF Deck ships with **no built-in third-party public server addresses, directories, or credentials**. Users connect exclusively to their own local USB hardware or authorized XDR TCP servers.
-- **License & Legal Responsibility**: The GPLv3 license grants software copyright permissions only; it does not grant any radio frequency authorization, station license, or permission to rebroadcast, relay, or commercially exploit received content. Users are solely responsible for complying with applicable radio, broadcasting, telecom, privacy, and copyright regulations in their jurisdiction.
-
-See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full licensing terms.
+- **Receive-Only (RX-Only)**: TEF Deck is a **receive-only** console for broadcast reception, DXing, and amateur radio learning. It has **no RF transmission capability** and **no decryption or encryption-bypass capability**.
+- **Zero Pre-Configured Public Servers**: TEF Deck ships with **no built-in third-party public server addresses, directories, or credentials**. Users connect only to their own local USB receivers or authorized XDR TCP servers.
+- **License (GPL-3.0) & Legal Responsibility**: Licensed under the **GNU General Public License v3.0** ([LICENSE](LICENSE); third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Open-source licensing grants software copyright permissions only; users remain solely responsible for complying with applicable radio, broadcasting, telecommunications, and copyright laws in their jurisdiction.

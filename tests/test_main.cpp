@@ -5,10 +5,13 @@
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/callsign_lookup.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/decode_log_exporter.h"
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
+#include "tefconsole/engine/radio_map.h"
 #include "tefconsole/engine/server_profiles.h"
 #include "tefconsole/engine/update_checker.h"
+#include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
@@ -4228,6 +4231,332 @@ void testUpdateChecker()
           "parseLatestReleaseJson extracts official SHA256SUMS.txt URL");
 }
 
+void testRadioMap()
+{
+    // Maidenhead grid validation and round-trip.
+    check(engine::isValidMaidenhead("PM01"), "Accepts 4-char Maidenhead PM01");
+    check(engine::isValidMaidenhead("om91ab"), "Accepts lowercase 6-char Maidenhead om91ab");
+    check(!engine::isValidMaidenhead("RR73"), "Rejects FT8 RR73 token as Maidenhead grid");
+    check(!engine::isValidMaidenhead("ZZ99"), "Rejects out-of-range Maidenhead field ZZ99");
+
+    double lat = 0.0, lon = 0.0;
+    check(engine::maidenheadToLatLon("OM89", &lat, &lon) &&
+              std::fabs(lat - 39.5) < 0.01 && std::fabs(lon - 117.0) < 0.01,
+          "Converts OM89 to center lat/lon");
+    const std::string back = engine::latLonToMaidenhead(31.23, 121.47, 6);
+    check(back.size() == 6 && back.rfind("PM01", 0) == 0,
+          "Converts Shanghai coordinates to PM01xx Maidenhead grid");
+
+    // Great-circle distance & bearing (Beijing OM89 -> Tokyo PM95 ~ 2100 km, east-southeast).
+    double bj_lat = 0.0, bj_lon = 0.0, ty_lat = 0.0, ty_lon = 0.0;
+    engine::maidenheadToLatLon("OM89", &bj_lat, &bj_lon);
+    engine::maidenheadToLatLon("PM95", &ty_lat, &ty_lon);
+    const double dist = engine::greatCircleDistanceKm(bj_lat, bj_lon, ty_lat, ty_lon);
+    const double brg = engine::greatCircleBearingDeg(bj_lat, bj_lon, ty_lat, ty_lon);
+    check(dist > 1800.0 && dist < 2400.0, "Great-circle distance OM89->PM95 in plausible range");
+    check(brg > 85.0 && brg < 120.0, "Great-circle bearing OM89->PM95 points east-southeast");
+
+    // Antimeridian great-circle split (Tokyo -> San Francisco).
+    const auto chains = engine::sampleGreatCirclePath(35.7, 139.7, 37.8, -122.4, 32);
+    check(chains.size() >= 2, "Great-circle path splits cleanly across antimeridian");
+
+    // Solar terminator (Grayline) curve.
+    const auto term = engine::computeSolarTerminator(1700000000LL, 36);
+    check(term.curve.size() == 37 && std::fabs(term.subsolar_lat) <= 23.6,
+          "Solar terminator produces valid curve and declination");
+
+    // Natural coastline compliance check: includes Mainland China, Taiwan Island, Hainan Island;
+    // valid lat/lon bounds; zero political borders.
+    const auto& coasts = engine::naturalCoastlines();
+    bool has_mainland = false, has_taiwan = false, has_hainan = false;
+    bool all_bounds_ok = true;
+    for (const auto& f : coasts) {
+        const std::string id(f.id);
+        if (id == "eurasia_mainland") has_mainland = true;
+        if (id == "china_taiwan_island") has_taiwan = (f.count >= 12);
+        if (id == "china_hainan_island") has_hainan = (f.count >= 10);
+        for (size_t i = 0; i < f.count; ++i) {
+            if (f.points[i].lat < -90.0 || f.points[i].lat > 90.0 ||
+                f.points[i].lon < -180.0 || f.points[i].lon > 180.0) {
+                all_bounds_ok = false;
+            }
+        }
+    }
+    check(has_mainland && has_taiwan && has_hainan && all_bounds_ok,
+          "Natural coastlines include Mainland China, Taiwan Island, Hainan Island with valid coords");
+
+    // RadioMapStore ingestion for FT8, WSPR, and APRS (position, track, weather, message).
+    engine::RadioMapStore store;
+    check(store.setHomeGrid("PM01"), "Sets home QTH Maidenhead grid");
+
+    decode::Ft8Message ft8;
+    ft8.from = "JA1ABC";
+    ft8.grid = "PM95";
+    ft8.db = -8.0f;
+    ft8.text = "CQ JA1ABC PM95";
+    check(store.ingestFt8(ft8, 14074000ULL, 1700000000000ULL), "Ingests FT8 message into map");
+
+    decode::WsprResult wspr;
+    wspr.callsign = "BA1AA";
+    wspr.locator = "OM89";
+    wspr.power_dbm = 23;
+    wspr.snr_est_db = -14.0;
+    check(store.ingestWspr(wspr, 7038600ULL, 1700000005000ULL), "Ingests WSPR spot into map");
+
+    decode::AprsPacket aprs;
+    aprs.src = "BH7IHB-9";
+    aprs.dest = "APRS";
+    aprs.has_position = true;
+    aprs.position.lat = 23.1291;
+    aprs.position.lon = 113.2644;
+    aprs.position.comment = "Guangzhou Mobile";
+    aprs.position.has_weather = true;
+    aprs.position.weather.has_temp_f = true;
+    aprs.position.weather.temp_f = 77;
+    aprs.position.weather.has_humidity = true;
+    aprs.position.weather.humidity = 65;
+    aprs.position.weather.has_pressure_hpa = true;
+    aprs.position.weather.pressure_hpa = 1012.5;
+    aprs.has_message = true;
+    aprs.message.from = "BH7IHB-9";
+    aprs.message.to = "BA1AA";
+    aprs.message.text = "73 via TEF Deck";
+    check(store.ingestAprs(aprs, 144640000ULL, 1700000010000ULL), "Ingests APRS position/wx/msg");
+
+    // Second moved APRS packet extends station track.
+    aprs.position.lat = 23.2291;
+    aprs.has_message = false;
+    check(store.ingestAprs(aprs, 144640000ULL, 1700000020000ULL), "Updates APRS station track");
+
+    const auto snap = store.snapshot();
+    check(snap.contacts.size() == 4, "Map snapshot contains FT8, WSPR, and APRS contacts");
+    check(snap.aprs_stations.size() == 1 && snap.aprs_stations[0].track.size() == 2 &&
+              snap.aprs_stations[0].weather.has_temp_c &&
+              std::fabs(snap.aprs_stations[0].weather.temp_c - 25.0) < 0.2,
+          "APRS station tracks trail points and converts weather F->C");
+    check(snap.aprs_messages.size() == 1 && snap.aprs_messages[0].text == "73 via TEF Deck",
+          "APRS messages recorded in map snapshot");
+}
+
+void testDecodeLogExporterAndAlerts()
+{
+    // CSV RFC 4180 + OWASP formula injection protection.
+    check(engine::escapeCsvFieldSafe("=cmd|'/C calc'!A0") == "'=cmd|'/C calc'!A0",
+          "CSV escapes leading = formula injection");
+    check(engine::escapeCsvFieldSafe("+SUM(A1:A2)") == "'+SUM(A1:A2)",
+          "CSV escapes leading + formula injection");
+    check(engine::escapeCsvFieldSafe("-1+1") == "'-1+1",
+          "CSV escapes leading - formula injection");
+    check(engine::escapeCsvFieldSafe("@HYPERLINK(\"x\")") == "\"'@HYPERLINK(\"\"x\"\")\"",
+          "CSV escapes leading @ formula and doubles inner quotes");
+    check(engine::escapeCsvFieldSafe("  =2+2") == "'  =2+2",
+          "CSV escapes formula trigger after leading spaces");
+    check(engine::escapeCsvFieldSafe("hello, world") == "\"hello, world\"",
+          "CSV quotes fields containing commas");
+
+    // Keyword & NAVTEX B2 urgent alert detection.
+    engine::DecodeAlertConfig cfg;
+    cfg.keywords_csv = "mayday, typhoon , ba1aa";
+    cfg.navtex_urgent_alert = true;
+    const auto m1 = engine::evaluateDecodeAlert("CW", "CQ DE BA1AA K", 0, cfg);
+    check(m1.matched && m1.reason == "keyword:BA1AA", "Case-insensitive keyword alert matches");
+    const auto m2 = engine::evaluateDecodeAlert("NAVTEX", "ZCZC QA12 GALE WARNING", 'A', cfg);
+    check(m2.matched && m2.reason.find("B2=A") != std::string::npos,
+          "NAVTEX B2=A navigational warning triggers alert");
+    const auto m3 = engine::evaluateDecodeAlert("NAVTEX", "ZCZC QB05 STORM", 0, cfg);
+    check(m3.matched && m3.reason.find("B2=B") != std::string::npos,
+          "NAVTEX ZCZC B2=B auto-detected from text triggers alert");
+    const auto m4 = engine::evaluateDecodeAlert("FT8", "CQ W1AW FN31", 0, cfg);
+    check(!m4.matched, "Normal FT8 message does not false-trigger alert");
+
+    // Store, TXT/CSV/JSON export, and atomic file write + auto-save throttling.
+    engine::DecodeLogStore logs;
+    logs.setAlertConfig(cfg);
+    logs.addEntry("FT8", 14074000ULL, "=CQ BA1AA OM89", "BA1AA", "OM89", 0, 1700000000000ULL);
+    logs.addEntry("NAVTEX", 518000ULL, "ZCZC QA01 NAV WARNING", "Q", "", 'A', 1700000005000ULL);
+    check(logs.entryCount() == 2 && logs.alertCount() == 2,
+          "DecodeLogStore tracks entries and alert count");
+
+    const auto all = logs.entries();
+    const std::string txt = engine::exportDecodeLogsTxt(all);
+    const std::string csv = engine::exportDecodeLogsCsv(all);
+    const std::string js = engine::exportDecodeLogsJson(all);
+    check(txt.find("[ALERT ") != std::string::npos && txt.find("BA1AA") != std::string::npos,
+          "TXT export includes alert markers and callsign");
+    check(csv.find("'=CQ BA1AA OM89") != std::string::npos,
+          "CSV export protects formula payload");
+    check(js.find("\"dxcc_entity\"") != std::string::npos && js.find("\"FT8\"") != std::string::npos,
+          "JSON export includes structured fields");
+
+    const std::string tmp_csv = "/tmp/tef_console_test_decode_log.csv";
+    std::string err;
+    check(logs.exportNow(tmp_csv, engine::DecodeExportFormat::Csv, &err),
+          "Atomic CSV export succeeds");
+    std::remove(tmp_csv.c_str());
+
+    engine::AutoSaveConfig as_cfg;
+    as_cfg.enabled = true;
+    as_cfg.interval_sec = 60;
+    as_cfg.path = "/tmp/tef_console_test_autosave.json";
+    as_cfg.format = engine::DecodeExportFormat::Json;
+    logs.setAutoSaveConfig(as_cfg);
+    check(logs.pollAutoSave(1000), "Auto-save triggers when dirty");
+    check(!logs.pollAutoSave(1010), "Auto-save skips when no new entries");
+    logs.addEntry("CW", 7020000ULL, "TEST", "", "", 0, 1700000010000ULL);
+    check(!logs.pollAutoSave(1020), "Auto-save throttles within configured interval");
+    check(logs.pollAutoSave(1070), "Auto-save triggers again after interval elapsed");
+    std::remove(as_cfg.path.c_str());
+}
+
+void testMp3RecordingAndTranscode()
+{
+    // Generate 1.2s stereo 48 kHz 1 kHz sine wave.
+    constexpr uint32_t sr = 48000;
+    constexpr size_t frames = sr + sr / 5;
+    std::vector<float> stereo(frames * 2);
+    for (size_t i = 0; i < frames; ++i) {
+        const float s = 0.4f * std::sin(2.0f * 3.14159265f * 1000.0f *
+                                        static_cast<float>(i) / static_cast<float>(sr));
+        stereo[i * 2] = s;
+        stereo[i * 2 + 1] = s;
+    }
+
+    auto verifyMp3File = [&](const std::string& path, const char* label) {
+        std::ifstream in(path, std::ios::binary);
+        check(in.good(), std::string(label) + ": file opens");
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+        check(bytes.size() > 4000, std::string(label) + ": non-trivial MP3 output size");
+        // Verify valid MPEG-1 Layer III frame sync header (0xFF, 0xE0 mask, version=MPEG1 (3), layer=III (1)).
+        bool found_sync = false;
+        for (size_t i = 0; i + 4 <= std::min<size_t>(bytes.size(), 256); ++i) {
+            if (bytes[i] == 0xFF && (bytes[i + 1] & 0xE0U) == 0xE0U) {
+                const uint8_t ver = (bytes[i + 1] >> 3) & 0x03U;
+                const uint8_t layer = (bytes[i + 1] >> 1) & 0x03U;
+                const uint8_t br_idx = (bytes[i + 2] >> 4) & 0x0FU;
+                if (ver == 3 && layer == 1 && br_idx >= 1 && br_idx <= 14) {
+                    found_sync = true;
+                    break;
+                }
+            }
+        }
+        check(found_sync, std::string(label) + ": contains valid MPEG-1 Layer III frame header");
+    };
+
+    const std::string mp3_128 = "/tmp/tef_console_test_128.mp3";
+    const std::string mp3_192 = "/tmp/tef_console_test_192.mp3";
+    const std::string wav_path = "/tmp/tef_console_test_src.wav";
+    const std::string mp3_trans = "/tmp/tef_console_test_trans.mp3";
+
+    audio::WavRecorder rec;
+    check(rec.start(mp3_128, sr, 2, audio::RecordingFormat::Mp3_128) &&
+              rec.writeFrames(stereo.data(), frames) && rec.stop(),
+          "Streams 48 kHz stereo audio directly to 128 kbps MP3");
+    verifyMp3File(mp3_128, "MP3 128k direct");
+
+    check(rec.start(mp3_192, sr, 2, audio::RecordingFormat::Mp3_192) &&
+              rec.writeFrames(stereo.data(), frames) && rec.stop(),
+          "Streams 48 kHz stereo audio directly to 192 kbps MP3");
+    verifyMp3File(mp3_192, "MP3 192k direct");
+
+    check(rec.start(wav_path, sr, 2, audio::RecordingFormat::Wav) &&
+              rec.writeFrames(stereo.data(), frames) && rec.stop(),
+          "Writes source WAV for transcode test");
+    std::string terr;
+    check(audio::transcodeWavToMp3(wav_path, mp3_trans, 128, &terr),
+          "Transcodes WAV to MP3 cleanly");
+    verifyMp3File(mp3_trans, "MP3 transcoded");
+
+    std::remove(mp3_128.c_str());
+    std::remove(mp3_192.c_str());
+    std::remove(wav_path.c_str());
+    std::remove(mp3_trans.c_str());
+}
+
+void testWefaxSlantAndScheduler()
+{
+    // Synthesize a 120-line WEFAX image with a known +1200 ppm horizontal slant on vertical bars.
+    decode::WefaxImage skewed;
+    skewed.width = 600;
+    skewed.lines = 120;
+    skewed.max_lines = 120;
+    skewed.lpm = 120;
+    skewed.gray.assign(static_cast<size_t>(skewed.width * skewed.lines), 230);
+    constexpr double kTrueSlantPpm = 1200.0;
+    const double shift_per_line = (kTrueSlantPpm * 1e-6) * static_cast<double>(skewed.width);
+    for (int y = 0; y < skewed.lines; ++y) {
+        const double off = static_cast<double>(y) * shift_per_line;
+        for (int bar_x : {40, 220, 410}) {
+            const int sx = (static_cast<int>(std::lround(bar_x + off)) % skewed.width + skewed.width) %
+                           skewed.width;
+            for (int k = -2; k <= 2; ++k) {
+                const int px = (sx + k + skewed.width) % skewed.width;
+                skewed.gray[static_cast<size_t>(y * skewed.width + px)] = 20;
+            }
+        }
+    }
+
+    const double est_ppm = decode::estimateWefaxSlantPpm(skewed);
+    check(std::fabs(est_ppm - kTrueSlantPpm) < 120.0,
+          "WEFAX auto slant estimation recovers synthetic +1200 ppm slant");
+
+    decode::WefaxImage fixed;
+    check(decode::applyWefaxSlantCorrection(skewed, est_ppm, &fixed) &&
+              fixed.gray.size() == skewed.gray.size(),
+          "WEFAX slant correction resamples image cleanly");
+    // After correction, residual estimated slant should be near zero.
+    const double residual_ppm = decode::estimateWefaxSlantPpm(fixed);
+    check(std::fabs(residual_ppm) < 120.0,
+          "Corrected WEFAX image has near-zero residual slant");
+
+    // Verify zero-dependency PNG export header & chunks.
+    const std::string png_path = "/tmp/tef_console_test_wefax.png";
+    std::string png_err;
+    check(engine::saveWefaxImagePng(fixed, png_path, &png_err), "Saves WEFAX grayscale PNG");
+    {
+        std::ifstream in(png_path, std::ios::binary);
+        uint8_t sig[8] = {};
+        in.read(reinterpret_cast<char*>(sig), 8);
+        check(sig[0] == 137 && sig[1] == 'P' && sig[2] == 'N' && sig[3] == 'G',
+              "Saved WEFAX PNG begins with valid PNG signature");
+    }
+    std::remove(png_path.c_str());
+
+    // UTC schedule window including midnight wraparound (23:55 UTC for 20 min -> 00:15 UTC).
+    constexpr uint64_t kDay0 = 1700006400ULL; // exact UTC midnight (divisible by 86400)
+    uint64_t ws = 0;
+    check(!engine::isInWefaxUtcWindow(kDay0 + 23 * 3600 + 54 * 60, 23, 55, 20, &ws),
+          "Before 23:55 UTC window is inactive");
+    check(engine::isInWefaxUtcWindow(kDay0 + 23 * 3600 + 56 * 60, 23, 55, 20, &ws) &&
+              ws == kDay0 + 23 * 3600 + 55 * 60,
+          "Inside 23:55 UTC window before midnight is active");
+    check(engine::isInWefaxUtcWindow(kDay0 + 86400 + 10 * 60, 23, 55, 20, &ws) &&
+              ws == kDay0 + 23 * 3600 + 55 * 60,
+          "Cross-midnight 00:10 UTC remains in same 23:55 window");
+    check(!engine::isInWefaxUtcWindow(kDay0 + 86400 + 16 * 60, 23, 55, 20, &ws),
+          "After 00:15 UTC cross-midnight window ends");
+
+    engine::WefaxScheduler sched;
+    engine::WefaxScheduleEntry e;
+    e.name = "JMH Tokyo";
+    e.start_hour_utc = 23;
+    e.start_minute_utc = 55;
+    e.duration_min = 20;
+    e.freq_hz = 7795000ULL;
+    sched.addOrUpdate(e);
+    const auto ev0 = sched.tick(kDay0 + 23 * 3600 + 50 * 60);
+    check(ev0.type == engine::WefaxScheduleEventType::None, "Scheduler idle before window");
+    const auto ev1 = sched.tick(kDay0 + 23 * 3600 + 55 * 60 + 5);
+    check(ev1.type == engine::WefaxScheduleEventType::Start && ev1.entry.freq_hz == 7795000ULL,
+          "Scheduler emits Start at window entry");
+    const auto ev2 = sched.tick(kDay0 + 86400 + 5 * 60);
+    check(ev2.type == engine::WefaxScheduleEventType::None && sched.isActive(),
+          "Scheduler stays active across midnight without re-triggering Start");
+    const auto ev3 = sched.tick(kDay0 + 86400 + 15 * 60 + 5);
+    check(ev3.type == engine::WefaxScheduleEventType::Stop && !sched.isActive(),
+          "Scheduler emits Stop at window exit");
+}
+
 } // namespace
 
 int main()
@@ -4237,6 +4566,10 @@ int main()
     testSha1AndXdrTcpProtocol();
     testUtf8Sanitization();
     testUpdateChecker();
+    testRadioMap();
+    testDecodeLogExporterAndAlerts();
+    testMp3RecordingAndTranscode();
+    testWefaxSlantAndScheduler();
     testServerProfileStore();
 #ifndef _WIN32
     testXdrTcpMockServerScenarios();

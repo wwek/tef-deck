@@ -2972,6 +2972,165 @@ bool SstvDecoder::takeCompletedImage(SstvImage* out)
     return true;
 }
 
+double estimateWefaxSlantPpm(const WefaxImage& img)
+{
+    const int w = img.width;
+    const int h = img.lines;
+    if (w < 64 || h < 20 || img.gray.size() < static_cast<size_t>(w) * static_cast<size_t>(h)) {
+        return 0.0;
+    }
+
+    // Compare horizontal gradient profiles across line pairs separated by `gap` rows.
+    const int gap = std::clamp(h / 3, 12, 120);
+    if (gap >= h - 2) {
+        return 0.0;
+    }
+    // Search up to +/- 3500 ppm clock error across `gap` lines.
+    const int max_dx = std::clamp(
+        static_cast<int>(std::ceil(0.0035 * static_cast<double>(w) * static_cast<double>(gap))),
+        4, std::min(w / 4, 480));
+
+    // Build centered horizontal edge-energy signals for evenly spaced row pairs.
+    const int max_pairs = 16;
+    const int avail = h - gap;
+    const int stride_y = std::max(1, avail / max_pairs);
+    std::vector<int> row_indices;
+    for (int y = 0; y < avail && static_cast<int>(row_indices.size()) < max_pairs; y += stride_y) {
+        row_indices.push_back(y);
+    }
+    if (row_indices.empty()) {
+        return 0.0;
+    }
+
+    auto buildEdge = [&](int y, std::vector<float>* out) {
+        out->resize(static_cast<size_t>(w));
+        const uint8_t* r = img.gray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        double mean = 0.0;
+        for (int x = 0; x < w; ++x) {
+            const int prev = r[x > 0 ? x - 1 : w - 1];
+            const int next = r[(x + 1) < w ? x + 1 : 0];
+            const float e = static_cast<float>(std::abs(next - prev));
+            (*out)[static_cast<size_t>(x)] = e;
+            mean += e;
+        }
+        mean /= static_cast<double>(w);
+        double norm = 0.0;
+        for (int x = 0; x < w; ++x) {
+            (*out)[static_cast<size_t>(x)] -= static_cast<float>(mean);
+            norm += static_cast<double>((*out)[static_cast<size_t>(x)]) *
+                    static_cast<double>((*out)[static_cast<size_t>(x)]);
+        }
+        const float inv = norm > 1e-6 ? static_cast<float>(1.0 / std::sqrt(norm)) : 0.0f;
+        for (int x = 0; x < w; ++x) {
+            (*out)[static_cast<size_t>(x)] *= inv;
+        }
+    };
+
+    std::vector<std::vector<float>> top_rows(row_indices.size());
+    std::vector<std::vector<float>> bot_rows(row_indices.size());
+    for (size_t i = 0; i < row_indices.size(); ++i) {
+        buildEdge(row_indices[i], &top_rows[i]);
+        buildEdge(row_indices[i] + gap, &bot_rows[i]);
+    }
+
+    auto scoreShift = [&](int dx) -> double {
+        double total = 0.0;
+        for (size_t i = 0; i < row_indices.size(); ++i) {
+            const auto& a = top_rows[i];
+            const auto& b = bot_rows[i];
+            double dot = 0.0;
+            for (int x = 0; x < w; ++x) {
+                int bx = x + dx;
+                if (bx < 0) bx += w;
+                else if (bx >= w) bx -= w;
+                dot += static_cast<double>(a[static_cast<size_t>(x)]) *
+                       static_cast<double>(b[static_cast<size_t>(bx)]);
+            }
+            total += dot;
+        }
+        return total / static_cast<double>(row_indices.size());
+    };
+
+    // Coarse search (step 2) then fine search around best shift.
+    int best_dx = 0;
+    double best_score = -1.0;
+    const int step = max_dx > 32 ? 2 : 1;
+    for (int dx = -max_dx; dx <= max_dx; dx += step) {
+        const double sc = scoreShift(dx);
+        if (sc > best_score) {
+            best_score = sc;
+            best_dx = dx;
+        }
+    }
+    const int lo = std::max(-max_dx, best_dx - 3);
+    const int hi = std::min(max_dx, best_dx + 3);
+    for (int dx = lo; dx <= hi; ++dx) {
+        const double sc = scoreShift(dx);
+        if (sc > best_score) {
+            best_score = sc;
+            best_dx = dx;
+        }
+    }
+
+    // Require clear correlation peak above noise floor.
+    if (best_score < 0.12) {
+        return 0.0;
+    }
+
+    // Parabolic sub-pixel refinement.
+    double refined_dx = static_cast<double>(best_dx);
+    if (best_dx > -max_dx && best_dx < max_dx) {
+        const double sm = scoreShift(best_dx - 1);
+        const double s0 = best_score;
+        const double sp = scoreShift(best_dx + 1);
+        const double denom = (sm - 2.0 * s0 + sp);
+        if (std::fabs(denom) > 1e-9) {
+            const double delta = std::clamp(0.5 * (sm - sp) / denom, -0.5, 0.5);
+            refined_dx += delta;
+        }
+    }
+
+    const double shift_per_line = refined_dx / static_cast<double>(gap);
+    const double ppm = (shift_per_line / static_cast<double>(w)) * 1e6;
+    return std::clamp(ppm, -3500.0, 3500.0);
+}
+
+bool applyWefaxSlantCorrection(const WefaxImage& src, double slant_ppm, WefaxImage* out)
+{
+    if (out == nullptr || src.width <= 0 || src.lines <= 0 ||
+        src.gray.size() < static_cast<size_t>(src.width) * static_cast<size_t>(src.lines)) {
+        return false;
+    }
+    *out = src;
+    out->applied_slant_ppm = slant_ppm;
+    if (std::fabs(slant_ppm) < 0.5) {
+        return true;
+    }
+    const int w = src.width;
+    const int h = src.lines;
+    const double shift_per_line = (slant_ppm * 1e-6) * static_cast<double>(w);
+    out->gray.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* srow = src.gray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        uint8_t* drow = out->gray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+        const double offset = static_cast<double>(y) * shift_per_line;
+        for (int x = 0; x < w; ++x) {
+            double sx = std::fmod(static_cast<double>(x) + offset, static_cast<double>(w));
+            if (sx < 0.0) {
+                sx += static_cast<double>(w);
+            }
+            const int x0 = static_cast<int>(std::floor(sx)) % w;
+            const int x1 = (x0 + 1) % w;
+            const double frac = sx - std::floor(sx);
+            const double v = (1.0 - frac) * static_cast<double>(srow[x0]) +
+                             frac * static_cast<double>(srow[x1]);
+            drow[x] = static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+        }
+    }
+    return true;
+}
+
 // --- WEFAX / radiofax ---
 
 WefaxDecoder::WefaxDecoder()
@@ -2979,6 +3138,11 @@ WefaxDecoder::WefaxDecoder()
 {
     configureLayout();
     reset();
+}
+
+void WefaxDecoder::setManualSlantPpm(double ppm)
+{
+    manual_slant_ppm_ = std::clamp(ppm, -3500.0, 3500.0);
 }
 
 void WefaxDecoder::configureLayout()
@@ -3093,6 +3257,15 @@ void WefaxDecoder::finish()
     image_.complete = true;
     if (used_lines_ > 0) {
         image_.gray.resize(static_cast<size_t>(width_) * static_cast<size_t>(used_lines_));
+        estimated_slant_ppm_ = auto_slant_ ? estimateWefaxSlantPpm(image_) : 0.0;
+        const double total_slant = std::clamp(estimated_slant_ppm_ + manual_slant_ppm_,
+                                              -3500.0, 3500.0);
+        if (std::fabs(total_slant) >= 0.5) {
+            WefaxImage corrected;
+            if (applyWefaxSlantCorrection(image_, total_slant, &corrected)) {
+                image_ = std::move(corrected);
+            }
+        }
         completed_image_ = image_;
         has_completed_ = true;
     }
@@ -5901,6 +6074,12 @@ void DecoderEngine::configureNavtex(double mark_hz, double space_hz, bool auto_t
 void DecoderEngine::configureWefaxLpm(int lpm)
 {
     wefax_->setLpm(lpm);
+}
+
+void DecoderEngine::configureWefaxSlant(bool auto_slant, double manual_slant_ppm)
+{
+    wefax_->setAutoSlant(auto_slant);
+    wefax_->setManualSlantPpm(manual_slant_ppm);
 }
 
 const SstvImage& DecoderEngine::sstvImage() const

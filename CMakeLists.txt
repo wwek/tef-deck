@@ -28,6 +28,25 @@ set(FT8_LIB_SOURCES
     third_party/ft8_lib/common/monitor.c
 )
 
+set(SHINE_SOURCES
+    third_party/shine/bitstream.c
+    third_party/shine/huffman.c
+    third_party/shine/info.c
+    third_party/shine/kernels.c
+    third_party/shine/kernels_arm.c
+    third_party/shine/kernels_x86.c
+    third_party/shine/l3bitstream.c
+    third_party/shine/l3loop.c
+    third_party/shine/l3mdct.c
+    third_party/shine/l3subband.c
+    third_party/shine/layer3.c
+    third_party/shine/precomputed_tables.c
+    third_party/shine/psy.c
+    third_party/shine/resample.c
+    third_party/shine/reservoir.c
+    third_party/shine/tables.c
+)
+
 add_library(tef_console_core STATIC
     core/src/protocol/protocol.cpp
     core/src/protocol/rds.cpp
@@ -41,6 +60,9 @@ add_library(tef_console_core STATIC
     core/src/engine/server_profiles.cpp
     core/src/engine/operating_mode.cpp
     core/src/engine/update_checker.cpp
+    core/src/engine/radio_map.cpp
+    core/src/engine/decode_log_exporter.cpp
+    core/src/engine/wefax_scheduler.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
     core/src/audio/audio_pipeline.cpp
@@ -49,14 +71,16 @@ add_library(tef_console_core STATIC
     core/src/decode/decoder.cpp
     third_party/miniaudio/miniaudio_impl.cpp
     ${FT8_LIB_SOURCES}
+    ${SHINE_SOURCES}
 )
 target_include_directories(tef_console_core
     PUBLIC core/include
-    PRIVATE third_party third_party/miniaudio third_party/ft8_lib
+    PRIVATE third_party third_party/miniaudio third_party/ft8_lib third_party/shine
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_FLAGS "-w")
     set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES COMPILE_FLAGS "-w" COMPILE_DEFINITIONS "FT8_LIB_SILENT")
+    set_source_files_properties(${SHINE_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
 endif()
 target_compile_definitions(tef_console_core PUBLIC NOMINMAX TEF_DECK_VERSION="${TEF_DECK_VERSION}")
 target_link_libraries(tef_console_core PUBLIC Threads::Threads)

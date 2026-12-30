@@ -1,8 +1,19 @@
 #include "tefconsole/engine/console_engine.h"
 
 #include <atomic>
+#include <chrono>
 
 namespace tefconsole::engine {
+namespace {
+
+uint64_t nowUtcMs()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+}
+
+} // namespace
 
 ConsoleEngine::ConsoleEngine()
     : spectrum_(dsp::SpectrumConfig {})
@@ -16,31 +27,111 @@ ConsoleEngine::~ConsoleEngine()
     radio_.disconnect();
 }
 
+void ConsoleEngine::syncDecodedTelemetry()
+{
+    const uint64_t now_ms = nowUtcMs();
+    const RadioState rs = radio_.snapshot();
+    const uint64_t freq_hz = rs.freq_hz > 0 ? rs.freq_hz : static_cast<uint64_t>(rs.freq_khz) * 1000ULL;
+
+    // 1. FT8 structured messages -> map & decode logs.
+    const auto& ft8_msgs = decoders_.ft8().messages();
+    if (ft8_msgs.size() < seen_ft8_count_) {
+        seen_ft8_count_ = 0;
+    }
+    while (seen_ft8_count_ < ft8_msgs.size()) {
+        const auto& m = ft8_msgs[seen_ft8_count_++];
+        radio_map_.ingestFt8(m, freq_hz, now_ms);
+        decode_logs_.addEntry("FT8", freq_hz, m.text, m.from, m.grid, 0, now_ms);
+    }
+
+    // 2. WSPR structured results -> map & decode logs.
+    const auto& wspr_res = decoders_.wspr().results();
+    if (wspr_res.size() < seen_wspr_count_) {
+        seen_wspr_count_ = 0;
+    }
+    while (seen_wspr_count_ < wspr_res.size()) {
+        const auto& r = wspr_res[seen_wspr_count_++];
+        radio_map_.ingestWspr(r, freq_hz, now_ms);
+        const std::string line =
+            r.callsign + " " + r.locator + " " + std::to_string(r.power_dbm) + " dBm";
+        decode_logs_.addEntry("WSPR", freq_hz, line, r.callsign, r.locator, 0, now_ms);
+    }
+
+    // 3. APRS decoded packets -> map (stations/tracks/weather/messages) & decode logs.
+    const uint64_t aprs_ok = decoders_.aprs().framesOk();
+    if (aprs_ok < seen_aprs_frames_) {
+        seen_aprs_frames_ = 0;
+    }
+    if (aprs_ok > seen_aprs_frames_) {
+        seen_aprs_frames_ = aprs_ok;
+        const auto& pkt = decoders_.aprs().lastPacket();
+        radio_map_.ingestAprs(pkt, freq_hz, now_ms);
+        std::string grid;
+        if (pkt.has_position) {
+            grid = latLonToMaidenhead(pkt.position.lat, pkt.position.lon, 6);
+        } else if (pkt.has_object) {
+            grid = latLonToMaidenhead(pkt.object.position.lat, pkt.object.position.lon, 6);
+        }
+        decode_logs_.addEntry("APRS", freq_hz, pkt.src + ">" + pkt.dest + ":" + pkt.info,
+                              pkt.src, grid, 0, now_ms);
+    }
+
+    // 4. NAVTEX structured messages -> decode logs with B2 urgent alert checks.
+    const auto& nav_msgs = decoders_.navtex().messages();
+    if (nav_msgs.size() < seen_navtex_count_) {
+        seen_navtex_count_ = 0;
+    }
+    while (seen_navtex_count_ < nav_msgs.size()) {
+        const auto& m = nav_msgs[seen_navtex_count_++];
+        const std::string summary =
+            "ZCZC " + m.station + std::string(1, m.type) + m.serial + " " + m.body;
+        decode_logs_.addEntry("NAVTEX", freq_hz, summary, m.station, "", m.type, now_ms);
+    }
+
+    // 5. Generic text decoders (CW / RTTY / PSK31 / SSTV / WEFAX / DRM) line intake.
+    const decode::DecoderMode mode = decoders_.activeMode();
+    if (mode != decode::DecoderMode::Off && mode != decode::DecoderMode::FT8 &&
+        mode != decode::DecoderMode::WSPR && mode != decode::DecoderMode::APRS &&
+        mode != decode::DecoderMode::NAVTEX) {
+        const std::vector<std::string> lines = decoders_.takeLines();
+        for (const auto& line : lines) {
+            if (!line.empty()) {
+                decode_logs_.addEntry(decode::decoderModeName(mode), freq_hz, line, "", "", 0,
+                                      now_ms);
+            }
+        }
+    }
+
+    // 6. Non-blocking periodic auto-save poll.
+    (void)decode_logs_.pollAutoSave(now_ms / 1000ULL);
+}
+
 void ConsoleEngine::poll()
 {
     std::vector<float> frames = audio_.takeCapturedFrames();
-    if (frames.size() < 2) {
-        return;
-    }
-    const size_t frame_count = frames.size() / 2;
-    const uint32_t sample_rate = audio_.snapshot().sample_rate;
-    audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
+    if (frames.size() >= 2) {
+        const size_t frame_count = frames.size() / 2;
+        const uint32_t sample_rate = audio_.snapshot().sample_rate;
+        audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
 
-    mono_scratch_.resize(frame_count);
-    for (size_t i = 0; i < frame_count; ++i) {
-        mono_scratch_[i] = 0.5f * (frames[i * 2] + frames[i * 2 + 1]);
-    }
-    spectrum_.setSampleRate(static_cast<float>(sample_rate));
-    spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
-    decoders_.processStereo(frames.data(), frame_count, sample_rate);
-
-    if (recorder_.isRecording()) {
-        if (!recorder_.writeFrames(frames.data(), frame_count)) {
-            // Stop cleanly so the WAV header is finalized on write error.
-            (void)recorder_.stop();
+        mono_scratch_.resize(frame_count);
+        for (size_t i = 0; i < frame_count; ++i) {
+            mono_scratch_[i] = 0.5f * (frames[i * 2] + frames[i * 2 + 1]);
         }
+        spectrum_.setSampleRate(static_cast<float>(sample_rate));
+        spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
+        decoders_.processStereo(frames.data(), frame_count, sample_rate);
+
+        if (recorder_.isRecording()) {
+            if (!recorder_.writeFrames(frames.data(), frame_count)) {
+                // Stop cleanly so WAV header / MP3 tail is finalized on write error.
+                (void)recorder_.stop();
+            }
+        }
+        frames_processed_.fetch_add(frame_count);
     }
-    frames_processed_.fetch_add(frame_count);
+
+    syncDecodedTelemetry();
 }
 
 bool ConsoleEngine::startAudio(const std::string& input_id, const std::string& output_id)
@@ -54,9 +145,10 @@ void ConsoleEngine::stopAudio()
     audio_level_dbfs_.store(-120.0f);
 }
 
-bool ConsoleEngine::startRecording(const std::string& path)
+bool ConsoleEngine::startRecording(const std::string& path, audio::RecordingFormat format)
 {
-    return recorder_.start(path, audio::AudioEngine::kSampleRate, audio::AudioEngine::kChannels);
+    return recorder_.start(path, audio::AudioEngine::kSampleRate, audio::AudioEngine::kChannels,
+                           format);
 }
 
 bool ConsoleEngine::stopRecording()

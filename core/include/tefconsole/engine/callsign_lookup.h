@@ -14,7 +14,7 @@ struct CallsignInfo {
     std::string matched;        // exact call or prefix
     bool exact = false;
     std::string suffix;         // /P -> Portable /P etc.
-    std::string text;           // "Country · CQ n · ITU n · Continent (XX)"
+    std::string text;           // "DXCC Entity/Region · CQ n · ITU n · Continent (XX)"
 };
 
 const char* continentName(const std::string& code);

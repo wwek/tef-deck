@@ -5,6 +5,9 @@
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
+#include "tefconsole/engine/decode_log_exporter.h"
+#include "tefconsole/engine/radio_map.h"
+#include "tefconsole/engine/wefax_scheduler.h"
 
 #include <atomic>
 #include <cstdint>
@@ -35,12 +38,19 @@ public:
     const decode::DecoderEngine& decoders() const { return decoders_; }
     audio::WavRecorder& recorder() { return recorder_; }
     const audio::WavRecorder& recorder() const { return recorder_; }
+    RadioMapStore& radioMap() { return radio_map_; }
+    const RadioMapStore& radioMap() const { return radio_map_; }
+    DecodeLogStore& decodeLogs() { return decode_logs_; }
+    const DecodeLogStore& decodeLogs() const { return decode_logs_; }
+    WefaxScheduler& wefaxScheduler() { return wefax_scheduler_; }
+    const WefaxScheduler& wefaxScheduler() const { return wefax_scheduler_; }
 
     void poll();
 
     bool startAudio(const std::string& input_id = "", const std::string& output_id = "");
     void stopAudio();
-    bool startRecording(const std::string& path);
+    bool startRecording(const std::string& path,
+                        audio::RecordingFormat format = audio::RecordingFormat::Wav);
     bool stopRecording();
     bool isRecording() const { return recorder_.isRecording(); }
 
@@ -48,14 +58,25 @@ public:
     uint64_t audioFramesProcessed() const { return frames_processed_.load(); }
 
 private:
+    void syncDecodedTelemetry();
+
     RadioController radio_;
     audio::AudioEngine audio_;
     dsp::SpectrumAnalyzer spectrum_;
     decode::DecoderEngine decoders_;
     audio::WavRecorder recorder_;
+    RadioMapStore radio_map_;
+    DecodeLogStore decode_logs_;
+    WefaxScheduler wefax_scheduler_;
     std::vector<float> mono_scratch_;
     std::atomic<float> audio_level_dbfs_ {-120.0f};
     std::atomic<uint64_t> frames_processed_ {0};
+
+    // Watermarks for incremental structured ingestion into map & decode log store.
+    size_t seen_ft8_count_ = 0;
+    size_t seen_wspr_count_ = 0;
+    uint64_t seen_aprs_frames_ = 0;
+    size_t seen_navtex_count_ = 0;
 };
 
 } // namespace tefconsole::engine

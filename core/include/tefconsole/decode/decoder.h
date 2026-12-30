@@ -558,13 +558,20 @@ struct WefaxImage {
     int lines = 0;       // received lines
     int max_lines = 0;   // buffer capacity in lines
     int lpm = 120;
+    double applied_slant_ppm = 0.0; // slant correction applied (ppm)
     std::vector<uint8_t> gray; // width * max_lines (tight width * lines when complete)
     uint32_t id = 0;
     bool complete = false;
 };
 
+// Estimate WEFAX clock slant error in PPM from line-to-line horizontal correlation.
+double estimateWefaxSlantPpm(const WefaxImage& img);
+// Resample a WEFAX image to correct horizontal slant (ppm) using bilinear interpolation.
+bool applyWefaxSlantCorrection(const WefaxImage& src, double slant_ppm, WefaxImage* out);
+
 // WEFAX / radiofax: 300 Hz start tone, 120/240 LPM (IOC 576, 1809 px/line),
-// 1500 Hz black .. 2300 Hz white grayscale scan, 450 Hz stop tone.
+// 1500 Hz black .. 2300 Hz white grayscale scan, 450 Hz stop tone,
+// plus automatic and manual slant correction.
 class WefaxDecoder final : public Decoder {
 public:
     WefaxDecoder();
@@ -573,6 +580,11 @@ public:
     DecoderStatus status() const override;
 
     void setLpm(int lpm);
+    void setAutoSlant(bool enabled) { auto_slant_ = enabled; }
+    bool autoSlant() const { return auto_slant_; }
+    void setManualSlantPpm(double ppm);
+    double manualSlantPpm() const { return manual_slant_ppm_; }
+    double estimatedSlantPpm() const { return estimated_slant_ppm_; }
     int lpm() const { return lpm_; }
     int width() const { return width_; }
     int linesReceived() const { return used_lines_; }
@@ -603,6 +615,9 @@ private:
     double time_ms_ = 0.0;
 
     int lpm_ = 120;
+    bool auto_slant_ = true;
+    double manual_slant_ppm_ = 0.0;
+    double estimated_slant_ppm_ = 0.0;
     int width_ = 1809;
     int max_lines_ = 2400;
     double line_duration_ms_ = 500.0;
@@ -912,6 +927,14 @@ public:
     void configurePsk31(double tone_hz, bool auto_tone, bool afc, bool invert);
     void configureNavtex(double mark_hz, double space_hz, bool auto_tone, bool invert);
     void configureWefaxLpm(int lpm);
+    void configureWefaxSlant(bool auto_slant, double manual_slant_ppm);
+
+    // Structured decoder accessors (for map ingestion, log export, and alerts).
+    const Ft8Decoder& ft8() const { return *ft8_; }
+    const WsprDecoder& wspr() const { return *wspr_; }
+    const AprsDecoder& aprs() const { return *aprs_; }
+    const NavtexDecoder& navtex() const { return *navtex_; }
+    const WefaxDecoder& wefax() const { return *wefax_; }
 
     // Image access and completed-frame gallery hooks.
     const SstvImage& sstvImage() const;

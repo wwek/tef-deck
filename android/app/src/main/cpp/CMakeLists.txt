@@ -22,6 +22,26 @@ set(FT8_LIB_SOURCES
 )
 set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES COMPILE_FLAGS "-w" COMPILE_DEFINITIONS "FT8_LIB_SILENT")
 
+set(SHINE_SOURCES
+    ${THIRD_PARTY}/shine/bitstream.c
+    ${THIRD_PARTY}/shine/huffman.c
+    ${THIRD_PARTY}/shine/info.c
+    ${THIRD_PARTY}/shine/kernels.c
+    ${THIRD_PARTY}/shine/kernels_arm.c
+    ${THIRD_PARTY}/shine/kernels_x86.c
+    ${THIRD_PARTY}/shine/l3bitstream.c
+    ${THIRD_PARTY}/shine/l3loop.c
+    ${THIRD_PARTY}/shine/l3mdct.c
+    ${THIRD_PARTY}/shine/l3subband.c
+    ${THIRD_PARTY}/shine/layer3.c
+    ${THIRD_PARTY}/shine/precomputed_tables.c
+    ${THIRD_PARTY}/shine/psy.c
+    ${THIRD_PARTY}/shine/resample.c
+    ${THIRD_PARTY}/shine/reservoir.c
+    ${THIRD_PARTY}/shine/tables.c
+)
+set_source_files_properties(${SHINE_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
+
 add_library(tef_console_jni SHARED
     tef_console_jni.cpp
     ${CORE_ROOT}/src/protocol/protocol.cpp
@@ -34,18 +54,23 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/engine/favorites.cpp
     ${CORE_ROOT}/src/engine/server_profiles.cpp
     ${CORE_ROOT}/src/engine/operating_mode.cpp
+    ${CORE_ROOT}/src/engine/radio_map.cpp
+    ${CORE_ROOT}/src/engine/decode_log_exporter.cpp
+    ${CORE_ROOT}/src/engine/wefax_scheduler.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
     ${CORE_ROOT}/src/audio/audio_pipeline.cpp
     ${CORE_ROOT}/src/audio/audio_prefs.cpp
     ${CORE_ROOT}/src/audio/recorder.cpp
     ${CORE_ROOT}/src/decode/decoder.cpp
     ${FT8_LIB_SOURCES}
+    ${SHINE_SOURCES}
 )
 
 target_include_directories(tef_console_jni PRIVATE
     ${CORE_ROOT}/include
     ${THIRD_PARTY}
     ${THIRD_PARTY}/ft8_lib
+    ${THIRD_PARTY}/shine
 )
 target_compile_options(tef_console_jni PRIVATE -Wall -Wextra)
 target_link_libraries(tef_console_jni PRIVATE android log)

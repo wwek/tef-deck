@@ -175,7 +175,12 @@ Work rules for each nightly slot:
       per-mode decoder panels (CW/RTTY/PSK31/NAVTEX/WEFAX) backed by JNI
       decoder configure methods and config snapshot, protocol log export
       via FileProvider share, and two-column layout at >=840dp width.
-- [ ] Release build (`assembleRelease`) and APK smoke on arm64-v8a.
+- [x] Release build (`assembleRelease`) and APK smoke on arm64-v8a:
+      release build type signs with `TEF_RELEASE_*` env keystore or falls
+      back to the debug key for local smoke; `scripts/smoke_android_apk.sh`
+      verifies package metadata, permissions, arm64-v8a ELF native library,
+      zip alignment (16 KB pages) and v2/v3 signatures. (On-device install/
+      launch smoke remains in Phase 6 hardware validation.)
 
 ## Phase 6 — Hardware validation (human required)
 - [ ] Real TEF668X serial device: handshake/tune/status/RDS/scan.

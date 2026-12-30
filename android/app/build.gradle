@@ -32,8 +32,25 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            def releaseStore = System.getenv("TEF_RELEASE_KEYSTORE")
+            if (releaseStore != null && file(releaseStore).exists()) {
+                storeFile file(releaseStore)
+                storePassword System.getenv("TEF_RELEASE_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("TEF_RELEASE_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("TEF_RELEASE_KEY_PASSWORD") ?: ""
+            } else {
+                // Local release smoke signs with the debug key; production
+                // builds must provide the TEF_RELEASE_* environment variables.
+                initWith signingConfigs.debug
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
             externalNativeBuild {

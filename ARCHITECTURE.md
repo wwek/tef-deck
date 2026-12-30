@@ -48,7 +48,7 @@ Rules:
 | `android/app/src/main/cpp/` | JNI bridge and Android native CMake |
 | `tests/` | host regression tests (CTest) |
 | `third_party/` | Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT) |
-| `scripts/` | `build_desktop.sh`, `package_macos.sh`, `package_linux.sh`, `make_icon.py`, `convert_callsign_data.py`; `CMakePresets.json` at root; CI in `.github/workflows/host-tef-console.yml` |
+| `scripts/` | `build_desktop.sh`, `package_macos.sh`, `package_linux.sh`, `make_icon.py`, `convert_callsign_data.py`, `smoke_android_apk.sh`; `CMakePresets.json` at root; CI in `.github/workflows/host-tef-console.yml` |
 
 ## Threading model
 

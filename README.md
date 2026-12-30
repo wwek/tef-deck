@@ -137,6 +137,20 @@ APK output: `host/tef-console/android/app/build/outputs/apk/debug/app-debug.apk`
 Generated build folders (`.gradle/`, `build/`, `app/build/`, `app/.cxx/`,
 `.kotlin/`) stay ignored and should be cleaned before commit.
 
+Release build and static APK smoke (arm64-v8a):
+
+```bash
+cd host/tef-console/android
+JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew --offline :app:assembleRelease
+cd ..
+scripts/smoke_android_apk.sh   # metadata, permissions, arm64 ELF, alignment, v2/v3 signature
+```
+
+Release signing reads `TEF_RELEASE_KEYSTORE`, `TEF_RELEASE_KEYSTORE_PASSWORD`,
+`TEF_RELEASE_KEY_ALIAS`, `TEF_RELEASE_KEY_PASSWORD`; when unset it falls back
+to the debug key for local smoke builds only. On-device install/launch still
+requires an arm64 physical device.
+
 ## Current MVP scope
 
 - Serial protocol encode/parse for the full FMDX/XDR firmware command set:

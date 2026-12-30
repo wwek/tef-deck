@@ -220,5 +220,17 @@
   export (full log file + FileProvider share), and responsive two-column
   landscape/tablet layout at >=840dp. Verified desktop CMake build + ctest
   (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
-- Next: Phase 5 release build (`assembleRelease`) and APK smoke on arm64-v8a;
-  then Phase 6 hardware validation.
+- 2026-12-30 slot 31: Android release build + APK smoke: `app/build.gradle`
+  adds release signing config using `TEF_RELEASE_KEYSTORE[_PASSWORD]` /
+  `TEF_RELEASE_KEY_ALIAS` when provided, otherwise falls back to the debug
+  key for local smoke; added `scripts/smoke_android_apk.sh` to validate
+  release APK metadata (package/minSdk/targetSdk/permissions), arm64-v8a-only
+  `libtef_console_jni.so` ELF aarch64, classes/resources, 16 KB-page zip
+  alignment and apksigner v2/v3 verification. Verified desktop CMake build
+  + ctest (2/2 pass), Android `assembleDebug` BUILD SUCCESSFUL, and
+  `assembleRelease` + APK smoke passed (8.6 MB, arm64-v8a, v2/v3 signed).
+- Next: all automated PLAN.md items are complete. Remaining Phase 6 items
+  require human hardware validation (real TEF668X serial device, desktop
+  UAC/mic audio decoders, Android phone USB OTG CDC + AudioRecord and
+  on-device release APK install/launch smoke). Autonomous progression stops
+  here until hardware validation is available.

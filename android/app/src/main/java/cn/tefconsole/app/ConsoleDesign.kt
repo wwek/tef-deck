@@ -595,3 +595,28 @@ fun DxMiniMeter(
         )
     }
 }
+
+internal fun computeVisibleSpectrumBins(
+    totalBins: Int,
+    specIqMode: Boolean,
+    sigMode: Int,
+    viewMaxHz: Float,
+    specFullMaxHz: Float,
+): Int {
+    if (totalBins < 2) return 0
+    if (!specIqMode && sigMode != 2 && specFullMaxHz.isFinite() && viewMaxHz.isFinite() &&
+        specFullMaxHz > viewMaxHz && viewMaxHz > 0f
+    ) {
+        return kotlin.math.round((viewMaxHz / specFullMaxHz) * (totalBins - 1))
+            .toInt()
+            .plus(1)
+            .coerceIn(2, totalBins)
+    }
+    return totalBins
+}
+
+internal fun probeSpectrumBinIndex(probeFrac: Float, visibleBins: Int): Int {
+    if (visibleBins <= 1) return 0
+    val safeFrac = if (probeFrac.isFinite()) probeFrac.coerceIn(0f, 1f) else 0f
+    return kotlin.math.round(safeFrac * (visibleBins - 1)).toInt().coerceIn(0, visibleBins - 1)
+}

@@ -79,6 +79,9 @@ const char* authRoleName(AuthRole role)
 uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
                               uint32_t from_khz, uint32_t to_khz)
 {
+    if (!std::isfinite(raw_khz)) {
+        return from_khz;
+    }
     const double step = static_cast<double>(std::max<uint32_t>(1, tune_step_khz));
     double snapped = std::round(raw_khz / step) * step;
     if (to_khz >= from_khz) {

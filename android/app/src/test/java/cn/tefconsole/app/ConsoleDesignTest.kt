@@ -47,4 +47,31 @@ class ConsoleDesignTest {
         assertEquals("dB\u00B5V", signalUnitLabel(1))
         assertEquals("dBm", signalUnitLabel(2))
     }
+
+    @Test
+    fun visibleSpectrumBinsSlicesAudioRangeWithout4xOffset() {
+        // 257 bins covering 0..24 kHz (93.75 Hz/bin). Audio view (0..6 kHz) must slice to 65 bins (0..64).
+        val visibleAudio = computeVisibleSpectrumBins(
+            totalBins = 257,
+            specIqMode = false,
+            sigMode = 0,
+            viewMaxHz = 6000f,
+            specFullMaxHz = 24000f,
+        )
+        assertEquals(65, visibleAudio)
+        // 1500 Hz is 25% of 0..6 kHz -> bin 16 (16 * 93.75 = 1500 Hz), NOT bin 64 (6000 Hz).
+        assertEquals(16, probeSpectrumBinIndex(0.25f, visibleAudio))
+        // 3000 Hz is 50% of 0..6 kHz -> bin 32 (32 * 93.75 = 3000 Hz), NOT bin 128 (12 kHz).
+        assertEquals(32, probeSpectrumBinIndex(0.5f, visibleAudio))
+        assertEquals(64, probeSpectrumBinIndex(1.0f, visibleAudio))
+
+        // Disc/IF (sigMode == 2, 0..24 kHz) and IQ mode retain all 257 bins.
+        assertEquals(257, computeVisibleSpectrumBins(257, specIqMode = false, sigMode = 2, viewMaxHz = 24000f, specFullMaxHz = 24000f))
+        assertEquals(257, computeVisibleSpectrumBins(257, specIqMode = true, sigMode = 1, viewMaxHz = 20000f, specFullMaxHz = 20000f))
+
+        // Degenerate / non-finite inputs clamp cleanly.
+        assertEquals(0, computeVisibleSpectrumBins(1, false, 0, 6000f, 24000f))
+        assertEquals(0, probeSpectrumBinIndex(Float.NaN, visibleAudio))
+        assertEquals(64, probeSpectrumBinIndex(2.5f, visibleAudio))
+    }
 }

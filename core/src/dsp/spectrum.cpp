@@ -62,10 +62,18 @@ WaterfallAutoScale::WaterfallAutoScale(WaterfallAutoScaleConfig config)
 void WaterfallAutoScale::configure(const WaterfallAutoScaleConfig& config)
 {
     config_ = config;
-    config_.min_span_db = std::clamp(config_.min_span_db, 6.0f, 120.0f);
+    if (!std::isfinite(config_.hard_min_db)) config_.hard_min_db = -130.0f;
+    if (!std::isfinite(config_.hard_max_db)) config_.hard_max_db = 10.0f;
+    if (!std::isfinite(config_.min_span_db)) config_.min_span_db = 24.0f;
+    if (!std::isfinite(config_.alpha_expand)) config_.alpha_expand = 0.25f;
+    if (!std::isfinite(config_.alpha_decay)) config_.alpha_decay = 0.06f;
+    if (!std::isfinite(config_.floor_margin_db)) config_.floor_margin_db = 3.0f;
+    if (!std::isfinite(config_.ceil_margin_db)) config_.ceil_margin_db = 4.0f;
+    config_.hard_max_db = std::max(config_.hard_max_db, config_.hard_min_db + 12.0f);
+    const float max_span_db = std::min(120.0f, config_.hard_max_db - config_.hard_min_db);
+    config_.min_span_db = std::clamp(config_.min_span_db, 6.0f, max_span_db);
     config_.alpha_expand = std::clamp(config_.alpha_expand, 0.01f, 1.0f);
     config_.alpha_decay = std::clamp(config_.alpha_decay, 0.005f, 1.0f);
-    config_.hard_max_db = std::max(config_.hard_max_db, config_.hard_min_db + 12.0f);
     setFixedRange(config_.fixed_min_db, config_.fixed_max_db);
     reset();
 }

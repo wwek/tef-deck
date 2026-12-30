@@ -1567,8 +1567,12 @@ Java_cn_tefconsole_app_NativeBridge_nativeConfigureOscilloscope(JNIEnv*, jobject
 {
     AndroidSession* session = sessionFrom(handle);
     if (session != nullptr) {
-        session->scope_window_ms.store(std::clamp(static_cast<float>(window_ms), 2.0f, 100.0f));
-        session->scope_gain.store(std::clamp(static_cast<float>(gain), 0.5f, 16.0f));
+        const float raw_ms = static_cast<float>(window_ms);
+        const float raw_gain = static_cast<float>(gain);
+        const float safe_ms = std::isfinite(raw_ms) ? std::clamp(raw_ms, 2.0f, 100.0f) : 20.0f;
+        const float safe_gain = std::isfinite(raw_gain) ? std::clamp(raw_gain, 0.5f, 16.0f) : 1.0f;
+        session->scope_window_ms.store(safe_ms);
+        session->scope_gain.store(safe_gain);
     }
 }
 

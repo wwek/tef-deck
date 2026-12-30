@@ -5912,6 +5912,21 @@ void testOscilloscopeAutoScaleAndScanZoom()
                   std::fabs(auto_scale.maxDb() - (-15.0f)) < 1e-4f,
               "WaterfallAutoScale falls back to fixed bounds when disabled");
 
+        // Narrow hard range clamps min_span_db <= hard_max_db - hard_min_db (no inverted clamp UB).
+        {
+            dsp::WaterfallAutoScaleConfig narrow_cfg;
+            narrow_cfg.enabled = true;
+            narrow_cfg.hard_min_db = -80.0f;
+            narrow_cfg.hard_max_db = -40.0f;
+            narrow_cfg.min_span_db = 60.0f; // exceeds 40 dB hard span
+            dsp::WaterfallAutoScale narrow_scale(narrow_cfg);
+            narrow_scale.update(quiet.data(), quiet.size());
+            check(std::isfinite(narrow_scale.minDb()) && std::isfinite(narrow_scale.maxDb()) &&
+                      narrow_scale.minDb() >= -80.0f && narrow_scale.maxDb() <= -40.0f &&
+                      narrow_scale.maxDb() > narrow_scale.minDb(),
+                  "WaterfallAutoScale clamps min_span_db to narrow hard_max - hard_min without UB");
+        }
+
         // SpectrumAnalyzer snapshot populates valid auto_min_db / auto_max_db.
         dsp::SpectrumAnalyzer spec_an;
         std::vector<float> tone(4096, 0.0f);
@@ -5971,6 +5986,10 @@ void testOscilloscopeAutoScaleAndScanZoom()
               "9 kHz snap aligns 1214 -> 1215 kHz");
         check(engine::snapScanFrequencyKhz(1709.0, 9, 520, 1710) == 1710,
               "9 kHz snap aligns 1709 -> 1710 kHz");
+        check(engine::snapScanFrequencyKhz(std::numeric_limits<double>::quiet_NaN(), 9, 520, 1710) == 520 &&
+                  engine::snapScanFrequencyKhz(std::numeric_limits<double>::infinity(), 9, 520, 1710) == 520 &&
+                  engine::snapScanFrequencyKhz(-std::numeric_limits<double>::infinity(), 9, 520, 1710) == 520,
+              "snapScanFrequencyKhz guards NaN/Inf inputs and falls back to from_khz");
 
         auto transport = std::make_unique<LoopbackTransport>();
         LoopbackTransport* raw = transport.get();

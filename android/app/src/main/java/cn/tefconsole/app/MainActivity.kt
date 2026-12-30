@@ -2139,12 +2139,21 @@ class MainActivity : ComponentActivity() {
                 val bins = spectrum?.optJSONArray("bins")
                 val osc = snap.optJSONObject("oscilloscope")
                 val specIqMode = spectrum?.optBoolean("iq_mode", false) == true && iqEnabled
+                val specFullMaxHz = spectrum?.optDouble("max_freq_hz", 24000.0)?.toFloat()
+                    ?.takeIf { it.isFinite() && it > 0f } ?: 24000f
                 val minFreqHz = if (specIqMode) spectrum?.optDouble("min_freq_hz", -20000.0)?.toFloat() ?: -20000f else 0f
                 val maxFreqHz = when {
                     specIqMode -> spectrum?.optDouble("max_freq_hz", 20000.0)?.toFloat() ?: 20000f
-                    sigMode == 2 -> 24000f
-                    else -> 6000f
+                    sigMode == 2 -> specFullMaxHz
+                    else -> minOf(6000f, specFullMaxHz)
                 }
+                val visibleBins = computeVisibleSpectrumBins(
+                    totalBins = bins?.length() ?: 0,
+                    specIqMode = specIqMode,
+                    sigMode = sigMode,
+                    viewMaxHz = maxFreqHz,
+                    specFullMaxHz = specFullMaxHz,
+                )
                 val freqSpan = (maxFreqHz - minFreqHz).coerceAtLeast(1f)
                 val autoMinDb = spectrum?.optDouble("auto_min_db", -100.0)?.toFloat() ?: -100f
                 val autoMaxDb = spectrum?.optDouble("auto_max_db", -20.0)?.toFloat() ?: -20f
@@ -2286,7 +2295,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                } else if (bins != null && bins.length() >= 2) {
+                } else if (bins != null && visibleBins >= 2) {
                     Spacer(Modifier.height(8.dp))
                     // Spectrum canvas: adaptive/fixed dB scaling + tap readout (exact freq + dB).
                     Column(
@@ -2307,7 +2316,7 @@ class MainActivity : ComponentActivity() {
                         val curSpecIq by rememberUpdatedState(specIqMode)
                         val probeFrac = specProbeNorm
                         if (probeFrac != null) {
-                            val idx = ((probeFrac * (bins.length() - 1)).toInt()).coerceIn(0, bins.length() - 1)
+                            val idx = probeSpectrumBinIndex(probeFrac, visibleBins)
                             val pDb = bins.optDouble(idx, effMinDb.toDouble())
                             val pHz = minFreqHz + probeFrac * freqSpan
                             val pFreqStr = when {
@@ -2381,7 +2390,7 @@ class MainActivity : ComponentActivity() {
                             }
                             val dbSpan = (effMaxDb - effMinDb).coerceAtLeast(1f)
                             val path = Path()
-                            val n = bins.length()
+                            val n = visibleBins
                             for (i in 0 until n) {
                                 val db = bins.optDouble(i, effMinDb.toDouble()).toFloat()
                                 val norm = ((db - effMinDb) / dbSpan).coerceIn(0f, 1f)

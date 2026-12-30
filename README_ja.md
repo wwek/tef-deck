@@ -136,7 +136,7 @@ Windows（MSVC + vcpkg）およびコア単体 CLI ビルド手順は [docs/BUIL
 ## ドキュメント・セキュリティ
 
 - **[SECURITY.md](SECURITY.md)** — XDR TCP 平文通信に関する注意（Tailscale / VPN / SSH トンネル推奨）、Keystore / `0600` 認証情報保護、脆弱性の非公開報告手順
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/FAQ.md](docs/FAQ.md)**
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/PROTOCOL.md](docs/PROTOCOL.md)** · **[docs/FAQ.md](docs/FAQ.md)**
 
 ---
 

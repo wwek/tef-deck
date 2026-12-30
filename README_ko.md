@@ -136,7 +136,7 @@ Windows (MSVC + vcpkg) 및 코어 전용 CLI 빌드 가이드는 [docs/BUILD.md]
 ## 문서 및 보안 안내
 
 - **[SECURITY.md](SECURITY.md)** — XDR TCP 평문 전송 주의(Tailscale / VPN / SSH 터널 권장), Keystore / `0600` 자격 증명 보호, 비공개 보안 취약점 제보 절차
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/FAQ.md](docs/FAQ.md)**
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/PROTOCOL.md](docs/PROTOCOL.md)** · **[docs/FAQ.md](docs/FAQ.md)**
 
 ---
 

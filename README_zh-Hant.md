@@ -136,7 +136,7 @@ Windows（MSVC + vcpkg）與純核心 CLI 建置指令請參閱 [docs/BUILD.md](
 ## 文件與安全性導覽
 
 - **[SECURITY.md](SECURITY.md)**（[簡中](SECURITY.zh.md)）— XDR TCP 明文傳輸風險與 Tailscale/VPN/SSH 加密通道建議、Keystore/`0600` 憑證保護、私密漏洞回報管道
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/FAQ.md](docs/FAQ.md)**
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/BUILD.md](docs/BUILD.md)** · **[docs/INSTALL.md](docs/INSTALL.md)** · **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** · **[docs/PROTOCOL.md](docs/PROTOCOL.md)**（[簡中](docs/PROTOCOL.zh.md)） · **[docs/FAQ.md](docs/FAQ.md)**
 
 ---
 

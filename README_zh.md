@@ -161,6 +161,7 @@ cd android
 - **[docs/BUILD.zh.md](docs/BUILD.zh.md)**（[English](docs/BUILD.md)）— 全平台构建、CTest、Gradle Lint 与 `capdroid` 验证指南
 - **[docs/INSTALL.zh.md](docs/INSTALL.zh.md)**（[English](docs/INSTALL.md)）— GitHub Releases 下载、SHA-256 校验与内置更新机制
 - **[docs/CAPABILITIES.zh.md](docs/CAPABILITIES.zh.md)**（[English](docs/CAPABILITIES.md)）— USB 与 XDR TCP 能力对照及 10 类数字解码器说明
+- **[docs/PROTOCOL.zh.md](docs/PROTOCOL.zh.md)**（[English](docs/PROTOCOL.md)）— 逐条协议兼容矩阵（标准 XDR-GTK / `xdrd`、FMDX / PE5PVB、扩展 `@CAP` / V3）与优雅降级
 - **[docs/FAQ.zh.md](docs/FAQ.zh.md)**（[English](docs/FAQ.md)）— 认证 `a0`、访客 `a1`、Android 7+ OTG 与远程音频常见问题
 
 ---

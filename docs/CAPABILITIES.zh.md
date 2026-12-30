@@ -28,3 +28,7 @@
 | 8 | **WSPR** | 单声道音频（USB） | 4-FSK 同步与卷积解码、2 分钟 UTC 偶数时隙调度 |
 | 9 | **FT8** | 单声道音频（USB） | 内置 MIT `ft8_lib`、Costas 同步、LDPC/CRC、15 秒 UTC 时隙 |
 | 10 | **DRM30** | **立体声 IQ / 12 kHz Low-IF**（`@IQ,lowif12,12`） | Mode B OFDM 前端、FAC、4/16-QAM SDC、16-QAM EEP/UEP MSC |
+
+---
+
+查看标准 XDR-GTK / `xdrd`、FMDX / PE5PVB 与扩展 `@CAP` / V3 固件的完整逐条指令兼容矩阵、认证状态机与优雅降级规则，请参见 **[docs/PROTOCOL.zh.md](PROTOCOL.zh.md)**（[English](PROTOCOL.md)）。

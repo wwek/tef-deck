@@ -28,3 +28,7 @@
 | 8 | **WSPR** | Mono AF (USB) | 4-FSK sync & convolutional decode, 2-minute UTC slot scheduler |
 | 9 | **FT8** | Mono AF (USB) | Vendored MIT `ft8_lib`, Costas sync, LDPC/CRC, 15 s UTC slots |
 | 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@IQ,lowif12,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
+
+---
+
+For the complete wire-level command compatibility matrix across Standard XDR-GTK / `xdrd`, FMDX / PE5PVB, and Extended `@CAP` / V3 firmware (plus auth state machine and graceful degradation), see **[docs/PROTOCOL.md](PROTOCOL.md)** ([简体中文](PROTOCOL.zh.md)).

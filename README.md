@@ -161,6 +161,7 @@ cd android
 - **[docs/BUILD.md](docs/BUILD.md)** ([中文](docs/BUILD.zh.md)) — Cross-platform build, CTest, Gradle Lint & `capdroid` verification
 - **[docs/INSTALL.md](docs/INSTALL.md)** ([中文](docs/INSTALL.zh.md)) — GitHub Releases download, SHA-256 verification & update mechanism
 - **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** ([中文](docs/CAPABILITIES.zh.md)) — USB vs XDR TCP matrix & all 10 digital decoders
+- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** ([中文](docs/PROTOCOL.zh.md)) — Wire protocol compatibility matrix (XDR-GTK / `xdrd`, FMDX / PE5PVB, Extended `@CAP` / V3) & graceful degradation
 - **[docs/FAQ.md](docs/FAQ.md)** ([中文](docs/FAQ.zh.md)) — Auth `a0`, guest `a1`, Android 7+ OTG & remote audio FAQ
 
 ---

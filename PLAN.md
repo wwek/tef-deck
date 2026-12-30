@@ -153,7 +153,12 @@ Work rules for each nightly slot:
       detect/claim CDC comm + data interfaces, send SET_LINE_CODING (0x20)
       and SET_CONTROL_LINE_STATE DTR|RTS (0x22) before starting reader/writer
       threads; release interfaces on stop; log/continue on control failure.
-- [ ] AudioTrack monitor playback mirroring desktop monitor gain/mute.
+- [x] AudioTrack monitor playback mirroring desktop monitor gain/mute:
+      Android JNI feeds capture through core `AudioPipeline` (capture/monitor
+      isolation) and exposes `nativeReadMonitor`/mute/gain; `AudioMonitor`
+      pulls stereo 48 kHz PCM16 into `AudioTrack` inside the foreground
+      service; Compose panel mirrors desktop monitor toggle + 0-1.5 gain and
+      counters; monitor failure is best-effort and never stalls capture.
 - [ ] Recording to app external files + share/save; Android permissions flow.
 - [ ] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
       antenna/squelch/EQ/IMS/NR/SSB AGC/N/ppm), scan chart interactions,

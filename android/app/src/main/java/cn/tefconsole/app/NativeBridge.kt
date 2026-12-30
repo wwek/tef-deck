@@ -16,6 +16,9 @@ object NativeBridge {
     external fun nativeSetMode(handle: Long, mode: Int): Boolean
     external fun nativeSetDecoder(handle: Long, mode: Int): Boolean
     external fun nativeFeedAudio(handle: Long, pcm: ShortArray, frames: Int)
+    external fun nativeReadMonitor(handle: Long, out: ShortArray, frames: Int): Int
+    external fun nativeSetMonitorEnabled(handle: Long, enabled: Boolean): Boolean
+    external fun nativeSetMonitorVolume(handle: Long, volume: Float): Boolean
     external fun nativeClearDecoder(handle: Long)
     external fun nativeStartRecording(handle: Long, path: String): Boolean
     external fun nativeStopRecording(handle: Long): Boolean

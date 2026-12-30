@@ -188,6 +188,16 @@
   SET_CONTROL_LINE_STATE DTR|RTS (0x22) before bulk threads, logs control
   failures and continues, releases interfaces on stop; added
   `lineCoding115200()` helper. Verified Android `assembleDebug`.
-- Next: Phase 5 Android parity (AudioTrack monitor playback mirroring
-  desktop gain/mute, recording share/save + permissions flow, Compose
-  parity, release APK); then Phase 6 hardware validation.
+- 2026-12-30 slot 28: Android AudioTrack monitor playback: JNI now routes
+  captured PCM16 through core `AudioPipeline` (capture always feeds spectrum/
+  decoders/recorder; monitor queue independent) and adds `nativeReadMonitor`
+  (stereo 48 kHz PCM16 render), `nativeSetMonitorEnabled`,
+  `nativeSetMonitorVolume`, plus monitor counters in snapshot JSON
+  (defaults enabled, gain 0.8 mirroring desktop). Added `AudioMonitor` pull
+  thread using AudioTrack streaming in `TefSessionService` (best-effort:
+  output failure logs and keeps capture running) and Compose panel monitor
+  toggle, 0-1.5 gain slider and rendered/muted counters. Verified desktop
+  CMake build + ctest (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
+- Next: Phase 5 Android parity (recording share/save + permissions flow,
+  Compose parity for tuner controls/decoder panels/scan chart, release APK);
+  then Phase 6 hardware validation.

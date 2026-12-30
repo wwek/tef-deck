@@ -1,3 +1,4 @@
+#include "tefconsole/audio/audio_pipeline.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/spectrum.h"
@@ -28,6 +29,7 @@ struct AndroidSession {
     tefconsole::dsp::SpectrumAnalyzer spectrum;
     tefconsole::decode::DecoderEngine decoders;
     tefconsole::audio::WavRecorder recorder;
+    tefconsole::audio::AudioPipeline pipeline {48000, 2, 4};
     tefconsole::io::QueueTransport* transport = nullptr;
     std::atomic<float> audio_level_dbfs {-120.0f};
     std::atomic<uint64_t> audio_frames {0};
@@ -38,6 +40,9 @@ struct AndroidSession {
     AndroidSession()
         : spectrum(tefconsole::dsp::SpectrumConfig {})
     {
+        // Mirror desktop defaults: monitor enabled at 0.8 gain.
+        pipeline.setMonitorEnabled(true);
+        pipeline.setMonitorVolume(0.8f);
     }
 };
 
@@ -242,18 +247,82 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     }
     env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
 
+    // Capture always flows through the pipeline so monitor mute/gain and the
+    // AudioTrack drain rate cannot stall spectrum/decoder/recorder processing.
+    session->pipeline.pushCaptured(session->stereo.data(),
+                                   static_cast<size_t>(frame_count));
+    std::vector<float> captured = session->pipeline.takeCapturedFrames();
+    const size_t captured_frames = captured.size() / 2U;
+    if (captured_frames == 0) {
+        return;
+    }
+    session->mono.resize(captured_frames);
+    for (size_t i = 0; i < captured_frames; ++i) {
+        const float l = captured[i * 2U];
+        const float r = captured[i * 2U + 1U];
+        session->mono[i] = 0.5f * (l + r);
+    }
     session->audio_level_dbfs.store(
-        tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(session->stereo.data(),
-                                                   static_cast<size_t>(frame_count)));
+        tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(captured.data(), captured_frames * 2U));
     session->spectrum.setSampleRate(48000.0f);
     session->spectrum.process(session->mono.data(), session->mono.size());
-    session->decoders.processStereo(session->stereo.data(),
-                                    static_cast<size_t>(frame_count), 48000);
+    session->decoders.processStereo(captured.data(), captured_frames, 48000);
     if (session->recorder.isRecording()) {
-        (void)session->recorder.writeFrames(session->stereo.data(),
-                                            static_cast<size_t>(frame_count));
+        (void)session->recorder.writeFrames(captured.data(), captured_frames);
     }
-    session->audio_frames.fetch_add(static_cast<uint64_t>(frame_count));
+    session->audio_frames.fetch_add(static_cast<uint64_t>(captured_frames));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeReadMonitor(JNIEnv* env, jobject, jlong handle,
+                                                       jshortArray out, jint frames)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || out == nullptr || frames <= 0) {
+        return 0;
+    }
+    const jsize array_len = env->GetArrayLength(out);
+    jint frame_count = frames;
+    if (array_len < frame_count * 2) {
+        frame_count = array_len / 2;
+    }
+    if (frame_count <= 0) {
+        return 0;
+    }
+    const size_t samples = static_cast<size_t>(frame_count) * 2U;
+    std::vector<float> rendered(samples, 0.0f);
+    session->pipeline.renderMonitor(rendered.data(), static_cast<size_t>(frame_count));
+    std::vector<jshort> pcm(samples);
+    for (size_t i = 0; i < samples; ++i) {
+        const float clamped = std::clamp(rendered[i], -1.0f, 1.0f);
+        pcm[i] = static_cast<jshort>(std::lround(clamped * 32767.0f));
+    }
+    env->SetShortArrayRegion(out, 0, static_cast<jsize>(samples), pcm.data());
+    return frame_count;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetMonitorEnabled(JNIEnv*, jobject, jlong handle,
+                                                             jboolean enabled)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    session->pipeline.setMonitorEnabled(enabled == JNI_TRUE);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeSetMonitorVolume(JNIEnv*, jobject, jlong handle,
+                                                            jfloat volume)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    session->pipeline.setMonitorVolume(volume);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -351,6 +420,13 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["alignment"] = state.alignment;
     root["audio_level_dbfs"] = session->audio_level_dbfs.load();
     root["audio_frames"] = session->audio_frames.load();
+    const auto monitor = session->pipeline.snapshot();
+    root["monitor_enabled"] = session->pipeline.monitorEnabled();
+    root["monitor_volume"] = session->pipeline.monitorVolume();
+    root["monitor_rendered_frames"] = monitor.monitor_rendered_frames;
+    root["monitor_muted_frames"] = monitor.monitor_muted_frames;
+    root["monitor_dropped_frames"] = monitor.monitor_dropped_frames;
+    root["capture_dropped_frames"] = monitor.dropped_frames;
 
     root["rds"] = {
         {"pi", state.rds.pi},

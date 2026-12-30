@@ -45,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -306,6 +307,8 @@ class MainActivity : ComponentActivity() {
         var scanRepeat by remember { mutableStateOf(false) }
         var scanMaxHold by remember { mutableStateOf(false) }
         var volume by remember { mutableStateOf(75f) }
+        var monitorEnabled by remember { mutableStateOf(true) }
+        var monitorVolume by remember { mutableStateOf(0.8f) }
         var modRefresh by remember { mutableStateOf(0) }
 
         LaunchedEffect(Unit) {
@@ -321,6 +324,9 @@ class MainActivity : ComponentActivity() {
                     }
                     selectedMode = json.optInt("mode", selectedMode)
                     volume = json.optInt("volume", volume.toInt()).toFloat()
+                    monitorEnabled = json.optBoolean("monitor_enabled", monitorEnabled)
+                    monitorVolume = json.optDouble("monitor_volume", monitorVolume.toDouble())
+                        .toFloat().coerceIn(0f, 1.5f)
                 }
                 sessionService?.let { statusText = it.statusMessage }
                 delay(120)
@@ -571,6 +577,48 @@ class MainActivity : ComponentActivity() {
                         color = Color(0xFF9AA5AE),
                         fontFamily = FontFamily.Monospace,
                     )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    Text("Monitor", color = Color(0xFF9AA5AE))
+                    Spacer(Modifier.width(4.dp))
+                    Checkbox(
+                        checked = monitorEnabled,
+                        onCheckedChange = {
+                            monitorEnabled = it
+                            sessionService?.setMonitorEnabled(it)
+                        },
+                    )
+                    Text(
+                        if (monitorEnabled) "on" else "muted",
+                        color = Color(0xFFCFD6DE),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Gain %.2f".format(monitorVolume), color = Color(0xFFCFD6DE))
+                    Slider(
+                        value = monitorVolume,
+                        onValueChange = { v ->
+                            val clamped = v.coerceIn(0f, 1.5f)
+                            monitorVolume = clamped
+                            sessionService?.setMonitorVolume(clamped)
+                        },
+                        valueRange = 0f..1.5f,
+                        modifier = Modifier.width(160.dp),
+                    )
+                    if (sessionService?.isAudioRunning == true && sessionService?.isMonitorRunning == false) {
+                        Text("output unavailable", color = Color(0xFFE0A030))
+                    } else {
+                        Text(
+                            "rendered %d  muted %d".format(
+                                snapshot.optLong("monitor_rendered_frames", 0L),
+                                snapshot.optLong("monitor_muted_frames", 0L),
+                            ),
+                            color = Color(0xFF9AA5AE),
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                 }
                 val bins = spectrum?.optJSONArray("bins")
                 if (bins != null && bins.length() >= 2) {

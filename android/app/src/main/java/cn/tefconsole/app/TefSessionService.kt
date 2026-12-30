@@ -34,6 +34,7 @@ class TefSessionService : Service() {
     private var handle: Long = 0L
     private var usbSession: UsbSerialSession? = null
     private var audioCapture: AudioCapture? = null
+    private var audioMonitor: AudioMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var inForeground = false
 
@@ -43,6 +44,9 @@ class TefSessionService : Service() {
 
     val isAudioRunning: Boolean
         get() = audioCapture != null
+
+    val isMonitorRunning: Boolean
+        get() = audioMonitor != null
 
     val isUsbRunning: Boolean
         get() = usbSession != null
@@ -154,10 +158,18 @@ class TefSessionService : Service() {
             return false
         }
         audioCapture = capture
-        statusMessage = if (usbSession != null) {
-            "Connected + audio capture running"
+        // Monitor playback is best-effort: a missing output route must not
+        // stop capture, recording or decoder processing.
+        val monitor = AudioMonitor(handle)
+        if (monitor.start()) {
+            audioMonitor = monitor
         } else {
-            "Audio capture running"
+            Log.w(TAG, "Monitor playback unavailable; capture continues")
+        }
+        statusMessage = if (usbSession != null) {
+            "Connected + audio capture/monitor running"
+        } else {
+            "Audio capture/monitor running"
         }
         refreshForegroundState()
         return true
@@ -167,6 +179,14 @@ class TefSessionService : Service() {
         stopAudioInternal()
         statusMessage = if (usbSession != null) "Connected" else "Disconnected"
         refreshForegroundState()
+    }
+
+    fun setMonitorEnabled(enabled: Boolean): Boolean {
+        return handle != 0L && NativeBridge.nativeSetMonitorEnabled(handle, enabled)
+    }
+
+    fun setMonitorVolume(volume: Float): Boolean {
+        return handle != 0L && NativeBridge.nativeSetMonitorVolume(handle, volume)
     }
 
     fun stopAll() {
@@ -230,6 +250,8 @@ class TefSessionService : Service() {
     }
 
     private fun stopAudioInternal() {
+        audioMonitor?.stop()
+        audioMonitor = null
         audioCapture?.stop()
         audioCapture = null
     }
@@ -369,7 +391,7 @@ class TefSessionService : Service() {
             if (usbSession != null) append("USB CDC connected")
             if (audioCapture != null) {
                 if (isNotEmpty()) append(" · ")
-                append("Audio capture active")
+                append(if (audioMonitor != null) "Audio capture + monitor" else "Audio capture active")
             }
             if (isEmpty()) append(statusMessage)
         }

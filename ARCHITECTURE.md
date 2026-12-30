@@ -99,8 +99,14 @@ Rules:
   runs dedicated reader/writer threads; reader feeds JNI `nativeFeedRx`,
   writer drains `nativeTakeTx` via bulk OUT.
 - Android `AudioCapture`: dedicated AudioRecord reader thread captures
-  interleaved stereo PCM16 and calls `nativeFeedAudio`; JNI processes
-  spectrum/stereo decoders/recorder synchronously.
+  interleaved stereo PCM16 and calls `nativeFeedAudio`; JNI pushes frames
+  through core `AudioPipeline` (capture always feeds spectrum/stereo
+  decoders/recorder synchronously; monitor queue is independent).
+- Android `AudioMonitor`: dedicated AudioTrack pull thread calls JNI
+  `nativeReadMonitor` (core `AudioPipeline::renderMonitor`, monitor mute/gain
+  applied natively, defaults enabled + 0.8 gain like desktop) and writes
+  stereo 48 kHz PCM16; owned by `TefSessionService` alongside capture,
+  best-effort so missing output route never stops capture.
 
 ## Mode organization
 

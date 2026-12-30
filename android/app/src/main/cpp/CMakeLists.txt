@@ -33,6 +33,7 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/engine/favorites.cpp
     ${CORE_ROOT}/src/engine/operating_mode.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
+    ${CORE_ROOT}/src/audio/audio_pipeline.cpp
     ${CORE_ROOT}/src/audio/audio_prefs.cpp
     ${CORE_ROOT}/src/audio/recorder.cpp
     ${CORE_ROOT}/src/decode/decoder.cpp

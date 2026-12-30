@@ -1,6 +1,8 @@
 #include "tefconsole/engine/controller.h"
 
+#include "tefconsole/io/queue_transport.h"
 #include "tefconsole/io/serial_transport.h"
+#include "tefconsole/io/tcp_transport.h"
 
 #include <algorithm>
 #include <chrono>
@@ -17,7 +19,62 @@ uint64_t nowMillis()
         duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
 }
 
+uint64_t steadyMillis()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+bool isValidSaltLine(const std::string& line)
+{
+    // xdrd and ESP32 xdr_tcp emit a 16-char token from [A-Za-z0-9_-].
+    // Accept 8..64 printable non-whitespace chars that are not protocol responses.
+    if (line.size() < 8 || line.size() > 64) {
+        return false;
+    }
+    if (line == "a0" || line == "a1" || line == "OK" || line == "X") {
+        return false;
+    }
+    for (unsigned char c : line) {
+        if (c <= 0x20 || c >= 0x7F) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+const char* transportKindName(TransportKind kind)
+{
+    switch (kind) {
+    case TransportKind::Serial: return "serial";
+    case TransportKind::UsbQueue: return "usb";
+    case TransportKind::XdrTcp: return "tcp";
+    case TransportKind::None:
+    default: return "none";
+    }
+}
+
+const char* connectionPhaseName(ConnectionPhase phase)
+{
+    switch (phase) {
+    case ConnectionPhase::Connecting: return "connecting";
+    case ConnectionPhase::Authenticating: return "authenticating";
+    case ConnectionPhase::Handshaking: return "handshaking";
+    case ConnectionPhase::Ready: return "ready";
+    case ConnectionPhase::Reconnecting: return "reconnecting";
+    case ConnectionPhase::AuthFailed: return "auth_failed";
+    case ConnectionPhase::Disconnected:
+    default: return "disconnected";
+    }
+}
+
+const char* authRoleName(AuthRole role)
+{
+    return role == AuthRole::Guest ? "guest" : "owner";
+}
 
 uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
                               uint32_t from_khz, uint32_t to_khz)
@@ -122,9 +179,13 @@ bool RadioController::connect(const std::string& path, int baud)
     if (running_.load() || reader_.joinable() || connected_.load()) {
         disconnect();
     }
+    stop_requested_.store(false);
+    reconnect_now_.store(false);
     if (!transport_) {
         transport_ = std::make_unique<io::SerialTransport>();
     }
+    const bool is_queue = dynamic_cast<io::QueueTransport*>(transport_.get()) != nullptr;
+    const TransportKind kind = is_queue ? TransportKind::UsbQueue : TransportKind::Serial;
     if (!transport_->open(path, baud)) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -132,20 +193,39 @@ bool RadioController::connect(const std::string& path, int baud)
             pushLogLocked(LogEntry::Kind::Error, "open " + path + " failed: " + last_error_);
             state_.connected = false;
             state_.session_ready = false;
+            state_.transport_kind = kind;
+            state_.conn_phase = ConnectionPhase::Disconnected;
+            state_.endpoint_label = path;
+            state_.last_error = last_error_;
         }
         notify();
         return false;
     }
 
+    last_rx_steady_ms_.store(steadyMillis());
     {
         std::lock_guard<std::mutex> lock(mutex_);
         rx_buffer_.clear();
         state_.connected = true;
         state_.session_ready = false;
+        state_.transport_kind = kind;
+        state_.conn_phase = ConnectionPhase::Handshaking;
+        state_.auth_role = AuthRole::Owner;
+        state_.endpoint_label = path;
+        state_.active_profile_id.clear();
+        state_.online_auth = 0;
+        state_.online_guest = 0;
+        state_.rtt_ms = -1;
+        state_.last_rx_age_ms = 0;
+        state_.stream_stalled = false;
+        state_.auto_reconnect = false;
+        state_.reconnect_attempt = 0;
+        state_.reconnect_in_ms = 0;
         state_.scan_active = false;
         state_.has_capabilities = false;
         capabilities_requested_ = false;
         last_error_.clear();
+        state_.last_error.clear();
         rds_decoder_.reset();
         state_.rds = RdsState {};
         pushLogLocked(LogEntry::Kind::System, "opened " + path + " at " + std::to_string(baud) + " baud");
@@ -158,27 +238,129 @@ bool RadioController::connect(const std::string& path, int baud)
     return sendCommand("x", true);
 }
 
+bool RadioController::connectTcp(const TcpConnectOptions& raw_options)
+{
+    if (running_.load() || reader_.joinable() || connected_.load()) {
+        disconnect();
+    }
+
+    TcpConnectOptions opts = raw_options;
+    if (opts.port == 0) {
+        opts.port = 7373;
+    }
+    std::string parsed_host;
+    uint16_t parsed_port = opts.port;
+    if (!io::TcpTransport::parseEndpoint(opts.host, &parsed_host, &parsed_port, opts.port)) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_error_ = "invalid TCP host";
+            state_.connected = false;
+            state_.session_ready = false;
+            state_.transport_kind = TransportKind::XdrTcp;
+            state_.conn_phase = ConnectionPhase::Disconnected;
+            state_.last_error = last_error_;
+            pushLogLocked(LogEntry::Kind::Error, "TCP connect failed: " + last_error_);
+        }
+        notify();
+        return false;
+    }
+    opts.host = parsed_host;
+    opts.port = parsed_port;
+    opts.connect_timeout_ms = std::clamp(opts.connect_timeout_ms, 200, 30000);
+    opts.initial_reconnect_ms = std::clamp(opts.initial_reconnect_ms, 20, 30000);
+    opts.max_reconnect_ms = std::clamp(opts.max_reconnect_ms, opts.initial_reconnect_ms, 60000);
+    opts.stall_timeout_ms = std::clamp(opts.stall_timeout_ms, 500, 60000);
+
+    const std::string ep_addr = opts.host + ":" + std::to_string(opts.port);
+    const std::string ep_label =
+        opts.profile_name.empty() ? ep_addr : (opts.profile_name + " (" + ep_addr + ")");
+
+    stop_requested_.store(false);
+    reconnect_now_.store(false);
+    connected_.store(false);
+    last_rx_steady_ms_.store(0);
+    transport_ = std::make_unique<io::TcpTransport>();
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        rx_buffer_.clear();
+        state_.connected = false;
+        state_.session_ready = false;
+        state_.transport_kind = TransportKind::XdrTcp;
+        state_.conn_phase = ConnectionPhase::Connecting;
+        state_.auth_role = opts.guest_only ? AuthRole::Guest : AuthRole::Owner;
+        state_.endpoint_label = ep_label;
+        state_.active_profile_id = opts.profile_id;
+        state_.online_auth = 0;
+        state_.online_guest = 0;
+        state_.rtt_ms = -1;
+        state_.last_rx_age_ms = -1;
+        state_.stream_stalled = false;
+        state_.auto_reconnect = opts.auto_reconnect;
+        state_.reconnect_attempt = 0;
+        state_.reconnect_in_ms = 0;
+        state_.scan_active = false;
+        state_.has_capabilities = false;
+        capabilities_requested_ = false;
+        last_error_.clear();
+        state_.last_error.clear();
+        rds_decoder_.reset();
+        state_.rds = RdsState {};
+        pushLogLocked(LogEntry::Kind::System, "connecting XDR TCP " + ep_addr + "...");
+    }
+    running_.store(true);
+    reader_ = std::thread(&RadioController::tcpSessionLoop, this, opts);
+    notify();
+    return true;
+}
+
+void RadioController::reconnectNow()
+{
+    reconnect_now_.store(true);
+}
+
+void RadioController::cancelReconnect()
+{
+    disconnect();
+}
+
 void RadioController::disconnect()
 {
+    stop_requested_.store(true);
+    reconnect_now_.store(false);
+
+    // Send graceful shutdown command 'X' before closing an active XDR TCP session.
+    const bool send_x = [&]() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return state_.transport_kind == TransportKind::XdrTcp && connected_.load();
+    }();
+    if (send_x && transport_ && transport_->isOpen()) {
+        (void)sendRawLineUnchecked(protocol::commandDisconnect(), true);
+    }
+
     running_.store(false);
+    if (transport_) {
+        transport_->close();
+    }
     if (reader_.joinable()) {
         reader_.join();
     }
-    bool was_connected = connected_.exchange(false);
-    if (transport_ && transport_->isOpen()) {
-        transport_->close();
-    }
+    bool was_active = connected_.exchange(false);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        was_connected = was_connected || state_.connected;
+        was_active = was_active || state_.connected ||
+                     state_.conn_phase != ConnectionPhase::Disconnected;
         state_.connected = false;
         state_.session_ready = false;
+        state_.conn_phase = ConnectionPhase::Disconnected;
+        state_.stream_stalled = false;
+        state_.reconnect_in_ms = 0;
         state_.scan_active = false;
-        if (was_connected) {
+        if (was_active) {
             pushLogLocked(LogEntry::Kind::System, "disconnected");
         }
     }
-    if (was_connected) {
+    if (was_active) {
         notify();
     }
 }
@@ -197,7 +379,16 @@ std::string RadioController::lastError() const
 RadioState RadioController::snapshot() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return state_;
+    RadioState copy = state_;
+    copy.last_error = last_error_;
+    const uint64_t last_rx = last_rx_steady_ms_.load();
+    if (copy.connected && last_rx > 0) {
+        const uint64_t now = steadyMillis();
+        copy.last_rx_age_ms = now >= last_rx ? static_cast<int>(now - last_rx) : 0;
+    } else {
+        copy.last_rx_age_ms = -1;
+    }
+    return copy;
 }
 
 std::vector<LogEntry> RadioController::logs() const
@@ -215,9 +406,9 @@ void RadioController::clearLogs()
     notify();
 }
 
-bool RadioController::sendCommand(const std::string& command, bool log_tx)
+bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_tx)
 {
-    if (!connected_.load() || !transport_ || !transport_->isOpen()) {
+    if (!transport_ || !transport_->isOpen()) {
         return false;
     }
     std::string line = command + "\n";
@@ -226,6 +417,7 @@ bool RadioController::sendCommand(const std::string& command, bool log_tx)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             last_error_ = transport_->lastError();
+            state_.last_error = last_error_;
             pushLogLocked(LogEntry::Kind::Error, "write failed: " + last_error_);
         }
         notify();
@@ -235,6 +427,22 @@ bool RadioController::sendCommand(const std::string& command, bool log_tx)
         pushLog(LogEntry::Kind::Tx, command);
     }
     return true;
+}
+
+bool RadioController::sendCommand(const std::string& command, bool log_tx)
+{
+    if (!connected_.load() || !transport_ || !transport_->isOpen()) {
+        return false;
+    }
+    const bool is_guest = [&]() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return state_.auth_role == AuthRole::Guest;
+    }();
+    if (is_guest && command != "x" && command != "X") {
+        pushLog(LogEntry::Kind::System, "guest read-only mode: command blocked");
+        return false;
+    }
+    return sendRawLineUnchecked(command, log_tx);
 }
 
 bool RadioController::sendRaw(const std::string& line)
@@ -385,13 +593,33 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         case protocol::WireEvent::Type::Ok:
             state_.session_ready = true;
             state_.connected = true;
+            state_.conn_phase = ConnectionPhase::Ready;
+            state_.stream_stalled = false;
             pushLogLocked(LogEntry::Kind::System, "session established");
             break;
         case protocol::WireEvent::Type::Disconnect:
             state_.session_ready = false;
             state_.connected = false;
+            state_.conn_phase = ConnectionPhase::Disconnected;
             connected_.store(false);
             pushLogLocked(LogEntry::Kind::System, "device closed session");
+            break;
+        case protocol::WireEvent::Type::TcpAuthFailed:
+            state_.session_ready = false;
+            state_.connected = false;
+            state_.conn_phase = ConnectionPhase::AuthFailed;
+            last_error_ = "XDR TCP authentication failed (password rejected)";
+            state_.last_error = last_error_;
+            connected_.store(false);
+            pushLogLocked(LogEntry::Kind::Error, last_error_);
+            break;
+        case protocol::WireEvent::Type::TcpGuestMode:
+            state_.auth_role = AuthRole::Guest;
+            pushLogLocked(LogEntry::Kind::System, "XDR TCP guest read-only mode granted");
+            break;
+        case protocol::WireEvent::Type::TcpOnlineUsers:
+            state_.online_auth = ev.value;
+            state_.online_guest = ev.value2;
             break;
         case protocol::WireEvent::Type::Error:
             last_error_ = ev.error;
@@ -695,8 +923,10 @@ void RadioController::readLoop()
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 last_error_ = transport_->lastError();
+                state_.last_error = last_error_;
                 state_.connected = false;
                 state_.session_ready = false;
+                state_.conn_phase = ConnectionPhase::Disconnected;
                 state_.scan_active = false;
                 pushLogLocked(LogEntry::Kind::Error, "read failed: " + last_error_);
                 notify_needed = true;
@@ -710,11 +940,13 @@ void RadioController::readLoop()
         if (n == 0) {
             continue;
         }
+        last_rx_steady_ms_.store(steadyMillis());
         bool notify_log_rx = true;
         bool got_line = false;
         bool request_caps = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            state_.stream_stalled = false;
             rx_buffer_.append(reinterpret_cast<const char*>(buffer.data()),
                               static_cast<size_t>(n));
             size_t newline = 0;
@@ -742,6 +974,310 @@ void RadioController::readLoop()
             notify();
         }
     }
+    running_.store(false);
+}
+
+void RadioController::tcpSessionLoop(TcpConnectOptions options)
+{
+    auto* tcp = dynamic_cast<io::TcpTransport*>(transport_.get());
+    if (tcp == nullptr) {
+        running_.store(false);
+        return;
+    }
+
+    int backoff_ms = options.initial_reconnect_ms;
+    int attempt = 0;
+    std::vector<uint8_t> buffer(512);
+
+    while (running_.load() && !stop_requested_.load()) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state_.connected = false;
+            state_.session_ready = false;
+            state_.conn_phase =
+                attempt == 0 ? ConnectionPhase::Connecting : ConnectionPhase::Reconnecting;
+            state_.stream_stalled = false;
+            state_.reconnect_attempt = attempt;
+            state_.reconnect_in_ms = 0;
+            state_.auth_role = options.guest_only ? AuthRole::Guest : AuthRole::Owner;
+            state_.scan_active = false;
+            state_.has_capabilities = false;
+            capabilities_requested_ = false;
+            rx_buffer_.clear();
+        }
+        notify();
+
+        if (!tcp->openTcp(options.host, options.port, options.connect_timeout_ms)) {
+            if (stop_requested_.load() || !running_.load()) {
+                break;
+            }
+            const std::string err = tcp->lastError();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_error_ = err;
+                state_.last_error = err;
+                pushLogLocked(LogEntry::Kind::Error, "TCP connect failed: " + err);
+            }
+            notify();
+        } else {
+            const int tcp_rtt = tcp->connectRttMs();
+            connected_.store(true);
+            last_rx_steady_ms_.store(steadyMillis());
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.connected = true;
+                state_.conn_phase = ConnectionPhase::Authenticating;
+                state_.rtt_ms = tcp_rtt;
+                state_.stream_stalled = false;
+                state_.online_auth = 0;
+                state_.online_guest = 0;
+                last_error_.clear();
+                state_.last_error.clear();
+                rds_decoder_.reset();
+                state_.rds = RdsState {};
+                pushLogLocked(LogEntry::Kind::System,
+                              "TCP connected to " + options.host + ":" +
+                                  std::to_string(options.port) +
+                                  (tcp_rtt >= 0 ? (" (RTT " + std::to_string(tcp_rtt) + " ms)")
+                                                : ""));
+            }
+            notify();
+
+            enum class TcpStage { WaitSalt, WaitAuth, Active };
+            TcpStage stage = TcpStage::WaitSalt;
+            const uint64_t stage_start_ms = steadyMillis();
+            uint64_t handshake_sent_ms = 0;
+            bool auth_failed_fatal = false;
+            bool session_had_ready = false;
+
+            while (running_.load() && !stop_requested_.load() && tcp->isOpen()) {
+                const int n = tcp->read(buffer.data(), buffer.size(), 50);
+                if (n < 0) {
+                    if (!stop_requested_.load() && running_.load()) {
+                        const std::string err = tcp->lastError();
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        if (state_.conn_phase != ConnectionPhase::AuthFailed) {
+                            last_error_ = err;
+                            state_.last_error = err;
+                            pushLogLocked(LogEntry::Kind::Error, "TCP read closed: " + err);
+                        }
+                    }
+                    break;
+                }
+
+                const uint64_t now = steadyMillis();
+                if (n == 0) {
+                    if (stage == TcpStage::WaitSalt &&
+                        now - stage_start_ms > static_cast<uint64_t>(options.connect_timeout_ms)) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        last_error_ = "XDR TCP salt challenge timed out";
+                        state_.last_error = last_error_;
+                        pushLogLocked(LogEntry::Kind::Error, last_error_);
+                        break;
+                    }
+                    if (stage == TcpStage::Active && session_had_ready) {
+                        const uint64_t last_rx = last_rx_steady_ms_.load();
+                        if (last_rx > 0 &&
+                            now - last_rx > static_cast<uint64_t>(options.stall_timeout_ms)) {
+                            {
+                                std::lock_guard<std::mutex> lock(mutex_);
+                                state_.stream_stalled = true;
+                                last_error_ = "XDR TCP stream stalled (no data received)";
+                                state_.last_error = last_error_;
+                                pushLogLocked(LogEntry::Kind::Error, last_error_);
+                            }
+                            notify();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                last_rx_steady_ms_.store(now);
+                std::string auth_response_to_send;
+                bool send_startup_x = false;
+                bool request_caps = false;
+                bool got_event = false;
+
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    state_.stream_stalled = false;
+                    rx_buffer_.append(reinterpret_cast<const char*>(buffer.data()),
+                                      static_cast<size_t>(n));
+                    size_t newline = 0;
+                    while ((newline = rx_buffer_.find('\n')) != std::string::npos) {
+                        std::string line = rx_buffer_.substr(0, newline);
+                        rx_buffer_.erase(0, newline + 1);
+                        if (!line.empty() && line.back() == '\r') {
+                            line.pop_back();
+                        }
+                        if (line.empty()) {
+                            continue;
+                        }
+
+                        if (stage == TcpStage::WaitSalt) {
+                            if (line == "a0") {
+                                bool log_rx = true;
+                                handleLineLocked(line, &log_rx);
+                                auth_failed_fatal = true;
+                                got_event = true;
+                                break;
+                            }
+                            if (isValidSaltLine(line)) {
+                                if (options.guest_only) {
+                                    auth_response_to_send = std::string(40, '0');
+                                    pushLogLocked(LogEntry::Kind::System,
+                                                  "TCP auth challenge received (guest mode)");
+                                } else {
+                                    auth_response_to_send =
+                                        protocol::xdrTcpAuthHash(line, options.password);
+                                    pushLogLocked(LogEntry::Kind::System,
+                                                  "TCP auth challenge received (SHA-1 redacted)");
+                                }
+                                stage = TcpStage::WaitAuth;
+                                got_event = true;
+                                break;
+                            }
+                            // Non-salt server line: fall through to protocol parser.
+                        }
+
+                        bool notify_log_rx = true;
+                        handleLineLocked(line, &notify_log_rx);
+                        got_event = true;
+
+                        if (state_.conn_phase == ConnectionPhase::AuthFailed) {
+                            auth_failed_fatal = true;
+                            break;
+                        }
+
+                        if (stage == TcpStage::WaitAuth) {
+                            // Server sent 'a1', 'o<auth>,<guest>', or initial tuner state.
+                            stage = TcpStage::Active;
+                            if (state_.auth_role == AuthRole::Guest) {
+                                // xdrd does not forward 'x' to the tuner for guest clients;
+                                // the guest session is ready immediately upon receiving a1/state.
+                                state_.session_ready = true;
+                                state_.conn_phase = ConnectionPhase::Ready;
+                                session_had_ready = true;
+                            } else if (!state_.session_ready) {
+                                state_.conn_phase = ConnectionPhase::Handshaking;
+                                send_startup_x = true;
+                            }
+                        }
+
+                        if (state_.session_ready) {
+                            session_had_ready = true;
+                            if (handshake_sent_ms > 0) {
+                                const int hs_rtt = static_cast<int>(now - handshake_sent_ms);
+                                if (hs_rtt >= 0 && (state_.rtt_ms < 0 || hs_rtt < 5000)) {
+                                    state_.rtt_ms = hs_rtt;
+                                }
+                                handshake_sent_ms = 0;
+                            }
+                            if (!capabilities_requested_ &&
+                                state_.auth_role != AuthRole::Guest) {
+                                capabilities_requested_ = true;
+                                request_caps = true;
+                            }
+                        }
+                    }
+                    if (rx_buffer_.size() > 4096) {
+                        rx_buffer_.clear();
+                    }
+                }
+
+                if (!auth_response_to_send.empty()) {
+                    // Never log SHA-1 auth response or password.
+                    if (!sendRawLineUnchecked(auth_response_to_send, false)) {
+                        break;
+                    }
+                }
+                if (send_startup_x) {
+                    handshake_sent_ms = steadyMillis();
+                    if (!sendRawLineUnchecked("x", true)) {
+                        break;
+                    }
+                }
+                if (request_caps) {
+                    (void)sendCommand(protocol::commandExtCap());
+                }
+                if (got_event) {
+                    notify();
+                }
+                if (auth_failed_fatal) {
+                    break;
+                }
+            }
+
+            connected_.store(false);
+            tcp->close();
+
+            if (auth_failed_fatal) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    state_.connected = false;
+                    state_.session_ready = false;
+                    state_.conn_phase = ConnectionPhase::AuthFailed;
+                    state_.reconnect_in_ms = 0;
+                }
+                notify();
+                break;
+            }
+
+            if (session_had_ready) {
+                backoff_ms = options.initial_reconnect_ms;
+                attempt = 0;
+            }
+        }
+
+        if (stop_requested_.load() || !running_.load() || !options.auto_reconnect) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.connected = false;
+                state_.session_ready = false;
+                if (state_.conn_phase != ConnectionPhase::AuthFailed) {
+                    state_.conn_phase = ConnectionPhase::Disconnected;
+                }
+                state_.reconnect_in_ms = 0;
+            }
+            notify();
+            break;
+        }
+
+        ++attempt;
+        const int wait_ms = backoff_ms;
+        backoff_ms = std::min(backoff_ms * 2, options.max_reconnect_ms);
+        const uint64_t wake_at = steadyMillis() + static_cast<uint64_t>(wait_ms);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state_.connected = false;
+            state_.session_ready = false;
+            state_.conn_phase = ConnectionPhase::Reconnecting;
+            state_.reconnect_attempt = attempt;
+            state_.reconnect_in_ms = wait_ms;
+            pushLogLocked(LogEntry::Kind::System,
+                          "reconnecting in " + std::to_string(wait_ms) + " ms (attempt " +
+                              std::to_string(attempt) + ")");
+        }
+        notify();
+
+        while (running_.load() && !stop_requested_.load()) {
+            if (reconnect_now_.exchange(false)) {
+                break;
+            }
+            const uint64_t now = steadyMillis();
+            if (now >= wake_at) {
+                break;
+            }
+            const int rem = static_cast<int>(wake_at - now);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.reconnect_in_ms = rem;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min(rem, 40)));
+        }
+    }
+
     running_.store(false);
 }
 

@@ -662,6 +662,101 @@ std::string commandExtDecoder(const std::string& mode, int rtty_mode, bool rever
 }
 
 std::string commandVersionInfo() { return "VI"; }
+std::string commandDisconnect() { return "X"; }
+
+namespace {
+
+inline uint32_t rol32(uint32_t value, unsigned bits)
+{
+    return (value << bits) | (value >> (32U - bits));
+}
+
+} // namespace
+
+std::string sha1Hex(const std::string& data)
+{
+    uint32_t h0 = 0x67452301U;
+    uint32_t h1 = 0xEFCDAB89U;
+    uint32_t h2 = 0x98BADCFEU;
+    uint32_t h3 = 0x10325476U;
+    uint32_t h4 = 0xC3D2E1F0U;
+
+    const uint64_t bit_len = static_cast<uint64_t>(data.size()) * 8ULL;
+    std::vector<uint8_t> msg(data.begin(), data.end());
+    msg.push_back(0x80U);
+    while ((msg.size() % 64U) != 56U) {
+        msg.push_back(0x00U);
+    }
+    for (int i = 7; i >= 0; --i) {
+        msg.push_back(static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFFU));
+    }
+
+    for (size_t chunk = 0; chunk < msg.size(); chunk += 64U) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            const size_t idx = chunk + static_cast<size_t>(i) * 4U;
+            w[i] = (static_cast<uint32_t>(msg[idx]) << 24) |
+                   (static_cast<uint32_t>(msg[idx + 1]) << 16) |
+                   (static_cast<uint32_t>(msg[idx + 2]) << 8) |
+                   static_cast<uint32_t>(msg[idx + 3]);
+        }
+        for (int i = 16; i < 80; ++i) {
+            w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1U);
+        }
+
+        uint32_t a = h0;
+        uint32_t b = h1;
+        uint32_t c = h2;
+        uint32_t d = h3;
+        uint32_t e = h4;
+
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f = 0;
+            uint32_t k = 0;
+            if (i < 20) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999U;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1U;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDCU;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6U;
+            }
+            const uint32_t temp = rol32(a, 5U) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = rol32(b, 30U);
+            b = a;
+            a = temp;
+        }
+
+        h0 += a;
+        h1 += b;
+        h2 += c;
+        h3 += d;
+        h4 += e;
+    }
+
+    static const char kHex[] = "0123456789abcdef";
+    const uint32_t words[5] = {h0, h1, h2, h3, h4};
+    std::string out;
+    out.reserve(40);
+    for (uint32_t word : words) {
+        for (int shift = 28; shift >= 0; shift -= 4) {
+            out.push_back(kHex[(word >> shift) & 0x0FU]);
+        }
+    }
+    return out;
+}
+
+std::string xdrTcpAuthHash(const std::string& salt, const std::string& password)
+{
+    return sha1Hex(salt + password);
+}
 std::string commandAudioInfo() { return "AI"; }
 std::string commandAudioDiagnostics() { return "AD"; }
 std::string commandAudioProfileSet(const std::string& profile, bool clear)
@@ -998,6 +1093,39 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
     case 'X':
         events.push_back(eventOf(WireEvent::Type::Disconnect));
         return events;
+
+    case 'a': {
+        if (trimmed_rest == "0") {
+            events.push_back(eventOf(WireEvent::Type::TcpAuthFailed));
+            return events;
+        }
+        if (trimmed_rest == "1") {
+            events.push_back(eventOf(WireEvent::Type::TcpGuestMode));
+            return events;
+        }
+        WireEvent ev = eventOf(WireEvent::Type::Raw);
+        ev.text = line;
+        events.push_back(ev);
+        return events;
+    }
+
+    case 'o': {
+        auto parts = split(trimmed_rest, ',');
+        int auth_users = 0;
+        int guest_users = 0;
+        if (parts.size() >= 2 && parseInt(trim(parts[0]), &auth_users) &&
+            parseInt(trim(parts[1]), &guest_users)) {
+            WireEvent ev = eventOf(WireEvent::Type::TcpOnlineUsers);
+            ev.value = std::max(0, auth_users);
+            ev.value2 = std::max(0, guest_users);
+            events.push_back(ev);
+            return events;
+        }
+        WireEvent ev = eventOf(WireEvent::Type::Raw);
+        ev.text = line;
+        events.push_back(ev);
+        return events;
+    }
 
     case 'E': {
         if (!trimmed_rest.empty() && trimmed_rest[0] == '_') {

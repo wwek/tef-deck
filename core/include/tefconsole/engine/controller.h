@@ -18,6 +18,46 @@
 
 namespace tefconsole::engine {
 
+enum class TransportKind {
+    None = 0,
+    Serial,
+    UsbQueue,
+    XdrTcp,
+};
+
+enum class ConnectionPhase {
+    Disconnected = 0,
+    Connecting,
+    Authenticating,
+    Handshaking,
+    Ready,
+    Reconnecting,
+    AuthFailed,
+};
+
+enum class AuthRole {
+    Owner = 0,
+    Guest,
+};
+
+const char* transportKindName(TransportKind kind);
+const char* connectionPhaseName(ConnectionPhase phase);
+const char* authRoleName(AuthRole role);
+
+struct TcpConnectOptions {
+    std::string host;
+    uint16_t port = 7373;
+    std::string password;
+    bool guest_only = false;
+    bool auto_reconnect = true;
+    int connect_timeout_ms = 5000;
+    int initial_reconnect_ms = 1000;
+    int max_reconnect_ms = 30000;
+    int stall_timeout_ms = 6000;
+    std::string profile_id;
+    std::string profile_name;
+};
+
 struct RdsState {
     int pi = -1;
     int pty = -1;
@@ -36,6 +76,20 @@ struct RdsState {
 struct RadioState {
     bool connected = false;
     bool session_ready = false;
+    TransportKind transport_kind = TransportKind::None;
+    ConnectionPhase conn_phase = ConnectionPhase::Disconnected;
+    AuthRole auth_role = AuthRole::Owner;
+    std::string endpoint_label;
+    std::string active_profile_id;
+    int online_auth = 0;
+    int online_guest = 0;
+    int rtt_ms = -1;
+    int last_rx_age_ms = -1;
+    bool stream_stalled = false;
+    bool auto_reconnect = false;
+    int reconnect_attempt = 0;
+    int reconnect_in_ms = 0;
+    std::string last_error;
     protocol::TunerMode mode = protocol::TunerMode::FM;
     protocol::Demod demod = protocol::Demod::WFM;
     protocol::Band band = protocol::Band::FM;
@@ -170,6 +224,9 @@ public:
 
     void setTransport(std::unique_ptr<io::Transport> transport);
     bool connect(const std::string& path, int baud = 115200);
+    bool connectTcp(const TcpConnectOptions& options);
+    void reconnectNow();
+    void cancelReconnect();
     void disconnect();
     bool isConnected() const;
     std::string lastError() const;
@@ -238,10 +295,12 @@ public:
 
 private:
     void readLoop();
+    void tcpSessionLoop(TcpConnectOptions options);
     void handleLineLocked(const std::string& line, bool* notify_log_rx);
     void handleExtCapabilityLocked(const protocol::WireEvent& event);
     void syncRdsLocked();
     bool sendCommand(const std::string& command, bool log_tx = true);
+    bool sendRawLineUnchecked(const std::string& line, bool log_tx);
     void pushLog(LogEntry::Kind kind, const std::string& text);
     void pushLogLocked(LogEntry::Kind kind, const std::string& text);
     void notify();
@@ -256,7 +315,10 @@ private:
     std::unique_ptr<io::Transport> transport_;
     std::thread reader_;
     std::atomic<bool> running_ {false};
+    std::atomic<bool> stop_requested_ {false};
+    std::atomic<bool> reconnect_now_ {false};
     std::atomic<bool> connected_ {false};
+    std::atomic<uint64_t> last_rx_steady_ms_ {0};
     bool capabilities_requested_ = false;
     std::string rx_buffer_;
 };

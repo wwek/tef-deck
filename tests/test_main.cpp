@@ -7,8 +7,24 @@
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/favorites.h"
 #include "tefconsole/engine/operating_mode.h"
+#include "tefconsole/engine/server_profiles.h"
+#include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <ft8/constants.h>
 #include <ft8/encode.h>
@@ -3382,12 +3398,447 @@ void testReconnectStress()
     controller.disconnect();
 }
 
+void testSha1AndXdrTcpProtocol()
+{
+    // Standard FIPS 180-4 / RFC 3174 vectors.
+    check(protocol::sha1Hex("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+          "SHA-1 empty vector");
+    check(protocol::sha1Hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "SHA-1 abc vector");
+    check(protocol::sha1Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+              "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+          "SHA-1 448-bit vector");
+
+    const std::string salt = "AbCdEf0123456789";
+    const std::string auth = protocol::xdrTcpAuthHash(salt, "secret123");
+    check(auth.size() == 40 && auth == protocol::sha1Hex(salt + "secret123"),
+          "xdrTcpAuthHash computes 40-hex SHA1(salt+password)");
+
+    auto ev_fail = protocol::parseLine("a0");
+    check(ev_fail.size() == 1 && ev_fail[0].type == protocol::WireEvent::Type::TcpAuthFailed,
+          "parseLine a0 -> TcpAuthFailed");
+
+    auto ev_guest = protocol::parseLine("a1");
+    check(ev_guest.size() == 1 && ev_guest[0].type == protocol::WireEvent::Type::TcpGuestMode,
+          "parseLine a1 -> TcpGuestMode");
+
+    auto ev_online = protocol::parseLine("o2,3");
+    check(ev_online.size() == 1 &&
+              ev_online[0].type == protocol::WireEvent::Type::TcpOnlineUsers &&
+              ev_online[0].value == 2 && ev_online[0].value2 == 3,
+          "parseLine o2,3 -> TcpOnlineUsers(2, 3)");
+
+    check(protocol::commandDisconnect() == "X", "commandDisconnect -> X");
+
+    std::string host;
+    uint16_t port = 0;
+    check(io::TcpTransport::parseEndpoint("192.168.1.50:7374", &host, &port) &&
+              host == "192.168.1.50" && port == 7374,
+          "TcpTransport::parseEndpoint host:port");
+    check(io::TcpTransport::parseEndpoint("xdr://dx.example.org", &host, &port) &&
+              host == "dx.example.org" && port == 7373,
+          "TcpTransport::parseEndpoint default port + scheme");
+    check(io::TcpTransport::parseEndpoint("[::1]:8373", &host, &port) &&
+              host == "::1" && port == 8373,
+          "TcpTransport::parseEndpoint IPv6");
+}
+
+void testServerProfileStore()
+{
+    const std::string path = "/tmp/tef_console_test_servers.json";
+    const std::string export_path = "/tmp/tef_console_test_servers_nopw.json";
+    std::remove(path.c_str());
+    std::remove(export_path.c_str());
+
+    engine::ServerProfileStore store;
+    engine::ServerProfile p1;
+    p1.name = "Balcony TEF";
+    p1.host = "192.168.1.88:7374";
+    p1.password = "top-secret";
+    p1.auto_reconnect = true;
+    std::string id1;
+    check(store.addProfile(p1, &id1) && !id1.empty(), "ServerProfileStore addProfile host:port");
+    const auto* f1 = store.findProfile(id1);
+    check(f1 != nullptr && f1->host == "192.168.1.88" && f1->port == 7374,
+          "ServerProfileStore normalizes host:port");
+
+    engine::ServerProfile p2;
+    p2.name = "Remote DX";
+    p2.host = "dx.local";
+    p2.port = 7373;
+    p2.guest_only = true;
+    std::string id2;
+    check(store.addProfile(p2, &id2), "ServerProfileStore addProfile second");
+    check(store.touchConnected(id2, 19), "ServerProfileStore touchConnected promotes recent");
+    check(store.profiles().size() == 2 && store.profiles()[0].id == id2 &&
+              store.profiles()[0].last_rtt_ms == 19,
+          "ServerProfileStore recent ordering + RTT");
+
+    check(store.save(path, true), "ServerProfileStore save with password");
+    check(store.save(export_path, false), "ServerProfileStore export stripped passwords");
+
+    engine::ServerProfileStore loaded;
+    check(loaded.load(path) && loaded.profiles().size() == 2 &&
+              loaded.findProfile(id1)->password == "top-secret",
+          "ServerProfileStore load round-trip preserves password");
+
+    engine::ServerProfileStore loaded_nopw;
+    check(loaded_nopw.load(export_path) && loaded_nopw.findProfile(id1)->password.empty(),
+          "ServerProfileStore export strips password");
+
+    check(loaded.removeProfile(id1) && loaded.profiles().size() == 1,
+          "ServerProfileStore removeProfile");
+
+    std::remove(path.c_str());
+    std::remove(export_path.c_str());
+}
+
+#ifndef _WIN32
+class MockXdrTcpServer {
+public:
+    enum class Mode { AuthOk, AuthFail, GuestReadOnly, DropFirstThenOk };
+
+    explicit MockXdrTcpServer(Mode mode, std::string password = "pw123")
+        : mode_(mode), password_(std::move(password))
+    {
+    }
+
+    ~MockXdrTcpServer() { stop(); }
+
+    bool start()
+    {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listen_fd_ < 0) {
+            return false;
+        }
+        int one = 1;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            return false;
+        }
+        socklen_t len = sizeof(addr);
+        if (::getsockname(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), &len) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            return false;
+        }
+        port_ = ntohs(addr.sin_port);
+        if (::listen(listen_fd_, 4) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            return false;
+        }
+        running_.store(true);
+        thread_ = std::thread(&MockXdrTcpServer::serveLoop, this);
+        return true;
+    }
+
+    void stop()
+    {
+        running_.store(false);
+        if (listen_fd_ >= 0) {
+            ::shutdown(listen_fd_, SHUT_RDWR);
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+        }
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    uint16_t port() const { return port_; }
+    int connections() const { return conn_count_.load(); }
+    bool sawGracefulX() const { return saw_x_.load(); }
+    bool sawTuneCommand() const { return saw_tune_.load(); }
+
+private:
+    static bool sendStr(int fd, const std::string& s)
+    {
+        size_t sent = 0;
+        while (sent < s.size()) {
+            ssize_t n = ::send(fd, s.data() + sent, s.size() - sent, 0);
+            if (n <= 0) {
+                return false;
+            }
+            sent += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    static bool recvExact(int fd, char* buf, size_t len, int timeout_ms)
+    {
+        size_t got = 0;
+        while (got < len) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(fd, &rfds);
+            struct timeval tv {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+            int sel = ::select(fd + 1, &rfds, nullptr, nullptr, &tv);
+            if (sel <= 0) {
+                return false;
+            }
+            ssize_t n = ::recv(fd, buf + got, len - got, 0);
+            if (n <= 0) {
+                return false;
+            }
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    void serveLoop()
+    {
+        while (running_.load()) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(listen_fd_, &rfds);
+            struct timeval tv {0, 50000};
+            int sel = ::select(listen_fd_ + 1, &rfds, nullptr, nullptr, &tv);
+            if (sel <= 0) {
+                continue;
+            }
+            int fd = ::accept(listen_fd_, nullptr, nullptr);
+            if (fd < 0) {
+                continue;
+            }
+            const int idx = ++conn_count_;
+            handleClient(fd, idx);
+            ::close(fd);
+        }
+    }
+
+    void handleClient(int fd, int conn_index)
+    {
+        const std::string salt = "TeStSaLt12345678";
+        if (!sendStr(fd, salt + "\n")) {
+            return;
+        }
+        char reply[42] = {};
+        if (!recvExact(fd, reply, 41, 2000)) {
+            return;
+        }
+        const std::string got_hex(reply, 40);
+        const std::string expected = protocol::xdrTcpAuthHash(salt, password_);
+        const bool auth_ok = (got_hex == expected);
+
+        if (mode_ == Mode::AuthFail || (!auth_ok && mode_ != Mode::GuestReadOnly)) {
+            (void)sendStr(fd, "a0\n");
+            return;
+        }
+        if (mode_ == Mode::GuestReadOnly) {
+            (void)sendStr(fd, "a1\n");
+            (void)sendStr(fd, "T98500\n");
+            (void)sendStr(fd, "o1,1\n");
+        } else {
+            (void)sendStr(fd, "o1,0\n");
+        }
+
+        std::string rx;
+        char ch_buf[128];
+        int rx_lines = 0;
+        while (running_.load()) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(fd, &rfds);
+            struct timeval tv {0, 40000};
+            int sel = ::select(fd + 1, &rfds, nullptr, nullptr, &tv);
+            if (sel < 0) {
+                break;
+            }
+            if (sel == 0) {
+                if (mode_ == Mode::DropFirstThenOk && conn_index == 1 && rx_lines >= 1) {
+                    // Drop the first connection abruptly to trigger auto-reconnect.
+                    break;
+                }
+                continue;
+            }
+            ssize_t n = ::recv(fd, ch_buf, sizeof(ch_buf), 0);
+            if (n <= 0) {
+                break;
+            }
+            rx.append(ch_buf, static_cast<size_t>(n));
+            size_t nl = 0;
+            while ((nl = rx.find('\n')) != std::string::npos) {
+                std::string line = rx.substr(0, nl);
+                rx.erase(0, nl + 1);
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                ++rx_lines;
+                if (line == "x") {
+                    (void)sendStr(fd, "OK\nT87500\nSs55.0,4,2,114\n");
+                } else if (line == "@CAP") {
+                    (void)sendStr(fd, "@CAP,version=3.0.0,chip_model=TEF6686,air=1,ssb=1\n");
+                } else if (line == "X") {
+                    saw_x_.store(true);
+                    return;
+                } else if (!line.empty() && line[0] == 'T') {
+                    saw_tune_.store(true);
+                    (void)sendStr(fd, line + "\n");
+                }
+            }
+        }
+    }
+
+    Mode mode_;
+    std::string password_;
+    int listen_fd_ = -1;
+    uint16_t port_ = 0;
+    std::atomic<bool> running_ {false};
+    std::atomic<int> conn_count_ {0};
+    std::atomic<bool> saw_x_ {false};
+    std::atomic<bool> saw_tune_ {false};
+    std::thread thread_;
+};
+
+template <typename Pred>
+bool waitUntil(Pred pred, int timeout_ms = 2000)
+{
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    return pred();
+}
+
+void testXdrTcpMockServerScenarios()
+{
+    // 1. Normal auth + online count o1,0 + log redaction + graceful 'X' on disconnect.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::AuthOk, "mySecretPass!");
+        check(srv.start(), "MockXdrTcpServer AuthOk started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "mySecretPass!";
+        opts.auto_reconnect = false;
+        check(ctrl.connectTcp(opts), "connectTcp async starts immediately");
+
+        const bool ready = waitUntil([&]() {
+            auto s = ctrl.snapshot();
+            return s.session_ready && s.online_auth == 1 && s.has_capabilities;
+        });
+        auto snap = ctrl.snapshot();
+        check(ready, "XDR TCP AuthOk reaches Ready + o1,0 + @CAP");
+        check(snap.transport_kind == engine::TransportKind::XdrTcp &&
+                  snap.conn_phase == engine::ConnectionPhase::Ready &&
+                  snap.auth_role == engine::AuthRole::Owner &&
+                  snap.rtt_ms >= 0 && snap.freq_khz == 87500,
+              "XDR TCP AuthOk state fields populated");
+
+        // Verify password and full SHA-1 response never leak into logs.
+        const std::string expected_hash =
+            protocol::xdrTcpAuthHash("TeStSaLt12345678", "mySecretPass!");
+        bool leaked = false;
+        for (const auto& entry : ctrl.logs()) {
+            if (entry.text.find("mySecretPass!") != std::string::npos ||
+                entry.text.find(expected_hash) != std::string::npos) {
+                leaked = true;
+            }
+        }
+        check(!leaked, "XDR TCP logs strictly redact password and SHA-1 hash");
+
+        check(ctrl.tune(101100), "XDR TCP Owner tune sends T101100");
+        check(waitUntil([&]() { return ctrl.snapshot().freq_khz == 101100; }),
+              "XDR TCP Owner tune echoed back");
+
+        ctrl.disconnect();
+        check(waitUntil([&]() { return srv.sawGracefulX(); }, 500),
+              "XDR TCP disconnect sends graceful X command");
+    }
+
+    // 2. Wrong password -> a0 -> AuthFailed circuit breaker (no reconnect loop).
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::AuthFail, "rightPass");
+        check(srv.start(), "MockXdrTcpServer AuthFail started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "wrongPass";
+        opts.auto_reconnect = true;
+        opts.initial_reconnect_ms = 50;
+        check(ctrl.connectTcp(opts), "connectTcp wrong password starts");
+        check(waitUntil([&]() {
+                  return ctrl.snapshot().conn_phase == engine::ConnectionPhase::AuthFailed;
+              }),
+              "XDR TCP a0 transitions to AuthFailed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        check(srv.connections() == 1 &&
+                  ctrl.snapshot().conn_phase == engine::ConnectionPhase::AuthFailed,
+              "XDR TCP AuthFailed trips circuit breaker without reconnect loop");
+        ctrl.disconnect();
+    }
+
+    // 3. Guest mode (a1 + o1,1) -> read-only blocks write commands.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::GuestReadOnly, "rightPass");
+        check(srv.start(), "MockXdrTcpServer Guest started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.guest_only = true;
+        opts.auto_reconnect = false;
+        check(ctrl.connectTcp(opts), "connectTcp guest starts");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.session_ready && s.auth_role == engine::AuthRole::Guest &&
+                         s.online_auth == 1 && s.online_guest == 1 && s.freq_khz == 98500;
+              }),
+              "XDR TCP a1 guest enters Ready read-only with state + o1,1");
+        check(!ctrl.tune(103900), "XDR TCP guest blocks tune write command");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        check(!srv.sawTuneCommand(), "XDR TCP guest never transmits tune over wire");
+        ctrl.disconnect();
+    }
+
+    // 4. Abrupt server disconnect -> exponential backoff auto-reconnect recovers Ready.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::DropFirstThenOk, "pw123");
+        check(srv.start(), "MockXdrTcpServer DropFirstThenOk started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "pw123";
+        opts.auto_reconnect = true;
+        opts.initial_reconnect_ms = 60;
+        opts.max_reconnect_ms = 240;
+        check(ctrl.connectTcp(opts), "connectTcp auto-reconnect starts");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return srv.connections() >= 2 && s.session_ready &&
+                         s.conn_phase == engine::ConnectionPhase::Ready;
+              }, 3000),
+              "XDR TCP auto-reconnect recovers Ready after abrupt drop");
+        ctrl.disconnect();
+    }
+}
+#endif
+
 } // namespace
 
 int main()
 {
     testProtocolEncoding();
     testProtocolParsing();
+    testSha1AndXdrTcpProtocol();
+    testServerProfileStore();
+#ifndef _WIN32
+    testXdrTcpMockServerScenarios();
+#endif
     testRdsDecoder();
     testSpectrum();
     testCwDecoder();

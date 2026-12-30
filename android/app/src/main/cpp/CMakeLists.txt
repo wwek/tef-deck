@@ -28,9 +28,11 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/protocol/rds.cpp
     ${CORE_ROOT}/src/io/queue_transport.cpp
     ${CORE_ROOT}/src/io/serial_transport.cpp
+    ${CORE_ROOT}/src/io/tcp_transport.cpp
     ${CORE_ROOT}/src/engine/controller.cpp
     ${CORE_ROOT}/src/engine/callsign_lookup.cpp
     ${CORE_ROOT}/src/engine/favorites.cpp
+    ${CORE_ROOT}/src/engine/server_profiles.cpp
     ${CORE_ROOT}/src/engine/operating_mode.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
     ${CORE_ROOT}/src/audio/audio_pipeline.cpp

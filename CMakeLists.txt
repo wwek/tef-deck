@@ -32,10 +32,12 @@ add_library(tef_console_core STATIC
     core/src/protocol/rds.cpp
     core/src/io/serial_transport.cpp
     core/src/io/queue_transport.cpp
+    core/src/io/tcp_transport.cpp
     core/src/engine/controller.cpp
     core/src/engine/console_engine.cpp
     core/src/engine/callsign_lookup.cpp
     core/src/engine/favorites.cpp
+    core/src/engine/server_profiles.cpp
     core/src/engine/operating_mode.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
@@ -63,7 +65,7 @@ if(APPLE)
         "-framework AudioToolbox"
     )
 elseif(WIN32)
-    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm)
+    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm ws2_32)
 else()
     target_link_libraries(tef_console_core PUBLIC ${CMAKE_DL_LIBS} m)
 endif()

@@ -132,6 +132,9 @@ struct WireEvent {
         ExtDecoderText,
         ExtIq,
         ExtError,
+        TcpAuthFailed,
+        TcpGuestMode,
+        TcpOnlineUsers,
         Raw,
     };
 
@@ -205,6 +208,11 @@ std::string commandFilterIndex(int index);
 std::string commandAlignmentDb(int db);
 std::string commandStatusDump();
 std::string commandDebugSnapshot();
+std::string commandDisconnect();
+
+// Pure C++17 SHA-1 helpers for XDR-GTK / xdrd TCP challenge-response auth.
+std::string sha1Hex(const std::string& data);
+std::string xdrTcpAuthHash(const std::string& salt, const std::string& password);
 
 // Phase 2C @ extension namespace (fully supported FMDX/XDR firmware protocol).
 std::string commandExtCap();

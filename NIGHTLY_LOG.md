@@ -254,7 +254,20 @@
   symbol test + reset check added. Verified desktop CMake build + ctest
   (2/2 pass) and Android debug build + Android release smoke. Protocol
   surfaces unchanged.
-- Next: DRM30 FAC/SDC/MSC channel decoding + AAC/HE-AAC audio decode on the
-  Mode B OFDM front-end (needs ETSI ES 201 980 tables or vendored permissive
-  implementation); Phase 6 hardware validation still requires human device
-  testing.
+- 2026-12-30 slot 34: DRM30 Mode B FAC decode: added time-reference frame
+  synchronization (symbol 0), Mode B frequency/time/gain pilot tables and
+  per-symbol interpolation channel estimation, FAC cell extraction from
+  symbols 2-13, 4-QAM soft demapping, FAC bit deinterleaver, punctured
+  rate-3/5 Viterbi decoder with K=7 mother code, energy-dispersal PRBS
+  descrambling, CRC-8 check, and `DrmFacInfo` field parsing (layer,
+  identity, spectrum occupancy, interleaving, MSC/SDC modes, services,
+  reconfiguration, service id/short id/language/descriptor, counters);
+  status reports `FAC ok`. Fixed OFDM symbol processing to re-extract live
+  symbol bodies instead of reusing the lock snapshot. Added synthetic
+  4-frame Mode B transmitter test (pilots + FAC encoding/CRC) that decodes
+  all FAC fields; ctest 2/2 pass (308 checks). Verified Android debug/
+  release builds + APK smoke.
+- Next: DRM30 SDC/MSC channel decoding + AAC/HE-AAC audio decode on the
+  Mode B OFDM/FAC front-end (needs ETSI ES 201 980 tables and a permissive
+  AAC/HE-AAC decoder or vendoring Dream/drmm); Phase 6 hardware validation
+  still requires human device testing.

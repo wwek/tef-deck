@@ -78,9 +78,17 @@ Work rules for each nightly slot:
       carrier count + in-band/adjacent SNR estimate, `ofdmLocked/ofdmSymbols/
       ofdmSnrDb/ofdmCarriers` accessors; synthetic QPSK OFDM cyclic-prefix
       test + reset check.
-- [ ] TODO: DRM30 full decoder — FAC/SDC/MSC channel decoding and
-      AAC/HE-AAC audio decode on the Mode B OFDM front-end (needs ETSI
-      ES 201 980 tables/implementation or vendoring Dream/drmm; DRM+ stays
+- [x] DRM30 Mode B FAC decode: time-reference frame sync (symbol 0), pilot
+      extraction/interpolation from frequency/time/gain references (Mode B
+      tables), 65 FAC cells from symbols 2-13, 4-QAM soft demap, bit
+      deinterleaver, punctured rate-3/5 Viterbi (K=7 mother code) and
+      energy-dispersal descrambling, CRC-8 verification, FAC channel/service
+      field parsing (`DrmFacInfo`, status text); synthetic 4-frame Mode B
+      transmitter test with pilots + encoded FAC decodes all fields.
+- [ ] TODO: DRM30 full decoder — SDC/MSC channel decoding (cell
+      demapping/interleaving/time interleaver) and AAC/HE-AAC audio decode on
+      the Mode B OFDM/FAC front-end (needs ETSI ES 201 980 tables and a
+      permissive AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays
       external-SDR only).
 
 ## Phase 2 — Audio & recording parity

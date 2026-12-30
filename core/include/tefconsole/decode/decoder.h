@@ -724,10 +724,34 @@ enum class DrmSourceMode {
     IqStereo,
 };
 
+struct DrmFacInfo {
+    bool valid = false;
+    bool base_layer = true;
+    int identity = 0;
+    bool rm = false;
+    int spectrum_occupancy = 0;
+    bool short_interleaving = false;
+    int msc_mode = 0;
+    int sdc_mode = 0;
+    int num_services_code = 0;
+    int reconfig_index = 0;
+    bool toggle = false;
+    uint32_t service_id = 0;
+    int short_id = 0;
+    bool audio_ca = false;
+    int language = 0;
+    bool audio_data = false;
+    int service_descriptor = 0;
+    bool data_ca = false;
+    uint64_t frames_decoded = 0;
+    uint64_t crc_errors = 0;
+};
+
 // DRM30 front-end on stereo/IQ input: auto-detects L=I/R=Q complex IQ vs
 // 12 kHz low-IF real signal, downconverts low-IF to complex baseband, removes
-// DC, low-pass filters, and measures 10 kHz in-band vs adjacent noise SNR.
-// Full OFDM FAC/SDC/MSC + audio decoding is the next stage.
+// DC, low-pass filters, measures 10 kHz in-band vs adjacent noise SNR, and
+// implements Mode B OFDM frame sync + FAC decoding. SDC/MSC + audio decoding
+// is the next stage.
 class DrmDecoder final : public Decoder {
 public:
     DrmDecoder();
@@ -748,6 +772,8 @@ public:
     uint64_t ofdmSymbols() const { return ofdm_symbols_; }
     double ofdmSnrDb() const { return ofdm_snr_db_; }
     size_t ofdmCarriers() const { return ofdm_carriers_; }
+    bool facValid() const { return fac_info_.valid; }
+    const DrmFacInfo& facInfo() const { return fac_info_; }
     static constexpr size_t fftSize() { return 4096; }
     static constexpr size_t ofdmModeBFftSize() { return 256; }
     static constexpr size_t ofdmModeBGuardSamples() { return 64; }
@@ -759,7 +785,9 @@ private:
     void initOfdm();
     void feedOfdmSample(float i, float q);
     void correlateOfdmSymbol();
-    void processOfdmSymbol();
+    void processOfdmSymbol(bool use_preloaded = false);
+    void handleOfdmSymbol();
+    void decodeFacFrame();
     std::complex<float> ofdmAtAge(size_t age) const;
 
     double sample_rate_ = 48000.0;
@@ -808,6 +836,10 @@ private:
     double ofdm_best_metric_ = 0.0;
     bool ofdm_prev_valid_ = false;
     bool ofdm_candidate_valid_ = false;
+    bool frame_synced_ = false;
+    int frame_symbol_ = 0;
+    std::vector<std::complex<float>> fac_cells_;
+    DrmFacInfo fac_info_;
 };
 
 // Owns all available decoders and routes audio to the selected one.

@@ -1440,6 +1440,203 @@ void testFt8Decoder()
           "FT8 status decoded", st.status);
 }
 
+void testDrmFacDecode()
+{
+    constexpr double two_pi = 2.0 * 3.14159265358979323846;
+    auto from_phase = [&](double amp, int phase) {
+        const double a = two_pi * static_cast<double>(phase % 1024) / 1024.0;
+        return std::complex<double>(amp * std::cos(a), amp * std::sin(a));
+    };
+    auto pilot_at = [&](int s, int k, std::complex<double>* out) -> bool {
+        static const int time_k[] = {14, 16, 18, 20, 24, 26, 32, 36, 42, 44,
+                                     48, 49, 50, 54, 56, 62, 64, 66, 68};
+        static const int time_phase[] = {304, 331, 108, 620, 192, 704, 44, 432, 588, 844,
+                                         651, 651, 651, 460, 460, 944, 555, 940, 428};
+        if (s == 0) {
+            for (size_t i = 0; i < sizeof(time_k) / sizeof(time_k[0]); ++i) {
+                if (time_k[i] == k) {
+                    *out = from_phase(std::sqrt(2.0), time_phase[i]);
+                    return true;
+                }
+            }
+        }
+        static const int freq_k[] = {16, 48, 64};
+        static const int freq_phase[] = {331, 651, 555};
+        for (size_t i = 0; i < 3; ++i) {
+            if (freq_k[i] == k) {
+                *out = from_phase(std::sqrt(2.0), freq_phase[i]);
+                return true;
+            }
+        }
+        const int n = s % 3;
+        const int m = s / 3;
+        const int base = 1 + 2 * n;
+        if (m < 0 || m >= 5 || k < -103 || k > 103 || ((k - base) % 6) != 0) {
+            return false;
+        }
+        const int p = (k - base) / 6;
+        static const int w[3][5] = {
+            {512, 0, 512, 0, 512}, {0, 512, 0, 512, 0}, {512, 0, 512, 0, 512}};
+        static const int z[3][5] = {
+            {0, 57, 164, 64, 12}, {168, 255, 161, 106, 118}, {25, 232, 132, 233, 38}};
+        int phase = (4 * z[n][m] + p * w[n][m] + p * p * (1 + s) * 12) % 1024;
+        if (phase < 0) phase += 1024;
+        const double amp = (k == -103 || k == -101 || k == 101 || k == 103) ? 2.0
+                                                                           : std::sqrt(2.0);
+        *out = from_phase(amp, phase);
+        return true;
+    };
+    auto crc8 = [](const std::vector<int>& bits) {
+        unsigned crc = 0xFF;
+        for (size_t i = 0; i < 64; ++i) {
+            const unsigned top = ((crc >> 7) & 1u) ^ static_cast<unsigned>(bits[i]);
+            crc = (crc << 1) & 0xFFu;
+            if (top) crc ^= 0x1Du;
+        }
+        return static_cast<unsigned>((~crc) & 0xFFu);
+    };
+    // Build FAC block: base layer, 10 kHz, short interleaving, 1 audio service.
+    std::vector<int> data;
+    auto push_bits = [&](uint32_t value, int count) {
+        for (int i = count - 1; i >= 0; --i) {
+            data.push_back(static_cast<int>((value >> i) & 1u));
+        }
+    };
+    push_bits(0, 1);  // base layer
+    push_bits(0, 2);  // identity first FAC block
+    push_bits(0, 1);  // RM=0
+    push_bits(3, 3);  // 10 kHz spectrum occupancy
+    push_bits(1, 1);  // short interleaving
+    push_bits(1, 2);  // MSC mode
+    push_bits(0, 1);  // SDC mode
+    push_bits(4, 4);  // 1 audio service
+    push_bits(0, 3);  // reconfiguration index
+    push_bits(0, 1);  // toggle
+    push_bits(0, 1);  // rfu
+    push_bits(0x123456u, 24);
+    push_bits(1, 2);  // short id
+    push_bits(0, 1);  // audio CA
+    push_bits(5, 4);  // English
+    push_bits(0, 1);  // audio service
+    push_bits(10, 5); // pop music
+    push_bits(0, 1);  // data CA
+    push_bits(0, 6);  // rfa
+    const unsigned crc = crc8(data);
+    push_bits(crc, 8);
+    check(data.size() == 72, "DRM FAC block length", std::to_string(data.size()));
+    // Energy dispersal PRBS.
+    uint16_t prbs = 0x1FF;
+    std::vector<int> scrambled(72);
+    for (int i = 0; i < 72; ++i) {
+        const int fb = static_cast<int>(((prbs >> 4) & 1u) ^ ((prbs >> 8) & 1u));
+        prbs = static_cast<uint16_t>(((prbs << 1) & 0x1FFu) | fb);
+        scrambled[static_cast<size_t>(i)] = data[static_cast<size_t>(i)] ^ fb;
+    }
+    // Rate 1/6 mother code punctured to 3/5.
+    std::vector<int> encoded;
+    int state = 0;
+    for (int i = 0; i < 78; ++i) {
+        const int a = i < 72 ? scrambled[static_cast<size_t>(i)] : 0;
+        const int b0 = a ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^ ((state >> 4) & 1) ^
+                       ((state >> 5) & 1);
+        const int b1 = a ^ (state & 1) ^ ((state >> 1) & 1) ^ ((state >> 2) & 1) ^
+                       ((state >> 5) & 1);
+        state = ((state << 1) & 0x3F) | a;
+        const int phase = i % 3;
+        encoded.push_back(b0);
+        if (phase != 1) {
+            encoded.push_back(b1);
+        }
+    }
+    check(encoded.size() == 130, "DRM FAC coded length", std::to_string(encoded.size()));
+    std::vector<int> perm(130, 0);
+    for (int i = 1; i < 130; ++i) {
+        int v = (21 * perm[static_cast<size_t>(i - 1)] + 63) % 256;
+        while (v >= 130) v = (21 * v + 63) % 256;
+        perm[static_cast<size_t>(i)] = v;
+    }
+    std::vector<int> interleaved(130, 0);
+    for (int i = 0; i < 130; ++i) {
+        interleaved[static_cast<size_t>(i)] = encoded[static_cast<size_t>(perm[static_cast<size_t>(i)])];
+    }
+    std::vector<std::complex<float>> fac_cells;
+    const double a_qpsk = 1.0 / std::sqrt(2.0);
+    for (int i = 0; i < 65; ++i) {
+        const double re = interleaved[static_cast<size_t>(i * 2)] ? -a_qpsk : a_qpsk;
+        const double im = interleaved[static_cast<size_t>(i * 2 + 1)] ? -a_qpsk : a_qpsk;
+        fac_cells.emplace_back(static_cast<float>(re), static_cast<float>(im));
+    }
+    static const int fac_lists[12][6] = {
+        {13, 25, 43, 55, 67, 0}, {15, 27, 45, 57, 69, 0},
+        {17, 29, 47, 59, 71, 0}, {19, 31, 49, 61, 73, 0},
+        {9, 21, 33, 51, 63, 75}, {11, 23, 35, 53, 65, 77},
+        {13, 25, 37, 55, 67, 79}, {15, 27, 39, 57, 69, 81},
+        {17, 29, 41, 59, 71, 83}, {19, 31, 43, 61, 73, 0},
+        {21, 33, 45, 63, 75, 0}, {23, 35, 47, 65, 77, 0},
+    };
+    static const int fac_counts[12] = {5, 5, 5, 5, 6, 6, 6, 6, 6, 5, 5, 5};
+    // Generate four transmission frames (15 symbols each) at 48 kHz IQ.
+    const size_t body = 1024;
+    const size_t guard = 256;
+    const size_t symbol = body + guard;
+    const int frames = 4;
+    std::vector<float> iq(static_cast<size_t>(frames) * 15 * symbol * 2);
+    const float scale = 64.0f;
+    size_t fac_index = 0;
+    for (int f = 0; f < frames; ++f) {
+        fac_index = 0;
+        for (int s = 0; s < 15; ++s) {
+            std::vector<std::complex<float>> bins(1024, {0.0f, 0.0f});
+            for (int k = -103; k <= 103; ++k) {
+                std::complex<double> p;
+                if (pilot_at(s, k, &p)) {
+                    const size_t idx = static_cast<size_t>((k + 1024) % 1024);
+                    bins[idx] = std::complex<float>(static_cast<float>(p.real()) * scale,
+                                                    static_cast<float>(p.imag()) * scale);
+                }
+            }
+            if (s >= 2 && s <= 13) {
+                for (int i = 0; i < fac_counts[s - 2]; ++i) {
+                    const int k = fac_lists[s - 2][i];
+                    bins[static_cast<size_t>((k + 1024) % 1024)] =
+                        fac_cells[fac_index++] * scale;
+                }
+            }
+            dsp::fft(bins, true);
+            const size_t base = (static_cast<size_t>(f) * 15 + static_cast<size_t>(s)) * symbol;
+            for (size_t n = 0; n < guard; ++n) {
+                const auto& v = bins[body - guard + n];
+                iq[(base + n) * 2] = v.real();
+                iq[(base + n) * 2 + 1] = v.imag();
+            }
+            for (size_t n = 0; n < body; ++n) {
+                const auto& v = bins[n];
+                iq[(base + guard + n) * 2] = v.real();
+                iq[(base + guard + n) * 2 + 1] = v.imag();
+            }
+        }
+    }
+    check(fac_index == 65, "DRM FAC cell count", std::to_string(fac_index));
+    decode::DrmDecoder drm;
+    drm.setSourceMode(decode::DrmSourceMode::IqStereo);
+    drm.processStereo(iq.data(), iq.size() / 2, 48000);
+    const auto& fac = drm.facInfo();
+    check(drm.ofdmLocked() && drm.facValid() && fac.frames_decoded >= 1 &&
+              fac.crc_errors == 0 && fac.base_layer && fac.spectrum_occupancy == 3 &&
+              fac.short_interleaving && fac.service_id == 0x123456u && fac.short_id == 1 &&
+              fac.language == 5 && !fac.audio_data && fac.service_descriptor == 10 &&
+              drm.status().status.find("FAC ok") != std::string::npos,
+          "DRM FAC decode (Mode B frame sync + pilots + Viterbi + CRC)",
+          "locked=" + std::to_string(drm.ofdmLocked()) +
+              " valid=" + std::to_string(fac.valid) +
+              " frames=" + std::to_string(fac.frames_decoded) +
+              " crc_err=" + std::to_string(fac.crc_errors) +
+              " occ=" + std::to_string(fac.spectrum_occupancy) +
+              " sid=0x" + std::to_string(fac.service_id) +
+              " lang=" + std::to_string(fac.language) +
+              " status=" + drm.status().status);
+}
+
 void testDrmStereoFrontEnd()
 {
     const double sr = 48000.0;
@@ -2566,6 +2763,7 @@ int main()
     testWsprDecoder();
     testFt8Decoder();
     testDrmStereoFrontEnd();
+    testDrmFacDecode();
     testDecoderEngineConfig();
     testModeContext();
     testCallsignLookup();

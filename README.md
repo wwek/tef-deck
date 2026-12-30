@@ -181,7 +181,9 @@ requires an arm64 physical device.
   stereo/IQ front-end (auto IQ vs 12 kHz low-IF, downconvert/filter, 10 kHz
   in-band SNR/peak analysis; Mode B OFDM front-end with 48k->12k FIR
   decimation, cyclic-prefix symbol sync, 256-pt FFT demod, carrier/SNR
-  tracking; FAC/SDC/MSC + audio decode is the next stage).
+  tracking; Mode B time-reference frame sync + pilot channel estimation,
+  FAC cell extraction, deinterleaving, rate-3/5 Viterbi, descrambling and
+  CRC-8/field parsing; SDC/MSC + audio decode is the next stage).
 - WAV recorder (PCM16 stereo) with mute-pause level gate (threshold dBFS,
   hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame
   counters. Audio input/output/monitor preferences persist in

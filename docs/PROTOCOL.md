@@ -77,21 +77,21 @@ Legend:
 | `<salt>` | RX | 8–64 printable ASCII (std 16 B) | ✅ (`xdrd`) | 🟡 (TCP builds) | ✅ (XDR TCP) | Triggers SHA-1 auth response in `WaitSalt` stage. |
 | `<40-hex>` | TX | `SHA-1(salt + password)` or `0`×40 | ✅ (`xdrd`) | 🟡 (TCP builds) | ✅ (XDR TCP) | Never logged. |
 | `a0` | RX | Auth rejected | ✅ (`xdrd`) | 🟡 (TCP builds) | ✅ (XDR TCP) | Trips `AuthFailed` circuit breaker; stops auto-reconnect. |
-| `a1` | RX | Guest read-only granted | ✅ (`xdrd`) | 🟡 (TCP builds) | ✅ (XDR TCP) | Locks write controls and `startScan`; telemetry remains live. |
+| `a1` | RX | Guest read-only granted | ✅ (`xdrd`) | 🟡 (TCP builds) | ❌ (not yet multi-user) | Locks write controls and `startScan`; telemetry remains live (`xdrd` guest sessions). |
 | `o<auth>,<guest>` | RX | Connected owner & guest counts | ✅ (`xdrd`) | 🟡 (TCP builds) | ✅ (XDR TCP) | `o0,*` exempts Guest sessions from the 6 s stall watchdog. |
-| `M?` / `T?` | TX | State query (`requestStateDump`) | 🟡 | 🟡 | ✅ | Optional state refresh; ignored safely if unsupported. |
+| `x` | TX | State refresh (`requestStateDump`) | ✅ | ✅ | ✅ | Replaces unsafe `M?`/`T?` queries (which trigger `M0` FM reset on legacy firmware using `atoi("?")==0`). |
 | `E_<err>` | RX | Protocol error string | ❌ | 🟡 | ✅ | Surfaced to `state.last_error` and diagnostic log. |
 
 ### 2.2 Tuning, Mode & Fine Control
 
 | Wire Token | Direction | Parameters / Format | Standard XDR-GTK / `xdrd` | FMDX / PE5PVB | `tef6686-esp32-idf` (Extended `@CAP` / V3) | Fallback / Notes |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| `M<0..5>` | TX / RX | `0`=FM, `1`=AM, `2`=USB, `3`=LSB, `4`=NFM, `5`=SAM | ✅ (`0..1`) | ✅ (`0..1`, some `2..5`) | ✅ (`0..5`) | Standard XDR-GTK targets support FM (`0`) and AM (`1`); extended modes degrade cleanly when echoed back. |
-| `T<khz>` / `T<khz>,<fine>` | TX / RX | Frequency in kHz (optional fine/step) | ✅ (`T<khz>`) | ✅ | ✅ | Inbound `T<khz>,<step>` also updates `step_khz`. |
-| `E<fine_10hz>` | TX / RX | Fine tune offset in `10 Hz` units (signed int) | ❌ | 🟡 | ✅ | Enabled for USB/LSB/SAM and Air/NFM (`>= 108000 kHz`). |
-| `L<0\|1>` | TX / RX | SSB AGC speed (`0`=slow, `1`=fast) | ❌ | ❌ | ✅ | Legacy single-letter alias for `@SSB_AGC`. |
-| `O<ppm>` | TX / RX | Reference crystal calibration in PPM | ❌ | 🟡 | ✅ | Signed integer offset. |
-| `N<hz>` | TX / RX | Narrow CW/RTTY/BFO pitch (`200..5000 Hz`) | ❌ | ❌ | ✅ | Values outside `200..5000` are ignored on RX. |
+| `M<0..5>` | TX / RX | `0`=FM, `1`=AM (`2..5` legacy variants) | ✅ (`0..1`) | ✅ (`0..1`, some `2..5`) | ✅ (`0..1`; use `@MODE` for SSB/SAM/NFM) | `setDemodSmart()` / `setBandSmart()` send `@MODE`/`@BAND` when `@CAP` is present and automatically degrade to `M0`/`M1` on standard firmware. |
+| `T<khz>` / `T<khz>,<fine>` | TX / RX | Frequency in kHz (optional fine/step) | ✅ (`T<khz>`) | ✅ | ✅ | `tuneSmartHz()` / `tuneSmartKhz()` send `@TUNE` when `@CAP` is present and degrade to `T<khz>` on non-`@CAP` peers. |
+| `E<fine_10hz>` | TX / RX | Fine tune offset in `10 Hz` units (signed int) | ❌ | 🟡 | ❌ | Legacy single-letter variant (use `@TUNE` on V3 firmware). |
+| `L<0\|1>` | TX / RX | SSB AGC speed (`0`=slow, `1`=fast) | ❌ | ❌ | ❌ (use `@SSB_AGC`) | `setSsbAgcSmart()` sends `@SSB_AGC` when `@CAP` is present and falls back to `L0`/`L1` otherwise. |
+| `O<ppm>` | TX / RX | Reference crystal calibration in PPM | ❌ | 🟡 | ❌ | Legacy single-letter variant. |
+| `N<hz>` | TX / RX | Narrow CW/RTTY/BFO pitch (`200..5000 Hz`) | ❌ | ❌ | ❌ | Legacy single-letter variant. |
 
 ### 2.3 Bandwidth, Filters, RF & Audio Controls
 
@@ -105,7 +105,7 @@ Legend:
 | `B<0\|1\|2>` | TX / RX | Audio output (`0`=Auto stereo, `1`=Forced mono, `2`=MPX) | ✅ (`0..1`) | ✅ | ✅ | MPX (`2`) depends on firmware/hardware output path. |
 | `Q<sq>` | TX / RX | Squelch threshold | ✅ | ✅ | ✅ | Standard squelch level. |
 | `Z<ant>` | TX / RX | Antenna input (`0..3`) | ✅ | ✅ | ✅ | Multi-antenna switching where hardware supports it. |
-| `G<eq><ims>[<nr>]` | TX / RX | 2 or 3 binary digits: EQ, IMS, optional NR (`0`/`1`) | ✅ (`G<eq><ims>`) | ✅ | ✅ (`G<eq><ims><nr>`) | Parser accepts both 2-digit standard `G01` and 3-digit `G011` with NR. |
+| `G<eq><ims>[<nr>]` | TX / RX | 2 or 3 binary digits: EQ, IMS, optional NR (`0`/`1`) | ✅ (`G<eq><ims>`) | ✅ | ✅ (`G<eq><ims>`) | Parser accepts both 2-digit standard `G01` and 3-digit `G011` with NR; `tef6686-esp32-idf` accepts 2-digit `G<eq><ims>`. |
 | `V<db>` | TX / RX | Alignment offset (`0..36 dB`, rounded to 6 dB steps) | ✅ (`V0` ack) | 🟡 | ✅ | `V0` emits `Alignment`; non-zero emits `AlignmentValue`. |
 | `I<ms>` | TX / RX | Signal quality push interval (`31..1000 ms`) | ✅ (`I<ms>`) | 🟡 | ✅ | Note: values `1..30` map to `scan_sensitivity` (see §2.4). |
 
@@ -120,7 +120,7 @@ Legend:
 | `Sf<code>` / `Sz<ant>` | TX | Scan filter code / scan antenna | ✅ | 🟡 | ✅ | Optional scan configuration wrappers. |
 | `S` / `Sm` | TX | Start single (`S`) or repeat (`Sm`) scan | ✅ | ✅ | ✅ | Blocked in Guest mode (`a1`). |
 | `<empty>` + `x` | TX | Stop active scan / seek | ✅ | ✅ | ✅ | `stopScan()` sends an empty line followed by `x` for cross-firmware compatibility. |
-| `UB` / `UE` | RX | Scan sweep begin / end markers | 🟡 | ✅ | ✅ | `UB` resets sweep points unless Max-Hold is enabled. |
+| `UB` / `UE` | RX | Scan sweep begin / end markers | 🟡 | ✅ | ❌ | `UB` resets sweep points unless Max-Hold is enabled; for firmware that emits batched `U...` without `UB`/`UE`, non-repeat scans auto-clear `scan_active` after the `U...` line. |
 | `U<f>=<lvl>[,...]` | RX | Scan data points (`freq_khz=level_dbf`, comma-separated) | ✅ | ✅ | ✅ | Supports single-point and batched multi-point `U` lines; capped at `16384` points. |
 | `C1` / `C2` / `C0` | TX / RX | Seek down (`C1`), seek up (`C2`), seek done (`C0`) | ❌ | 🟡 | ✅ | Inbound `C1`/`C2` sets `seeking = true`; `C0` clears it. |
 | `H` / `H<0\|1>` | TX / RX | Auto-squelch query/toggle | ❌ | 🟡 | ✅ | Echoed to `auto_squelch_enabled`. |
@@ -135,7 +135,7 @@ Legend:
 | `S<flag><lvl>,<wam>,<usn>,<bw>` | RX | `flag`: `s`=stereo, `m`=mono, `S`=stereo (forced mono), `M`=forced mono; `lvl` in dBf; optional `wam`, `usn`, `bw` | ✅ | ✅ | ✅ | Core S-meter & quality telemetry across all three ecosystems. |
 | `P<PPPP>` | RX | 4-hex RDS PI code | ✅ | ✅ | ✅ | Feeds `RdsDecoder::setPi()` and RDS history. |
 | `R<BBBB><CCCC><DDDD><EE>` | RX | Legacy 14-hex RDS group (blocks B/C/D + error byte) | ✅ | ✅ | ✅ | Standard XDR-GTK RDS format. |
-| `R<AAAA><BBBB><CCCC><DDDD><EE>` | RX | Extended 18-hex RDS group (blocks A/B/C/D + error byte) | 🟡 | ✅ | ✅ | Automatically detected by length (`18` vs `14`); error nibble bit-order is normalized internally. |
+| `R<AAAA><BBBB><CCCC><DDDD><EE>` | RX | Extended 18-hex RDS group (blocks A/B/C/D + error byte) | 🟡 | ✅ | ❌ (emits 14-hex) | TEF Deck automatically handles both 14-hex and 18-hex RDS groups. |
 
 ### 2.6 Extended V3 `@` Namespace (`tef6686-esp32-idf` / Extended XDR)
 
@@ -147,7 +147,8 @@ All `@` commands belong to the Extended XDR V3 namespace. Standard `xdrd` and no
 | `@MODE,<demod>` | TX / RX | `wfm`, `am`, `usb`, `lsb`, `cw`, `rtty`, `psk`, `sam`, `nfm` | ❌ | ❌ | ✅ | Unified demodulator selection. |
 | `@MODE,disc[,<profile>]` / `@MODE,iq[,<bw>]` | TX / RX | Switch to discriminator or raw IQ path | ❌ | ❌ | ✅ | Used by raw signal / DRM30 workflows. |
 | `@DISC,<profile>` | TX / RX | `off`, `auto`, `nfm12`, `nfm17`, `fm28`, `fm32`, `fm36`, `fm42`, `fm48` | ❌ | ❌ | ✅ | Discriminator audio profile control. |
-| `@IQ,<mode>[,...]` | TX / RX | `off`, `lowif12[,<bw>]`, `offset,<hz>[,<bw>]`, `iq0[,<bw>]` | ❌ | ❌ | ✅ | RX parses `offset=`, `experimental=`, `draft=`. Required for 12 kHz Low-IF DRM30. |
+| `@IQ,<mode>[,...]` | TX / RX | `off`, `lowif12[,<bw>]`, `offset,<hz>[,<bw>]`, `iq0[,<bw>]` | ❌ | ❌ | ✅ | RX parses `fmt=`, `fs=`, `center=`, `offset=`, `bw=`, `experimental=`, `draft=`. `fmt=real_if` / `lowif12` routes to `SignalMode::DiscIf`. |
+| `@SIG,<path>[,...]` | RX | `off`, `disc`, `if12`, `iq` with `fmt=real_af\|real_disc\|real_if\|complex_iq,fs=,center=,bw=,draft=` | ❌ | ❌ | ✅ | Orthogonal baseband metadata echo: `real_if`/`real_disc` auto-route to `SignalMode::DiscIf`; only `complex_iq` routes to `SignalMode::Iq40k`. |
 | `@BAND,<band>[,<hz>]` | TX / RX | `FM`, `LW`, `MW`, `SW`, `OIRT`, `AIR` | ❌ | ❌ | ✅ | RX optionally reports resulting frequency in Hz. |
 | `@TUNE,<freq_hz>` | TX / RX | Exact 1 Hz tuning | ❌ | ❌ | ✅ | Updates both `freq_hz` and `freq_khz`. |
 | `@FILTER,am:<n>` / `@FILTER,fm:<bw_khz>` | TX / RX | Custom AM filter choice / FM custom bandwidth | ❌ | ❌ | ✅ | Parser also accepts comma-separated `@FILTER,am,<n>`. |
@@ -183,28 +184,25 @@ These commands exist in `core/include/tefconsole/protocol/protocol.h` specifical
 ### 3.1 Auto-Discovery Flow
 
 1. Immediately after a session transitions to `session_ready == true` (on receiving `OK`), `RadioController` sends `@CAP` **exactly once** per connection — **except** in XDR TCP Guest (`a1`) mode, where no write commands are transmitted.
-2. If the peer is `tef6686-esp32-idf` (or another server supporting the Extended XDR V3 protocol), it replies with `@CAP,key=value,...`. `RadioController::handleExtCapabilityLocked()` sets `state.has_capabilities = true` and populates the full `capabilities` map plus typed flags:
+2. TEF Deck supports both **Protocol v1 multi-line segmented `@CAP`** (preferred, <220 B per line) and **legacy single-line `@CAP`**:
+   - **`@CAP,proto=1,fw=...,board=...,chip=...,patch=...,rtc=...`**: clears stale capabilities and begins incremental multi-line merge (`has_capabilities` stays `false` until `@CAP,END`).
+   - **`@CAP,rx,...` / `@CAP,sig,...` / `@CAP,net,...`**: incrementally merged into `RadioState` without clearing prior lines. Unknown group names and unknown keys are silently ignored for forward compatibility.
+   - **`@CAP,END`**: finalizes the block and sets `state.has_capabilities = true`.
+   - **Legacy single-line `@CAP,version=...,...`** (no `proto=` and no group token): parsed in one shot and sets `state.has_capabilities = true` immediately.
 
-| `@CAP` Key | Type | Meaning |
+| `@CAP` Group / Key | Type | Meaning |
 | :--- | :---: | :--- |
-| `version` | string | Firmware version string |
-| `chip_version` | int | Detected TEF668x hardware/patch revision |
-| `chip_model` | string | Chip model string (e.g. `TEF6686`, `TEF6688`) |
-| `air`, `ssb`, `sam`, `nfm` | `0\|1` | Demodulator / Airband capability flags |
-| `polar`, `fmsi`, `fmsi_unlocked` | `0\|1` | Polarity & FMSI hardware/license flags |
-| `mpx_spectrum`, `decoder` | `0\|1` | On-device MPX spectrum & firmware decoder support |
-| `iq_supported`, `iq_lowif12`, `iq_stereo_offset`, `iq_zero_if`, `iq_draft_q` | `0\|1` | Raw IQ / Low-IF modes (e.g. 12 kHz Low-IF for DRM30) |
-| `disc_supported` | `0\|1` | Discriminator audio path support |
-| `i2s` | `0\|1` (optional) | Digital I2S / USB UAC audio output presence (`1`=has digital audio, `0`=analog-only hardware such as DP-666). Omitted on third-party firmware (`PE5PVB` / `xdrd` / standard FMDX) and parsed as `TriState::Unknown` without error. |
-| `am_filters`, `fm_own_filters` | int | Available custom AM/FM filter counts |
-| `iq_modes`, `iq_offset_choices`, `disc_bw_options` | string | Advertised mode/offset/bandwidth option lists |
+| Header: `proto`, `fw`/`version`, `board`, `chip`/`chip_model`, `patch`/`chip_version`, `rtc` | int / string | Protocol revision (`proto=1`), firmware version, board ID, chip model/patch, and RTC chip |
+| `rx`: `bands`, `demod`, `feat`, `am_flt`, `fm_flt` | pipe-list / int | Supported bands (`air`, `oirt`, ...), demods (`usb`/`lsb`/`sam`/`nfm`), features (`fmsi_unlocked`/`fmsi_locked`/`mpx`/`polar`/`dec`), and AM/FM filter counts |
+| `sig`: `i2s`, `fs`, `paths`, `disc`, `iq_draft`, `iq_off`, `iq_bw` | `0\|1` / int / pipe-list | Digital I2S audio (`i2s=0\|1`, omitted → `TriState::Unknown`), sample rate (`48000`), baseband paths (`af\|disc\|if12\|iq40`), disc profiles, draft IQ flags, offsets, and bandwidths |
+| `net`: `http_port`, `audio_http`, `audio_ws`, `rtsp_port`, `rtp_push`, `rtp_port`, `rtp_fmt` | int / string / `0\|1` | Self-described companion network audio endpoints; TEF Deck builds HTTP Pull URLs from `http_port` + `audio_http` instead of hardcoding `/audio` |
 
 ### 3.2 Graceful Degradation on Standard Firmware & `xdrd`
 
 When connecting to `xdrd`, `PE5PVB/TEF6686_ESP32`, or any standard XDR-GTK / FMDX serial bridge:
 
 1. **Silent `@CAP` Non-Response**: If the peer ignores `@CAP` (or returns an unrecognized line), `state.has_capabilities` remains `false`. TEF Deck does **not** treat a missing `@CAP` reply as an error and keeps the session `Ready` in pure standard XDR-GTK / FMDX mode.
-2. **Standard Core Always Works**: Tuning (`T`), mode (`M`), bandwidth (`W`), volume (`Y`), de-emphasis (`D`), AGC (`A`), stereo/mono (`B`), squelch (`Q`), antenna (`Z`), EQ/IMS (`G`), band scan (`Sa/Sb/Sc/Sw/S/Sm` + `U*`), S-meter telemetry (`S*`), and RDS (`P*`/`R*`) function identically without `@CAP`.
+2. **Automatic Smart Command Fallback**: `RadioController::tuneSmartHz()`, `tuneSmartKhz()`, `setBandSmart()`, `setDemodSmart()`, and `setSsbAgcSmart()` automatically emit `@TUNE` / `@BAND` / `@MODE` / `@SSB_AGC` only when `has_capabilities == true`, and transparently fall back to standard `T<khz>` / `M0` / `M1` / `L0-L1` when `has_capabilities == false`. Tuning, band/mode switching, favorites, quick presets, band scan (`Sa/Sb/Sc/Sw/S/Sm` + `U*`), S-meter telemetry (`S*`), and RDS (`P*`/`R*`) all work out of the box without `@CAP`.
 3. **Transport & Role Guardrails**:
    - In **XDR TCP** mode, USB-only firmware administration controls (`V?`/`VQ`/`VI`/`WI`/`BI`/`NI`/etc.) are disabled in the UI so remote sessions never emit local-only hardware admin commands.
    - In **Guest (`a1`)** mode, `@CAP` is skipped and all write commands (and `startScan`) are blocked in `RadioController::sendCommand()` before reaching the socket.

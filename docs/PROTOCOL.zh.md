@@ -77,21 +77,21 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `<salt>` | RX | 8–64 字节可打印 ASCII（标准 16B） | ✅（`xdrd`） | 🟡（TCP 版本） | ✅（XDR TCP） | 在 `WaitSalt` 阶段触发 SHA-1 认证响应。 |
 | `<40-hex>` | TX | `SHA-1(salt + password)` 或 40 个 `0` | ✅（`xdrd`） | 🟡（TCP 版本） | ✅（XDR TCP） | 全程禁止落日志。 |
 | `a0` | RX | 认证失败（密码被拒） | ✅（`xdrd`） | 🟡（TCP 版本） | ✅（XDR TCP） | 触发 `AuthFailed` 熔断，停止自动重连。 |
-| `a1` | RX | 授予访客只读权限 | ✅（`xdrd`） | 🟡（TCP 版本） | ✅（XDR TCP） | 锁定写操作与扫描，保持遥测同步。 |
+| `a1` | RX | 授予访客只读权限 | ✅（`xdrd`） | 🟡（TCP 版本） | ❌（暂未开放多用户） | 锁定写操作与扫描，保持遥测同步（适配 `xdrd` 访客会话）。 |
 | `o<auth>,<guest>` | RX | 在线控制者与访客数量 | ✅（`xdrd`） | 🟡（TCP 版本） | ✅（XDR TCP） | `o0,*` 触发访客空载豁免，避免 6 秒断流误重连。 |
-| `M?` / `T?` | TX | 状态查询（`requestStateDump`） | 🟡 | 🟡 | ✅ | 可选刷新指令；服务端不支持时安全忽略。 |
+| `x` | TX | 状态刷新（`requestStateDump`） | ✅ | ✅ | ✅ | 不再发送 `M?`/`T?`（避免老固件 `atoi("?")==0` 误将波段强切回 FM）。 |
 | `E_<err>` | RX | 固件错误码/原因 | ❌ | 🟡 | ✅ | 写入 `state.last_error` 与诊断日志。 |
 
 ### 2.2 调频、模式与微调控制
 
 | 协议指令 | 方向 | 参数 / 格式 | Standard XDR-GTK / `xdrd` | FMDX / PE5PVB | `tef6686-esp32-idf`（扩展 `@CAP` / V3） | 降级策略与备注 |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| `M<0..5>` | TX / RX | `0`=FM、`1`=AM、`2`=USB、`3`=LSB、`4`=NFM、`5`=SAM | ✅（`0..1`） | ✅（`0..1`，部分 `2..5`） | ✅（`0..5`） | 标准 XDR-GTK 支持 FM（`0`）与 AM（`1`）；扩展模式以固件回显为准。 |
-| `T<khz>` / `T<khz>,<fine>` | TX / RX | 频率（kHz），可选微调/步进 | ✅（`T<khz>`） | ✅ | ✅ | 接收 `T<khz>,<step>` 时同步更新 `step_khz`。 |
-| `E<fine_10hz>` | TX / RX | `10 Hz` 步进微调（有符号整数） | ❌ | 🟡 | ✅ | 仅对 USB/LSB/SAM 及航空/NFM（`>= 108000 kHz`）启用。 |
-| `L<0\|1>` | TX / RX | SSB AGC 速度（`0`=慢，`1`=快） | ❌ | ❌ | ✅ | `@SSB_AGC` 的单字母兼容指令。 |
-| `O<ppm>` | TX / RX | 晶振频偏校准（PPM） | ❌ | 🟡 | ✅ | 有符号整数。 |
-| `N<hz>` | TX / RX | 窄带 CW/RTTY 音调（`200..5000 Hz`） | ❌ | ❌ | ✅ | 接收超出 `200..5000` 范围的值自动忽略。 |
+| `M<0..5>` | TX / RX | `0`=FM、`1`=AM（`2..5` 传统变体） | ✅（`0..1`） | ✅（`0..1`，部分 `2..5`） | ✅（`0..1`；SSB/SAM/NFM 走 `@MODE`） | `setDemodSmart()` / `setBandSmart()` 有 `@CAP` 发 `@MODE`/`@BAND`，无 `@CAP` 自动回落标准 `M0`/`M1`。 |
+| `T<khz>` / `T<khz>,<fine>` | TX / RX | 频率（kHz），可选微调/步进 | ✅（`T<khz>`） | ✅ | ✅ | `tuneSmartHz()` / `tuneSmartKhz()` 有 `@CAP` 发 `@TUNE`，无 `@CAP` 自动回落标准 `T<khz>`。 |
+| `E<fine_10hz>` | TX / RX | `10 Hz` 步进微调（有符号整数） | ❌ | 🟡 | ❌ | 传统单字母变体（V3 固件统一走 `@TUNE`）。 |
+| `L<0\|1>` | TX / RX | SSB AGC 速度（`0`=慢，`1`=快） | ❌ | ❌ | ❌（使用 `@SSB_AGC`） | `setSsbAgcSmart()` 有 `@CAP` 发 `@SSB_AGC`，无 `@CAP` 才降级发 `L0`/`L1`。 |
+| `O<ppm>` | TX / RX | 晶振频偏校准（PPM） | ❌ | 🟡 | ❌ | 传统单字母变体。 |
+| `N<hz>` | TX / RX | 窄带 CW/RTTY 音调（`200..5000 Hz`） | ❌ | ❌ | ❌ | 传统单字母变体。 |
 
 ### 2.3 带宽、滤波器、射频与音频控制
 
@@ -105,7 +105,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `B<0\|1\|2>` | TX / RX | 音频输出模式（`0`=自动立体声、`1`=强制单声道、`2`=MPX） | ✅（`0..1`） | ✅ | ✅ | `2`（MPX）依赖硬件与固件支持。 |
 | `Q<sq>` | TX / RX | 静噪门限 | ✅ | ✅ | ✅ | 标准静噪控制。 |
 | `Z<ant>` | TX / RX | 天线输入选择（`0..3`） | ✅ | ✅ | ✅ | 适用于多天线切换板卡。 |
-| `G<eq><ims>[<nr>]` | TX / RX | 2 或 3 位二进制标志：EQ、IMS、可选 NR（`0`/`1`） | ✅（`G<eq><ims>`） | ✅ | ✅（`G<eq><ims><nr>`） | 解析器同时兼容标准 2 位（如 `G01`）与扩展 3 位（如 `G011`）。 |
+| `G<eq><ims>[<nr>]` | TX / RX | 2 或 3 位二进制标志：EQ、IMS、可选 NR（`0`/`1`） | ✅（`G<eq><ims>`） | ✅ | ✅（2 位 `G<eq><ims>`） | 解析器同时兼容标准 2 位（如 `G01`）与扩展 3 位（如 `G011`）；`tef6686-esp32-idf` 固件接收 2 位 `G<eq><ims>`。 |
 | `V<db>` | TX / RX | 电平校准（`0..36 dB`，按 6 dB 步进对齐） | ✅（`V0` 应答） | 🟡 | ✅ | `V0` 解析为 `Alignment`，非零解析为 `AlignmentValue`。 |
 | `I<ms>` | TX / RX | 信号质量推送间隔（`31..1000 ms`） | ✅（`I<ms>`） | 🟡 | ✅ | `1..30` 区间映射为扫描灵敏度（见 §2.4）。 |
 
@@ -120,7 +120,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `Sf<code>` / `Sz<ant>` | TX | 扫描滤波器代码 / 扫描天线 | ✅ | 🟡 | ✅ | 可选扫描参数封装。 |
 | `S` / `Sm` | TX | 启动单次扫描（`S`）或循环扫描（`Sm`） | ✅ | ✅ | ✅ | 访客模式（`a1`）下自动拦截。 |
 | `<空行>` + `x` | TX | 停止当前扫描 / 搜台 | ✅ | ✅ | ✅ | `stopScan()` 同时发送空行与 `x`，兼容新旧两代固件。 |
-| `UB` / `UE` | RX | 扫描开始 / 结束标记 | 🟡 | ✅ | ✅ | 未开启最大保持（Max-Hold）时，`UB` 会清空上一轮曲线。 |
+| `UB` / `UE` | RX | 扫描开始 / 结束标记 | 🟡 | ✅ | ❌ | 未开启最大保持时 `UB` 清空上一轮曲线；对不发 `UB`/`UE` 仅发批量 `U...` 的固件，非循环扫描收到整行 `U...` 后自动复位 `scan_active`。 |
 | `U<f>=<lvl>[,...]` | RX | 扫描频点（`频率kHz=电平dBf`，逗号分隔） | ✅ | ✅ | ✅ | 兼容单点行与批量多点行，点数上限 `16384`。 |
 | `C1` / `C2` / `C0` | TX / RX | 向下搜台（`C1`）、向上搜台（`C2`）、搜台结束（`C0`） | ❌ | 🟡 | ✅ | `C1`/`C2` 置位 `seeking`，`C0` 复位。 |
 | `H` / `H<0\|1>` | TX / RX | 自动静噪查询/开关 | ❌ | 🟡 | ✅ | 同步至 `auto_squelch_enabled`。 |
@@ -135,7 +135,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `S<标志><lvl>,<wam>,<usn>,<bw>` | RX | 标志：`s`=立体声、`m`=单声道、`S`=立体声(强制单声道)、`M`=强制单声道；`lvl` 单位 dBf；可选 `wam`/`usn`/`bw` | ✅ | ✅ | ✅ | 三大阵营通用的核心 S 表与质量遥测帧。 |
 | `P<PPPP>` | RX | 4 位十六进制 RDS PI 码 | ✅ | ✅ | ✅ | 送入 `RdsDecoder::setPi()` 并记录历史。 |
 | `R<BBBB><CCCC><DDDD><EE>` | RX | 传统 14 位十六进制 RDS 组（B/C/D 块 + 误码字节） | ✅ | ✅ | ✅ | 标准 XDR-GTK RDS 帧格式。 |
-| `R<AAAA><BBBB><CCCC><DDDD><EE>` | RX | 扩展 18 位十六进制 RDS 组（A/B/C/D 块 + 误码字节） | 🟡 | ✅ | ✅ | 按长度（`18` vs `14`）自动识别并归一化误码位序。 |
+| `R<AAAA><BBBB><CCCC><DDDD><EE>` | RX | 扩展 18 位十六进制 RDS 组（A/B/C/D 块 + 误码字节） | 🟡 | ✅ | ❌（仅发 14 位） | TEF Deck 按长度自动兼容 14 位与 18 位 RDS 组。 |
 
 ### 2.6 扩展 V3 `@` 命令命名空间（`tef6686-esp32-idf` / Extended XDR）
 
@@ -147,7 +147,8 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `@MODE,<demod>` | TX / RX | `wfm`、`am`、`usb`、`lsb`、`cw`、`rtty`、`psk`、`sam`、`nfm` | ❌ | ❌ | ✅ | 统一解调模式切换。 |
 | `@MODE,disc[,<profile>]` / `@MODE,iq[,<bw>]` | TX / RX | 切入鉴频器（DISC）或原始 IQ 通路 | ❌ | ❌ | ✅ | 用于原始基带与 DRM30 解码通路。 |
 | `@DISC,<profile>` | TX / RX | `off`、`auto`、`nfm12`、`nfm17`、`fm28`、`fm32`、`fm36`、`fm42`、`fm48` | ❌ | ❌ | ✅ | 鉴频器输出挡位配置。 |
-| `@IQ,<mode>[,...]` | TX / RX | `off`、`lowif12[,<bw>]`、`offset,<hz>[,<bw>]`、`iq0[,<bw>]` | ❌ | ❌ | ✅ | 接收端解析 `offset=`、`experimental=`、`draft=`；DRM30 依赖 12 kHz Low-IF。 |
+| `@IQ,<mode>[,...]` | TX / RX | `off`、`lowif12[,<bw>]`、`offset,<hz>[,<bw>]`、`iq0[,<bw>]` | ❌ | ❌ | ✅ | 接收端解析 `fmt=`、`fs=`、`center=`、`offset=`、`bw=`、`experimental=`、`draft=`；`fmt=real_if` / `lowif12` 自动路由至 `SignalMode::DiscIf`。 |
+| `@SIG,<path>[,...]` | RX | `off`、`disc`、`if12`、`iq`，带 `fmt=real_af\|real_disc\|real_if\|complex_iq,fs=,center=,bw=,draft=` | ❌ | ❌ | ✅ | 正交基带自描述回显：`real_if` / `real_disc` 自动走 `SignalMode::DiscIf`，仅 `complex_iq` 走 `SignalMode::Iq40k`。 |
 | `@BAND,<band>[,<hz>]` | TX / RX | `FM`、`LW`、`MW`、`SW`、`OIRT`、`AIR` | ❌ | ❌ | ✅ | 固件回复可附带切换后的 Hz 频率。 |
 | `@TUNE,<freq_hz>` | TX / RX | 1 Hz 精度直调频率 | ❌ | ❌ | ✅ | 同步刷新 `freq_hz` 与 `freq_khz`。 |
 | `@FILTER,am:<n>` / `@FILTER,fm:<bw_khz>` | TX / RX | 自定义 AM 滤波器 / FM 自定义带宽 | ❌ | ❌ | ✅ | 解析器同时兼容逗号格式 `@FILTER,am,<n>`。 |
@@ -183,28 +184,25 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 ### 3.1 自动探测流程
 
 1. 会话收到 `OK` 并进入 `session_ready == true` 后，`RadioController` 会在每次连接中**自动发送一次 `@CAP`**——但处于 XDR TCP 访客（`a1`）只读模式时跳过不发。
-2. 若对端是 `tef6686-esp32-idf` 或其他实现扩展 V3 协议的固件，会返回 `@CAP,key=value,...`。`RadioController::handleExtCapabilityLocked()` 将 `state.has_capabilities` 置为 `true`，保存完整 `capabilities` 键值对并解析以下 23 个强类型字段：
+2. TEF Deck 同时支持 **Protocol v1 多行分段 `@CAP`**（推荐，每行 <220 B 防爆仓）与**旧版单行 `@CAP`**：
+   - **`@CAP,proto=1,fw=...,board=...,chip=...,patch=...,rtc=...`**：清空旧能力缓存并进入多行增量合并阶段（`has_capabilities` 保持 `false` 直至收到 `@CAP,END`）。
+   - **`@CAP,rx,...` / `@CAP,sig,...` / `@CAP,net,...`**：增量合并进 `RadioState`，未知分组名与未知字段静默忽略，永不破坏清空已有能力。
+   - **`@CAP,END`**：结束协商并将 `state.has_capabilities` 置为 `true`。
+   - **旧版单行 `@CAP,version=...,...`**（无 `proto=` 且无分组名）：一次性解析全部字段并立即置 `state.has_capabilities = true`。
 
-| `@CAP` 字段 | 类型 | 含义 |
+| `@CAP` 分组 / 字段 | 类型 | 含义 |
 | :--- | :---: | :--- |
-| `version` | string | 固件版本号 |
-| `chip_version` | int | 检测到的 TEF668x 芯片/补丁修订版本 |
-| `chip_model` | string | 芯片型号字符串（如 `TEF6686`、`TEF6688`） |
-| `air`、`ssb`、`sam`、`nfm` | `0\|1` | 航空波段与各扩展解调能力标志 |
-| `polar`、`fmsi`、`fmsi_unlocked` | `0\|1` | 极性控制与 FMSI 硬件/解锁标志 |
-| `mpx_spectrum`、`decoder` | `0\|1` | 片上 MPX 频谱与固件侧解码器能力 |
-| `iq_supported`、`iq_lowif12`、`iq_stereo_offset`、`iq_zero_if`、`iq_draft_q` | `0\|1` | 原始 IQ / Low-IF 模式能力（如 DRM30 所需 12 kHz Low-IF） |
-| `disc_supported` | `0\|1` | 鉴频器音频通路支持标志 |
-| `i2s` | `0\|1`（可选） | 硬件数字 I2S / USB UAC 音频能力标识（`1`=具备数字音频，`0`=仅模拟音频机型如 DP-666）。未上报该字段的第三方固件（`PE5PVB` / `xdrd` / 标准 FMDX）安全解析为三态 `TriState::Unknown`，不报错也不强制干预。 |
-| `am_filters`、`fm_own_filters` | int | 可用自定义 AM / FM 滤波器数量 |
-| `iq_modes`、`iq_offset_choices`、`disc_bw_options` | string | 固件宣告的 IQ 模式、偏置与鉴频带宽选项列表 |
+| 首行：`proto`、`fw`/`version`、`board`、`chip`/`chip_model`、`patch`/`chip_version`、`rtc` | int / string | 协议代数（`proto=1`）、固件版本、板型 ID、芯片型号/补丁版本及 RTC 芯片 |
+| `rx`：`bands`、`demod`、`feat`、`am_flt`、`fm_flt` | `\|` 列表 / int | 支持波段（`air`/`oirt` 等）、解调模式（`usb`/`lsb`/`sam`/`nfm`）、特性（`fmsi_unlocked`/`fmsi_locked`/`mpx`/`polar`/`dec`）与 AM/FM 滤波器数量 |
+| `sig`：`i2s`、`fs`、`paths`、`disc`、`iq_draft`、`iq_off`、`iq_bw` | `0\|1` / int / `\|` 列表 | 数字 I2S 音频（`i2s=0\|1`，缺失 → `TriState::Unknown`）、采样率（`48000`）、基带通路（`af\|disc\|if12\|iq40`）、鉴频挡位、实验 IQ 与带宽选项 |
+| `net`：`http_port`、`audio_http`、`audio_ws`、`rtsp_port`、`rtp_push`、`rtp_port`、`rtp_fmt` | int / string / `0\|1` | 自描述伴随网络音频端点；XDR TCP 连接后优先按 `http_port` + `audio_http` 拼装 HTTP Pull 地址，不再硬编码瞎猜 |
 
 ### 3.2 连接标准固件与 `xdrd` 时的优雅降级
 
 连接 `xdrd`、`PE5PVB/TEF6686_ESP32` 或各类标准 XDR-GTK / FMDX 串口桥接器时：
 
 1. **无 `@CAP` 回复平滑回退**：若对端静默忽略 `@CAP`（或回显无法识别的行），`state.has_capabilities` 保持为 `false`。TEF Deck 不会将其视为连接错误，会话继续保持 `Ready`，平稳运行于纯标准 XDR-GTK / FMDX 模式。
-2. **标准核心能力全量可用**：调频（`T`）、模式（`M`）、带宽（`W`）、音量（`Y`）、去加重（`D`）、AGC（`A`）、立体声/单声道（`B`）、静噪（`Q`）、天线（`Z`）、EQ/IMS（`G`）、波段扫描（`Sa/Sb/Sc/Sw/S/Sm` + `U*`）、S 表遥测（`S*`）及 RDS 解码（`P*`/`R*`）均不依赖 `@CAP`，开箱即用。
+2. **智能命令自动降级**：`RadioController::tuneSmartHz()`、`tuneSmartKhz()`、`setBandSmart()`、`setDemodSmart()` 与 `setSsbAgcSmart()` 仅在 `has_capabilities == true` 时发送 `@TUNE` / `@BAND` / `@MODE` / `@SSB_AGC`，无 `@CAP` 时自动回落标准 `T<khz>` / `M0` / `M1` / `L0-L1`；调频、波段/模式切换、收藏夹、快捷频点、波段扫描、S 表遥测与 RDS 均开箱即用。
 3. **传输与角色双层护栏**：
    - 在 **XDR TCP** 模式下，UI 自动禁用本地 USB 专属固件管理指令（`V?`/`VQ`/`VI`/`WI`/`BI`/`NI` 等），不会向远程服务端发送非法管理命令。
    - 在 **访客（`a1`）** 模式下，不发送 `@CAP`，所有写指令及 `startScan` 均在 `RadioController::sendCommand()` 中被前置拦截，不触达网络套接字。

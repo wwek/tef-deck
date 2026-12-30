@@ -757,6 +757,70 @@ std::string xdrTcpAuthHash(const std::string& salt, const std::string& password)
 {
     return sha1Hex(salt + password);
 }
+
+std::string sanitizeUtf8(const std::string& input)
+{
+    std::string out;
+    out.reserve(input.size());
+    const size_t n = input.size();
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char c0 = static_cast<unsigned char>(input[i]);
+        if (c0 == 0x00) {
+            out.push_back('?');
+            ++i;
+        } else if (c0 < 0x80) {
+            out.push_back(static_cast<char>(c0));
+            ++i;
+        } else if ((c0 & 0xE0) == 0xC0 && i + 1 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            const uint32_t cp = ((c0 & 0x1FU) << 6) | (c1 & 0x3FU);
+            if ((c1 & 0xC0) == 0x80 && cp >= 0x80U) {
+                out.push_back(static_cast<char>(c0));
+                out.push_back(static_cast<char>(c1));
+                i += 2;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else if ((c0 & 0xF0) == 0xE0 && i + 2 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
+            const uint32_t cp = ((c0 & 0x0FU) << 12) | ((c1 & 0x3FU) << 6) | (c2 & 0x3FU);
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && cp >= 0x800U &&
+                !(cp >= 0xD800U && cp <= 0xDFFFU)) {
+                out.push_back(static_cast<char>(c0));
+                out.push_back(static_cast<char>(c1));
+                out.push_back(static_cast<char>(c2));
+                i += 3;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else if ((c0 & 0xF8) == 0xF0 && i + 3 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
+            const unsigned char c3 = static_cast<unsigned char>(input[i + 3]);
+            const uint32_t cp = ((c0 & 0x07U) << 18) | ((c1 & 0x3FU) << 12) |
+                                ((c2 & 0x3FU) << 6) | (c3 & 0x3FU);
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 &&
+                cp >= 0x10000U && cp <= 0x10FFFFU) {
+                out.push_back(static_cast<char>(c0));
+                out.push_back(static_cast<char>(c1));
+                out.push_back(static_cast<char>(c2));
+                out.push_back(static_cast<char>(c3));
+                i += 4;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else {
+            out.push_back('?');
+            ++i;
+        }
+    }
+    return out;
+}
 std::string commandAudioInfo() { return "AI"; }
 std::string commandAudioDiagnostics() { return "AD"; }
 std::string commandAudioProfileSet(const std::string& profile, bool clear)

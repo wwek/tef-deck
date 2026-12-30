@@ -10,7 +10,9 @@
 #include <fstream>
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace tefconsole::engine {
@@ -230,20 +232,42 @@ bool ServerProfileStore::save(const std::string& path, bool include_passwords) c
         });
     }
     root["profiles"] = arr;
+    const std::string payload = root.dump(2) + "\n";
+
+#ifndef _WIN32
+    // Atomic write with 0600 created up-front to eliminate permission races and truncation corruption.
+    const std::string tmp_path = path + ".tmp";
+    const mode_t mode = include_passwords ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) {
+        return false;
+    }
+    size_t written = 0;
+    while (written < payload.size()) {
+        ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
+        if (n <= 0) {
+            ::close(fd);
+            ::unlink(tmp_path.c_str());
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    (void)::fsync(fd);
+    ::close(fd);
+    if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
+        ::unlink(tmp_path.c_str());
+        return false;
+    }
+    return true;
+#else
     std::ofstream out(path, std::ios::trunc);
     if (!out) {
         return false;
     }
-    out << root.dump(2) << "\n";
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
     out.flush();
-    const bool ok = static_cast<bool>(out);
-    out.close();
-#ifndef _WIN32
-    if (ok && include_passwords) {
-        ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
-    }
+    return static_cast<bool>(out);
 #endif
-    return ok;
 }
 
 } // namespace tefconsole::engine

@@ -16,6 +16,10 @@ class ConsoleDesignTest {
         assertEquals(0.5f, normalizeDbfLevel(35.0), 0.01f)
         assertEquals(1f, normalizeDbfLevel(80.0), 0.001f)
         assertEquals(1f, normalizeDbfLevel(95.0), 0.001f)
+        // Non-finite values must degrade safely to 0f without NaN propagation.
+        assertEquals(0f, normalizeDbfLevel(Double.NaN), 0.001f)
+        assertEquals(0f, normalizeDbfLevel(Double.POSITIVE_INFINITY), 0.001f)
+        assertEquals(0f, normalizeDbfLevel(Double.NEGATIVE_INFINITY), 0.001f)
     }
 
     @Test
@@ -25,6 +29,8 @@ class ConsoleDesignTest {
         assertEquals(87_500_000, parseFrequencyInputToHz("87500", "FM"))
         assertEquals(118_125_000, parseFrequencyInputToHz("118.125", "AIR"))
         assertEquals(999_000, parseFrequencyInputToHz("999", "MW"))
+        assertEquals(531_500, parseFrequencyInputToHz("531.5", "MW"))
+        assertEquals(198_500, parseFrequencyInputToHz("198.5", "LW"))
         assertEquals(7_074_000, parseFrequencyInputToHz("7.074", "SW"))
         assertEquals(7_074_000, parseFrequencyInputToHz("7074", "SW"))
         assertNull(parseFrequencyInputToHz("", "FM"))

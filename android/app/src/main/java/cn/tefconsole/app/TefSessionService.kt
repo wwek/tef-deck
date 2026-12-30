@@ -14,9 +14,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Binder
 import android.os.Build
-import android.os.IBinder
 import android.os.Environment
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -25,12 +28,19 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
- * Foreground service that owns the native core handle, the USB CDC session and
- * the audio capture session so tuner control and recording keep running while
- * the activity is not in the foreground. Holds a partial wake lock while a
- * session is active and shows an ongoing notification with a Stop action.
+ * Foreground service that owns the native core handle, USB CDC / XDR TCP session
+ * and audio capture session so tuner control and recording keep running while the
+ * activity is in the background. Connection transitions execute on a dedicated
+ * single-threaded worker so the UI thread never blocks on network teardown/DNS.
  */
 class TefSessionService : Service() {
     inner class LocalBinder : Binder() {
@@ -38,13 +48,40 @@ class TefSessionService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val handleRwLock = ReentrantReadWriteLock()
+    private val destroying = AtomicBoolean(false)
     private var handle: Long = 0L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val connExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "TefConnWorker").apply { isDaemon = true }
+    }
+
+    private lateinit var credentialVault: CredentialVault
+
+    @Volatile
     private var usbSession: UsbSerialSession? = null
+
+    @Volatile
     private var tcpActive: Boolean = false
+
+    @Volatile
+    private var tcpSawNonIdlePhase: Boolean = false
+
+    @Volatile
+    private var tcpStartedAtMs: Long = 0L
+
+    @Volatile
     private var tcpLabel: String = ""
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
     private var audioCapture: AudioCapture? = null
+
+    @Volatile
     private var audioMonitor: AudioMonitor? = null
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var inForeground = false
 
@@ -78,12 +115,23 @@ class TefSessionService : Service() {
     val isForegroundSession: Boolean
         get() = inForeground
 
+    private inline fun <T> withHandle(defaultValue: T, block: (Long) -> T): T {
+        if (destroying.get()) return defaultValue
+        return handleRwLock.read {
+            val h = handle
+            if (h == 0L || destroying.get()) defaultValue else block(h)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        credentialVault = CredentialVault(this)
         statusMessage = getString(R.string.status_disconnected)
-        handle = NativeBridge.nativeCreate()
-        if (handle != 0L) {
-            NativeBridge.nativeSetStorageDir(handle, filesDir.absolutePath)
+        handleRwLock.write {
+            handle = NativeBridge.nativeCreate()
+            if (handle != 0L) {
+                NativeBridge.nativeSetStorageDir(handle, filesDir.absolutePath)
+            }
         }
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TefConsole:session").apply {
@@ -96,9 +144,14 @@ class TefSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 12+ / 14+ requires startForeground() after startForegroundService()
+        // even if this start command immediately transitions to stopping the service.
+        if (!inForeground) {
+            promoteForeground()
+        }
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAllInternal()
+                stopAllAsync()
                 statusMessage = getString(R.string.status_session_stopped)
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
@@ -106,6 +159,7 @@ class TefSessionService : Service() {
             else -> {
                 if (hasActiveSession()) {
                     promoteForeground()
+                    updateNotification()
                 } else {
                     stopForegroundAndSelf()
                 }
@@ -114,17 +168,49 @@ class TefSessionService : Service() {
         return START_NOT_STICKY
     }
 
+    // Android 15 (targetSdk 35) FGS timeout callback (e.g., dataSync 6h limit).
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached (type=$fgsType); stopping session safely")
+        statusMessage = getString(R.string.status_session_stopped)
+        stopAudioInternal()
+        usbSession?.stop()
+        usbSession = null
+        tcpActive = false
+        tcpSawNonIdlePhase = false
+        tcpLabel = ""
+        submitConnTask {
+            withHandle(Unit) { h -> NativeBridge.nativeDisconnect(h) }
+        }
+        releaseWakeLock()
+        stopForegroundAndSelf()
+    }
+
     override fun onDestroy() {
+        destroying.set(true)
         unregisterNetworkCallback()
-        stopAllInternal()
-        wakeLock?.let {
-            if (it.isHeld) {
-                try {
-                    it.release()
-                } catch (_: Throwable) {
-                }
+        stopAudioInternal()
+        usbSession?.stop()
+        usbSession = null
+        tcpActive = false
+        tcpSawNonIdlePhase = false
+        tcpLabel = ""
+
+        // Cancel any pending reconnect and stop worker threads before destroying handle.
+        val hForDisconnect = handleRwLock.read { handle }
+        if (hForDisconnect != 0L) {
+            try {
+                NativeBridge.nativeCancelReconnect(hForDisconnect)
+            } catch (_: Throwable) {
             }
         }
+        connExecutor.shutdownNow()
+        try {
+            connExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+
+        releaseWakeLock()
         wakeLock = null
         if (inForeground) {
             try {
@@ -133,38 +219,76 @@ class TefSessionService : Service() {
             }
             inForeground = false
         }
-        if (handle != 0L) {
-            NativeBridge.nativeDestroy(handle)
+
+        val toDestroy = handleRwLock.write {
+            val h = handle
             handle = 0L
+            h
+        }
+        if (toDestroy != 0L) {
+            NativeBridge.nativeDestroy(toDestroy)
         }
         super.onDestroy()
     }
 
-    fun connectUsb(device: UsbDevice): Boolean {
-        if (handle == 0L) {
-            statusMessage = getString(R.string.status_native_unavailable)
-            return false
+    private fun submitConnTask(task: () -> Unit) {
+        if (destroying.get() || connExecutor.isShutdown) return
+        try {
+            connExecutor.execute {
+                if (!destroying.get()) {
+                    try {
+                        task()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Connection worker task failed", t)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "submitConnTask rejected", t)
         }
-        stopTunerInternal()
-        if (!NativeBridge.nativeConnectQueue(handle)) {
-            statusMessage = getString(R.string.status_native_connect_failed)
-            refreshForegroundState()
-            return false
+    }
+
+    private fun postRefreshForeground() {
+        mainHandler.post {
+            if (!destroying.get()) {
+                refreshForegroundState()
+            }
         }
-        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val session = UsbSerialSession(manager, device, handle)
-        if (!session.start()) {
-            NativeBridge.nativeDisconnect(handle)
-            statusMessage = getString(R.string.status_usb_open_failed)
-            refreshForegroundState()
-            return false
+    }
+
+    fun connectUsb(device: UsbDevice, onResult: ((Boolean, String) -> Unit)? = null) {
+        submitConnTask {
+            val ok = withHandle(false) { h ->
+                stopTunerInternalLocked(h)
+                if (!NativeBridge.nativeConnectQueue(h)) {
+                    statusMessage = getString(R.string.status_native_connect_failed)
+                    return@withHandle false
+                }
+                val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+                val session = UsbSerialSession(manager, device, h)
+                if (!session.start()) {
+                    NativeBridge.nativeDisconnect(h)
+                    statusMessage = getString(R.string.status_usb_open_failed)
+                    return@withHandle false
+                }
+                usbSession = session
+                tcpActive = false
+                tcpSawNonIdlePhase = false
+                tcpLabel = ""
+                statusMessage = getString(R.string.status_connected_usb, device.deviceName)
+                true
+            }
+            if (!ok && handle == 0L) {
+                statusMessage = getString(R.string.status_native_unavailable)
+            }
+            val msg = statusMessage
+            mainHandler.post {
+                if (!destroying.get()) {
+                    refreshForegroundState()
+                    onResult?.invoke(ok, msg)
+                }
+            }
         }
-        usbSession = session
-        tcpActive = false
-        tcpLabel = ""
-        statusMessage = getString(R.string.status_connected_usb, device.deviceName)
-        refreshForegroundState()
-        return true
     }
 
     fun connectTcp(
@@ -175,78 +299,139 @@ class TefSessionService : Service() {
         autoReconnect: Boolean,
         profileId: String = "",
         profileName: String = "",
-    ): Boolean {
-        if (handle == 0L) {
-            statusMessage = getString(R.string.status_native_unavailable)
-            return false
+        onResult: ((Boolean, String) -> Unit)? = null,
+    ) {
+        submitConnTask {
+            val ok = withHandle(false) { h ->
+                stopTunerInternalLocked(h)
+                val started = NativeBridge.nativeConnectTcp(
+                    h, host, port, password, guestOnly, autoReconnect, profileId, profileName,
+                )
+                if (!started) {
+                    statusMessage = getString(R.string.status_tcp_connect_failed)
+                    return@withHandle false
+                }
+                tcpActive = true
+                tcpSawNonIdlePhase = false
+                tcpStartedAtMs = SystemClock.elapsedRealtime()
+                tcpLabel = profileName.ifBlank { "$host:$port" }
+                statusMessage = getString(R.string.status_connecting_tcp, tcpLabel)
+                true
+            }
+            if (!ok && handle == 0L) {
+                statusMessage = getString(R.string.status_native_unavailable)
+            }
+            val msg = statusMessage
+            mainHandler.post {
+                if (!destroying.get()) {
+                    refreshForegroundState()
+                    onResult?.invoke(ok, msg)
+                }
+            }
         }
-        stopTunerInternal()
-        val ok = NativeBridge.nativeConnectTcp(
-            handle, host, port, password, guestOnly, autoReconnect, profileId, profileName,
-        )
-        if (!ok) {
-            statusMessage = getString(R.string.status_tcp_connect_failed)
-            refreshForegroundState()
-            return false
-        }
-        tcpActive = true
-        tcpLabel = profileName.ifBlank { "$host:$port" }
-        statusMessage = getString(R.string.status_connecting_tcp, tcpLabel)
-        refreshForegroundState()
-        return true
     }
 
-    fun connectServerProfile(id: String, displayName: String): Boolean {
-        if (handle == 0L) {
-            statusMessage = getString(R.string.status_native_unavailable)
-            return false
-        }
-        stopTunerInternal()
-        val ok = NativeBridge.nativeConnectServerProfile(handle, id)
-        if (!ok) {
-            statusMessage = getString(R.string.status_tcp_connect_failed)
-            refreshForegroundState()
-            return false
-        }
-        tcpActive = true
-        tcpLabel = displayName
-        statusMessage = getString(R.string.status_connecting_tcp, displayName)
-        refreshForegroundState()
-        return true
+    fun connectServerProfile(
+        id: String,
+        host: String,
+        port: Int,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        displayName: String,
+        onResult: ((Boolean, String) -> Unit)? = null,
+    ) {
+        // Decrypt password from Android Keystore only in memory right before connecting.
+        val password = if (guestOnly) "" else credentialVault.loadPassword(id)
+        connectTcp(
+            host = host,
+            port = port,
+            password = password,
+            guestOnly = guestOnly,
+            autoReconnect = autoReconnect,
+            profileId = id,
+            profileName = displayName,
+            onResult = onResult,
+        )
     }
 
     fun reconnectNow() {
-        if (handle != 0L) NativeBridge.nativeReconnectNow(handle)
+        submitConnTask {
+            withHandle(Unit) { h -> NativeBridge.nativeReconnectNow(h) }
+        }
     }
 
     fun cancelReconnect() {
-        if (handle != 0L) NativeBridge.nativeCancelReconnect(handle)
         tcpActive = false
+        tcpSawNonIdlePhase = false
         tcpLabel = ""
         statusMessage = getString(R.string.status_disconnected)
-        refreshForegroundState()
+        postRefreshForeground()
+        submitConnTask {
+            withHandle(Unit) { h -> NativeBridge.nativeCancelReconnect(h) }
+        }
     }
 
     fun disconnectUsb() {
-        stopTunerInternal()
-        if (audioCapture != null) {
-            statusMessage = getString(
+        tcpActive = false
+        tcpSawNonIdlePhase = false
+        tcpLabel = ""
+        statusMessage = if (audioCapture != null) {
+            getString(
                 if (audioMonitor != null) R.string.status_audio_monitor_running
                 else R.string.status_audio_capture_running
             )
         } else {
-            statusMessage = getString(R.string.status_disconnected)
+            getString(R.string.status_disconnected)
         }
-        refreshForegroundState()
+        postRefreshForeground()
+        submitConnTask {
+            withHandle(Unit) { h -> stopTunerInternalLocked(h) }
+            postRefreshForeground()
+        }
+    }
+
+    /**
+     * Reconciles service foreground/WakeLock ownership when TCP transitions to
+     * disconnected or auth_failed (e.g., auto_reconnect=false or wrong password).
+     */
+    fun syncTcpLifecycle(snap: JSONObject) {
+        if (!tcpActive) return
+        val phase = snap.optString("conn_phase", "disconnected")
+        if (phase != "disconnected") {
+            tcpSawNonIdlePhase = true
+        }
+        val terminal = when (phase) {
+            "auth_failed" -> true
+            "disconnected" -> {
+                val elapsed = SystemClock.elapsedRealtime() - tcpStartedAtMs
+                tcpSawNonIdlePhase || elapsed > 1500L
+            }
+            else -> false
+        }
+        if (terminal) {
+            tcpActive = false
+            tcpSawNonIdlePhase = false
+            tcpLabel = ""
+            if (usbSession == null && audioCapture == null) {
+                statusMessage = getString(R.string.status_disconnected)
+            }
+            postRefreshForeground()
+        }
+    }
+
+    fun touchServerProfile(id: String, rttMs: Int): Boolean {
+        if (id.isBlank()) return false
+        return withHandle(false) { h -> NativeBridge.nativeTouchServerProfile(h, id, rttMs) }
     }
 
     fun startAudio(): Boolean {
-        if (handle == 0L) {
+        val h = handleRwLock.read { handle }
+        if (h == 0L || destroying.get()) {
             statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
         if (audioCapture != null) return true
-        val capture = AudioCapture(handle)
+        val capture = AudioCapture(h)
         if (!capture.start()) {
             statusMessage = getString(R.string.status_audio_capture_failed)
             refreshForegroundState()
@@ -255,7 +440,7 @@ class TefSessionService : Service() {
         audioCapture = capture
         // Monitor playback is best-effort: a missing output route must not
         // stop capture, recording or decoder processing.
-        val monitor = AudioMonitor(handle)
+        val monitor = AudioMonitor(h)
         if (monitor.start()) {
             audioMonitor = monitor
         } else {
@@ -281,19 +466,13 @@ class TefSessionService : Service() {
         refreshForegroundState()
     }
 
-    fun setMonitorEnabled(enabled: Boolean): Boolean {
-        return handle != 0L && NativeBridge.nativeSetMonitorEnabled(handle, enabled)
-    }
+    fun setMonitorEnabled(enabled: Boolean): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetMonitorEnabled(h, enabled) }
 
-    fun setMonitorVolume(volume: Float): Boolean {
-        return handle != 0L && NativeBridge.nativeSetMonitorVolume(handle, volume)
-    }
+    fun setMonitorVolume(volume: Float): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetMonitorVolume(h, volume) }
 
     fun startRecording(): Boolean {
-        if (handle == 0L) {
-            statusMessage = getString(R.string.status_native_unavailable)
-            return false
-        }
         if (audioCapture == null) {
             statusMessage = getString(R.string.status_need_audio_for_recording)
             return false
@@ -309,7 +488,8 @@ class TefSessionService : Service() {
         }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "tef-$stamp.wav")
-        if (!NativeBridge.nativeStartRecording(handle, file.absolutePath)) {
+        val ok = withHandle(false) { h -> NativeBridge.nativeStartRecording(h, file.absolutePath) }
+        if (!ok) {
             statusMessage = getString(R.string.status_recording_start_failed)
             refreshForegroundState()
             return false
@@ -325,7 +505,7 @@ class TefSessionService : Service() {
     fun stopRecording(): Boolean {
         val active = recordingFile ?: return true
         recordingFile = null
-        val ok = handle != 0L && NativeBridge.nativeStopRecording(handle)
+        val ok = withHandle(false) { h -> NativeBridge.nativeStopRecording(h) }
         val sizeKb = if (active.exists()) active.length() / 1024 else 0L
         statusMessage = if (ok) {
             getString(R.string.status_recording_saved, active.name, sizeKb)
@@ -336,58 +516,46 @@ class TefSessionService : Service() {
         return ok
     }
 
-    fun stopAll() {
-        stopAudioInternal()
-        stopUsbInternal()
-        statusMessage = "Disconnected"
-        refreshForegroundState()
-    }
-
     fun snapshot(): JSONObject {
-        if (handle == 0L) return JSONObject()
+        val raw = withHandle("") { h -> NativeBridge.nativeSnapshotJson(h) }
+        if (raw.isEmpty()) return JSONObject()
         return try {
-            JSONObject(NativeBridge.nativeSnapshotJson(handle))
+            JSONObject(raw)
         } catch (t: Throwable) {
             Log.w(TAG, "snapshot failed", t)
             JSONObject()
         }
     }
 
-    fun sendCommand(command: String): Boolean {
-        return handle != 0L && NativeBridge.nativeSendCommand(handle, command)
-    }
+    fun sendCommand(command: String): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSendCommand(h, command) }
 
     fun setBandName(name: String): Boolean =
-        handle != 0L && NativeBridge.nativeSetBandName(handle, name)
+        withHandle(false) { h -> NativeBridge.nativeSetBandName(h, name) }
 
     fun setDemodName(name: String): Boolean =
-        handle != 0L && NativeBridge.nativeSetDemodName(handle, name)
+        withHandle(false) { h -> NativeBridge.nativeSetDemodName(h, name) }
 
     fun tuneHz(hz: Int): Boolean =
-        handle != 0L && NativeBridge.nativeTuneHz(handle, hz)
+        withHandle(false) { h -> NativeBridge.nativeTuneHz(h, hz) }
 
     fun seek(direction: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSeek(handle, direction)
+        withHandle(false) { h -> NativeBridge.nativeSeek(h, direction) }
 
-    fun setVolume(value: Int): Boolean {
-        return handle != 0L && NativeBridge.nativeSetVolume(handle, value)
-    }
+    fun setVolume(value: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetVolume(h, value) }
 
-    fun setBandwidth(value: Int): Boolean {
-        return handle != 0L && NativeBridge.nativeSetBandwidth(handle, value)
-    }
+    fun setBandwidth(value: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetBandwidth(h, value) }
 
-    fun setStepHz(hz: Int): Boolean {
-        return handle != 0L && NativeBridge.nativeSetStepHz(handle, hz)
-    }
+    fun setStepHz(hz: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetStepHz(h, hz) }
 
-    fun addFavorite(name: String, freqKhz: Int, demod: String, bandwidth: Int): Boolean {
-        return handle != 0L && NativeBridge.nativeAddFavorite(handle, name, freqKhz, demod, bandwidth)
-    }
+    fun addFavorite(name: String, freqKhz: Int, demod: String, bandwidth: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeAddFavorite(h, name, freqKhz, demod, bandwidth) }
 
-    fun removeFavorite(id: String): Boolean {
-        return handle != 0L && NativeBridge.nativeRemoveFavorite(handle, id)
-    }
+    fun removeFavorite(id: String): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeRemoveFavorite(h, id) }
 
     fun saveServerProfile(
         id: String,
@@ -400,85 +568,94 @@ class TefSessionService : Service() {
         autoReconnect: Boolean,
         note: String,
     ): String {
-        if (handle == 0L) return ""
-        return NativeBridge.nativeSaveServerProfile(
-            handle, id, name, host, port, password, keepExistingPassword,
-            guestOnly, autoReconnect, note,
-        )
+        val savedId = withHandle("") { h ->
+            NativeBridge.nativeSaveServerProfile(
+                h, id, name, host, port, guestOnly, autoReconnect, note,
+            )
+        }
+        if (savedId.isNotEmpty()) {
+            if (guestOnly) {
+                credentialVault.removePassword(savedId)
+            } else if (!keepExistingPassword || password.isNotEmpty()) {
+                credentialVault.savePassword(savedId, password)
+            }
+        }
+        return savedId
     }
+
+    fun hasServerPassword(id: String): Boolean = credentialVault.hasPassword(id)
 
     fun removeServerProfile(id: String): Boolean {
-        return handle != 0L && NativeBridge.nativeRemoveServerProfile(handle, id)
+        val ok = withHandle(false) { h -> NativeBridge.nativeRemoveServerProfile(h, id) }
+        if (ok) {
+            credentialVault.removePassword(id)
+        }
+        return ok
     }
 
-    fun setDecoder(mode: Int): Boolean {
-        return handle != 0L && NativeBridge.nativeSetDecoder(handle, mode)
-    }
+    fun setDecoder(mode: Int): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeSetDecoder(h, mode) }
 
     fun clearDecoder() {
-        if (handle != 0L) NativeBridge.nativeClearDecoder(handle)
+        withHandle(Unit) { h -> NativeBridge.nativeClearDecoder(h) }
     }
 
     fun setScanMaxHold(enabled: Boolean) {
-        if (handle != 0L) NativeBridge.nativeSetScanMaxHold(handle, enabled)
+        withHandle(Unit) { h -> NativeBridge.nativeSetScanMaxHold(h, enabled) }
     }
 
-    fun startScan(fromKhz: Int, toKhz: Int, stepKhz: Int, bwHz: Int, repeat: Boolean): Boolean {
-        return handle != 0L &&
-            NativeBridge.nativeStartScan(handle, fromKhz, toKhz, stepKhz, bwHz, repeat)
-    }
+    fun startScan(fromKhz: Int, toKhz: Int, stepKhz: Int, bwHz: Int, repeat: Boolean): Boolean =
+        withHandle(false) { h ->
+            NativeBridge.nativeStartScan(h, fromKhz, toKhz, stepKhz, bwHz, repeat)
+        }
 
-    fun stopScan(): Boolean {
-        return handle != 0L && NativeBridge.nativeStopScan(handle)
-    }
+    fun stopScan(): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeStopScan(h) }
 
     fun setDeemphasis(value: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetDeemphasis(handle, value)
+        withHandle(false) { h -> NativeBridge.nativeSetDeemphasis(h, value) }
 
     fun setAgc(value: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetAgc(handle, value)
+        withHandle(false) { h -> NativeBridge.nativeSetAgc(h, value) }
 
     fun setOutputMode(value: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetOutputMode(handle, value)
+        withHandle(false) { h -> NativeBridge.nativeSetOutputMode(h, value) }
 
     fun setSquelch(value: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetSquelch(handle, value)
+        withHandle(false) { h -> NativeBridge.nativeSetSquelch(h, value) }
 
     fun setAntenna(value: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetAntenna(handle, value)
+        withHandle(false) { h -> NativeBridge.nativeSetAntenna(h, value) }
 
     fun setEqIms(eq: Boolean, ims: Boolean, nr: Boolean): Boolean =
-        handle != 0L && NativeBridge.nativeSetEqIms(handle, eq, ims, nr)
+        withHandle(false) { h -> NativeBridge.nativeSetEqIms(h, eq, ims, nr) }
 
     fun setSsbAgc(fast: Boolean): Boolean =
-        handle != 0L && NativeBridge.nativeSetSsbAgc(handle, fast)
+        withHandle(false) { h -> NativeBridge.nativeSetSsbAgc(h, fast) }
 
     fun setNarrowPitch(hz: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetNarrowPitch(handle, hz)
+        withHandle(false) { h -> NativeBridge.nativeSetNarrowPitch(h, hz) }
 
     fun setCalibrationPpm(ppm: Int): Boolean =
-        handle != 0L && NativeBridge.nativeSetCalibrationPpm(handle, ppm)
+        withHandle(false) { h -> NativeBridge.nativeSetCalibrationPpm(h, ppm) }
 
     fun configureCw(toneHz: Double, wpm: Double): Boolean =
-        handle != 0L && NativeBridge.nativeConfigureCw(handle, toneHz, wpm)
+        withHandle(false) { h -> NativeBridge.nativeConfigureCw(h, toneHz, wpm) }
 
     fun configureRtty(markHz: Double, spaceHz: Double, baud: Double, reverse: Boolean): Boolean =
-        handle != 0L &&
-            NativeBridge.nativeConfigureRtty(handle, markHz, spaceHz, baud, reverse)
+        withHandle(false) { h -> NativeBridge.nativeConfigureRtty(h, markHz, spaceHz, baud, reverse) }
 
     fun configurePsk31(toneHz: Double, autoTone: Boolean, afc: Boolean, invert: Boolean): Boolean =
-        handle != 0L &&
-            NativeBridge.nativeConfigurePsk31(handle, toneHz, autoTone, afc, invert)
+        withHandle(false) { h -> NativeBridge.nativeConfigurePsk31(h, toneHz, autoTone, afc, invert) }
 
     fun configureNavtex(markHz: Double, spaceHz: Double, autoTone: Boolean, invert: Boolean): Boolean =
-        handle != 0L &&
-            NativeBridge.nativeConfigureNavtex(handle, markHz, spaceHz, autoTone, invert)
+        withHandle(false) { h -> NativeBridge.nativeConfigureNavtex(h, markHz, spaceHz, autoTone, invert) }
 
     fun configureWefaxLpm(lpm: Int): Boolean =
-        handle != 0L && NativeBridge.nativeConfigureWefaxLpm(handle, lpm)
+        withHandle(false) { h -> NativeBridge.nativeConfigureWefaxLpm(h, lpm) }
 
     fun exportLogFile(): File? {
-        if (handle == 0L) return null
+        val text = withHandle<String?>(null) { h -> NativeBridge.nativeLogsText(h) } ?: return null
         val dir = File(
             getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir,
             "logs",
@@ -490,7 +667,7 @@ class TefSessionService : Service() {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "tef-log-$stamp.txt")
         return try {
-            file.writeText(NativeBridge.nativeLogsText(handle))
+            file.writeText(text)
             statusMessage = getString(R.string.status_log_exported, file.name)
             file
         } catch (t: Throwable) {
@@ -503,18 +680,26 @@ class TefSessionService : Service() {
     private fun hasActiveSession(): Boolean =
         usbSession != null || tcpActive || audioCapture != null
 
-    private fun stopTunerInternal() {
+    private fun stopTunerInternalLocked(h: Long) {
         usbSession?.stop()
         usbSession = null
         tcpActive = false
+        tcpSawNonIdlePhase = false
         tcpLabel = ""
-        if (handle != 0L) {
-            NativeBridge.nativeDisconnect(handle)
-        }
+        NativeBridge.nativeDisconnect(h)
     }
 
-    private fun stopUsbInternal() {
-        stopTunerInternal()
+    private fun stopAllAsync() {
+        stopAudioInternal()
+        usbSession?.stop()
+        usbSession = null
+        tcpActive = false
+        tcpSawNonIdlePhase = false
+        tcpLabel = ""
+        releaseWakeLock()
+        submitConnTask {
+            withHandle(Unit) { h -> NativeBridge.nativeDisconnect(h) }
+        }
     }
 
     private fun registerNetworkCallback() {
@@ -523,8 +708,15 @@ class TefSessionService : Service() {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (tcpActive && handle != 0L) {
-                        NativeBridge.nativeReconnectNow(handle)
+                    if (tcpActive) {
+                        reconnectNow()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    // Proactively nudge reconnect state when default route drops (Wi-Fi <-> 5G).
+                    if (tcpActive) {
+                        reconnectNow()
                     }
                 }
             }
@@ -553,12 +745,6 @@ class TefSessionService : Service() {
         audioMonitor = null
         audioCapture?.stop()
         audioCapture = null
-    }
-
-    private fun stopAllInternal() {
-        stopAudioInternal()
-        stopUsbInternal()
-        releaseWakeLock()
     }
 
     private fun acquireWakeLock() {

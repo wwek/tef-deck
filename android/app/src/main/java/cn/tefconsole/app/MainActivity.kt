@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,7 +83,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -102,8 +105,10 @@ private class ConsoleUiState {
     var scanZoom by mutableStateOf(1f)
     var scanOffset by mutableStateOf(0f)
     var volume by mutableStateOf(75f)
+    var isDraggingVolume by mutableStateOf(false)
     var monitorEnabled by mutableStateOf(true)
     var monitorVolume by mutableStateOf(0.8f)
+    var isDraggingMonitor by mutableStateOf(false)
     var deemphasis by mutableStateOf(0)
     var agc by mutableStateOf(0)
     var outputMode by mutableStateOf(0)
@@ -142,25 +147,21 @@ class MainActivity : ComponentActivity() {
             val local = service as? TefSessionService.LocalBinder
             sessionService = local?.getService()
             serviceBound = sessionService != null
-            uiRefresh.value++
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             sessionService = null
             serviceBound = false
-            uiRefresh.value++
         }
     }
 
     // Dedicated transient user feedback state, never overwritten by the 120ms service poll loop.
     private var feedbackMessage by mutableStateOf<String?>(null)
     private var feedbackIsError by mutableStateOf(false)
-    private var uiRefresh = mutableStateOf(0)
 
     private fun showFeedback(message: String, isError: Boolean = false) {
         feedbackMessage = message
         feedbackIsError = isError
-        uiRefresh.value++
     }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
@@ -274,7 +275,6 @@ class MainActivity : ComponentActivity() {
             }
             if (device != null) {
                 pendingUsbDevice = device
-                uiRefresh.value++
             }
         }
     }
@@ -299,11 +299,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         maybeRequestNotificationPermission()
-        val ok = service.connectUsb(device)
-        if (!ok) {
-            showFeedback(service.statusMessage, isError = true)
-        } else {
-            feedbackMessage = null
+        feedbackMessage = null
+        service.connectUsb(device) { ok, msg ->
+            if (!ok) {
+                showFeedback(msg, isError = true)
+            }
         }
     }
 
@@ -338,20 +338,41 @@ class MainActivity : ComponentActivity() {
             return false
         }
         maybeRequestNotificationPermission()
-        val ok = service.connectTcp(
+        feedbackMessage = null
+        service.connectTcp(
             host.trim(), port, password, guestOnly, autoReconnect, profileId, profileName,
-        )
-        if (!ok) {
-            showFeedback(service.statusMessage, isError = true)
-        } else {
-            feedbackMessage = null
+        ) { ok, msg ->
+            if (!ok) {
+                showFeedback(msg, isError = true)
+            }
         }
-        return ok
+        return true
+    }
+
+    private fun connectSavedServer(
+        id: String,
+        host: String,
+        port: Int,
+        guestOnly: Boolean,
+        autoReconnect: Boolean,
+        displayName: String,
+    ) {
+        val service = sessionService
+        if (service == null) {
+            showFeedback(getString(R.string.msg_service_not_ready), isError = true)
+            return
+        }
+        maybeRequestNotificationPermission()
+        feedbackMessage = null
+        service.connectServerProfile(id, host, port, guestOnly, autoReconnect, displayName) { ok, msg ->
+            if (!ok) {
+                showFeedback(msg, isError = true)
+            }
+        }
     }
 
     private fun stopTuner() {
         sessionService?.disconnectUsb()
-        uiRefresh.value++
     }
 
     private fun startAudioCapture() {
@@ -374,7 +395,6 @@ class MainActivity : ComponentActivity() {
 
     private fun stopAudioCapture() {
         sessionService?.stopAudio()
-        uiRefresh.value++
     }
 
     private fun startRecording() {
@@ -494,8 +514,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun snapshot(): JSONObject = sessionService?.snapshot() ?: JSONObject()
-
     @Composable
     private fun AppScreen() {
         val ui = remember { ConsoleUiState() }
@@ -508,8 +526,26 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             var lastFreq = -1
+            var lastTouchedTcpProfile = ""
             while (true) {
-                val json = snapshot()
+                // Keep JNI snapshot JSON serialization and disk profile touch off the main thread.
+                val json = withContext(Dispatchers.Default) {
+                    val svc = sessionService
+                    val snap = svc?.snapshot() ?: JSONObject()
+                    if (svc != null && snap.length() > 0) {
+                        svc.syncTcpLifecycle(snap)
+                        val isTcpReady = snap.optString("transport_kind") == "tcp" &&
+                            snap.optBoolean("session_ready", false)
+                        val activeId = snap.optString("active_profile_id", "")
+                        if (isTcpReady && activeId.isNotEmpty() && activeId != lastTouchedTcpProfile) {
+                            lastTouchedTcpProfile = activeId
+                            svc.touchServerProfile(activeId, snap.optInt("rtt_ms", -1))
+                        } else if (!isTcpReady) {
+                            lastTouchedTcpProfile = ""
+                        }
+                    }
+                    snap
+                }
                 if (json.length() > 0) {
                     ui.snapshot = json
                     val f = json.optInt("freq_khz", 0)
@@ -518,10 +554,14 @@ class MainActivity : ComponentActivity() {
                         ui.freqText = formatEditableFrequency(json)
                     }
                     ui.selectedMode = json.optInt("mode", ui.selectedMode)
-                    ui.volume = json.optInt("volume", ui.volume.toInt()).toFloat()
+                    if (!ui.isDraggingVolume) {
+                        ui.volume = json.optInt("volume", ui.volume.toInt()).toFloat()
+                    }
                     ui.monitorEnabled = json.optBoolean("monitor_enabled", ui.monitorEnabled)
-                    ui.monitorVolume = json.optDouble("monitor_volume", ui.monitorVolume.toDouble())
-                        .toFloat().coerceIn(0f, 1.5f)
+                    if (!ui.isDraggingMonitor) {
+                        ui.monitorVolume = json.optDouble("monitor_volume", ui.monitorVolume.toDouble())
+                            .toFloat().coerceIn(0f, 1.5f)
+                    }
                     ui.deemphasis = json.optInt("deemphasis", ui.deemphasis)
                     ui.agc = json.optInt("agc", ui.agc)
                     ui.outputMode = json.optInt("output_mode", ui.outputMode)
@@ -1021,6 +1061,8 @@ class MainActivity : ComponentActivity() {
                         val sname = srv.optString("name", "")
                         val shost = srv.optString("host", "")
                         val sport = srv.optInt("port", 7373)
+                        val sguest = srv.optBoolean("guest_only", false)
+                        val sauto = srv.optBoolean("auto_reconnect", true)
                         val srtt = srv.optInt("last_rtt_ms", -1)
                         Row(
                             modifier = Modifier
@@ -1029,7 +1071,7 @@ class MainActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(ConsoleColors.Inset)
                                 .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
-                                .clickable { sessionService?.connectServerProfile(sid, sname) }
+                                .clickable { connectSavedServer(sid, shost, sport, sguest, sauto, sname) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1051,7 +1093,7 @@ class MainActivity : ComponentActivity() {
                             }
                             SecondaryButton(
                                 text = stringResource(R.string.action_connect),
-                                onClick = { sessionService?.connectServerProfile(sid, sname) },
+                                onClick = { connectSavedServer(sid, shost, sport, sguest, sauto, sname) },
                                 height = 34.dp,
                                 selected = true,
                             )
@@ -1364,6 +1406,11 @@ class MainActivity : ComponentActivity() {
                 val zoom = ui.scanZoom.coerceIn(1f, 8f)
                 val visibleSpan = span / zoom
                 val startF = minF + ui.scanOffset.coerceIn(0f, 1f) * (span - visibleSpan)
+                val latestPts by rememberUpdatedState(scanPts)
+                val latestStartF by rememberUpdatedState(startF)
+                val latestVisibleSpan by rememberUpdatedState(visibleSpan)
+                val latestReadOnly by rememberUpdatedState(readOnly)
+                val latestZoom by rememberUpdatedState(zoom)
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1373,25 +1420,29 @@ class MainActivity : ComponentActivity() {
                         .background(ConsoleColors.Inset)
                         .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
                         .padding(8.dp)
-                        .pointerInput(scanPts, ui.scanZoom, ui.scanOffset, readOnly) {
+                        .pointerInput(Unit) {
                             detectTapGestures { pos ->
-                                if (!readOnly && size.width > 0 && scanPts.isNotEmpty()) {
+                                val pts = latestPts
+                                if (!latestReadOnly && size.width > 0 && pts.isNotEmpty()) {
                                     val xNorm = (pos.x / size.width).coerceIn(0f, 1f)
-                                    val target = startF + xNorm * visibleSpan
-                                    val nearest = scanPts.minByOrNull { kotlin.math.abs(it.first - target) }
+                                    val target = latestStartF + xNorm * latestVisibleSpan
+                                    val nearest = pts.minByOrNull { kotlin.math.abs(it.first - target) }
                                     if (nearest != null && nearest.first > 0.0) {
                                         sessionService?.tuneHz((nearest.first * 1000).toInt())
                                     }
                                 }
                             }
                         }
-                        .pointerInput(scanPts.size, ui.scanZoom) {
-                            if (ui.scanZoom > 1f) {
+                        .pointerInput(zoom > 1f) {
+                            if (zoom > 1f) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
                                     val width = size.width.coerceAtLeast(1).toFloat()
-                                    val delta = dragAmount.x / width / (ui.scanZoom - 1f)
-                                    ui.scanOffset = (ui.scanOffset - delta).coerceIn(0f, 1f)
+                                    val z = latestZoom
+                                    if (z > 1f) {
+                                        val delta = dragAmount.x / width / (z - 1f)
+                                        ui.scanOffset = (ui.scanOffset - delta).coerceIn(0f, 1f)
+                                    }
                                 }
                             }
                         },
@@ -1576,9 +1627,14 @@ class MainActivity : ComponentActivity() {
                     Slider(
                         value = ui.monitorVolume,
                         onValueChange = { v ->
+                            ui.isDraggingMonitor = true
                             val clamped = v.coerceIn(0f, 1.5f)
                             ui.monitorVolume = clamped
                             sessionService?.setMonitorVolume(clamped)
+                        },
+                        onValueChangeFinished = {
+                            sessionService?.setMonitorVolume(ui.monitorVolume.coerceIn(0f, 1.5f))
+                            ui.isDraggingMonitor = false
                         },
                         enabled = ui.monitorEnabled,
                         valueRange = 0f..1.5f,
@@ -1820,14 +1876,20 @@ class MainActivity : ComponentActivity() {
                             val shost = srv.optString("host", "")
                             val sport = srv.optInt("port", 7373)
                             val sguest = srv.optBoolean("guest_only", false)
+                            val sauto = srv.optBoolean("auto_reconnect", true)
                             val srtt = srv.optInt("last_rtt_ms", -1)
+                            val hasPw = sessionService?.hasServerPassword(sid) == true
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(ConsoleColors.Inset)
-                                    .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                                    .background(if (editId == sid) ConsoleColors.SurfaceHigh else ConsoleColors.Inset)
+                                    .border(
+                                        1.dp,
+                                        if (editId == sid) ConsoleColors.Accent else ConsoleColors.Outline,
+                                        RoundedCornerShape(12.dp),
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1835,7 +1897,7 @@ class MainActivity : ComponentActivity() {
                                     Text(sname, color = ConsoleColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                     Text(
                                         "$shost:$sport" +
-                                            (if (sguest) " · Guest" else "") +
+                                            (if (sguest) " · Guest" else if (hasPw) " · ***" else "") +
                                             (if (srtt >= 0) " · ${srtt}ms" else ""),
                                         color = ConsoleColors.TextSecondary,
                                         fontSize = 11.sp,
@@ -1843,16 +1905,32 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 SubtleButton(
+                                    text = stringResource(R.string.conn_action_edit),
+                                    color = ConsoleColors.Accent,
+                                    onClick = {
+                                        editId = sid
+                                        srvName = sname
+                                        srvHost = shost
+                                        srvPort = sport.toString()
+                                        srvPassword = ""
+                                        srvGuest = sguest
+                                        srvAutoReconnect = sauto
+                                    },
+                                )
+                                SubtleButton(
                                     text = stringResource(R.string.conn_action_delete),
                                     color = ConsoleColors.Danger,
-                                    onClick = { sessionService?.removeServerProfile(sid) },
+                                    onClick = {
+                                        if (editId == sid) editId = ""
+                                        sessionService?.removeServerProfile(sid)
+                                    },
                                 )
                                 SecondaryButton(
                                     text = stringResource(R.string.action_connect),
                                     selected = true,
                                     height = 34.dp,
                                     onClick = {
-                                        sessionService?.connectServerProfile(sid, sname)
+                                        connectSavedServer(sid, shost, sport, sguest, sauto, sname)
                                         onDismiss()
                                     },
                                 )
@@ -1861,12 +1939,34 @@ class MainActivity : ComponentActivity() {
                     }
 
                     DividerLine()
-                    Text(
-                        stringResource(R.string.conn_tcp_quick_title),
-                        color = ConsoleColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (editId.isEmpty()) stringResource(R.string.conn_tcp_quick_title)
+                            else "${stringResource(R.string.conn_action_edit)} · ${srvName.ifBlank { srvHost }}",
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (editId.isNotEmpty()) {
+                            SubtleButton(
+                                text = stringResource(R.string.action_cancel),
+                                color = ConsoleColors.TextSecondary,
+                                onClick = {
+                                    editId = ""
+                                    srvName = ""
+                                    srvHost = ""
+                                    srvPort = "7373"
+                                    srvPassword = ""
+                                    srvGuest = false
+                                    srvAutoReconnect = true
+                                },
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = srvName,
@@ -1900,7 +2000,10 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         value = srvPassword,
                         onValueChange = { srvPassword = it },
-                        label = { Text(stringResource(R.string.conn_tcp_password_label)) },
+                        label = {
+                            val pwLabel = stringResource(R.string.conn_tcp_password_label)
+                            Text(if (editId.isNotEmpty() && sessionService?.hasServerPassword(editId) == true) "$pwLabel (•••)" else pwLabel)
+                        },
                         visualTransformation = PasswordVisualTransformation(),
                         colors = consoleTextFieldColors(),
                         singleLine = true,
@@ -1946,12 +2049,16 @@ class MainActivity : ComponentActivity() {
                                     showFeedback(getString(R.string.msg_invalid_host), isError = true)
                                     return@AccentButton
                                 }
+                                val keepExisting = editId.isNotEmpty() && srvPassword.isEmpty()
                                 val savedId = sessionService?.saveServerProfile(
                                     editId, srvName, srvHost, portInt, srvPassword,
-                                    false, srvGuest, srvAutoReconnect, "",
+                                    keepExisting, srvGuest, srvAutoReconnect, "",
                                 ).orEmpty()
                                 if (savedId.isNotEmpty()) {
-                                    sessionService?.connectServerProfile(savedId, srvName.ifBlank { "$srvHost:$portInt" })
+                                    connectSavedServer(
+                                        savedId, srvHost.trim(), portInt, srvGuest, srvAutoReconnect,
+                                        srvName.ifBlank { "${srvHost.trim()}:$portInt" },
+                                    )
                                     onDismiss()
                                 } else {
                                     showFeedback(getString(R.string.msg_invalid_host), isError = true)
@@ -2047,8 +2154,12 @@ class MainActivity : ComponentActivity() {
                 Slider(
                     value = ui.volume,
                     onValueChange = { value ->
+                        ui.isDraggingVolume = true
                         ui.volume = value.coerceIn(0f, 100f)
+                    },
+                    onValueChangeFinished = {
                         sessionService?.setVolume(ui.volume.toInt())
+                        ui.isDraggingVolume = false
                     },
                     enabled = controlsEnabled,
                     valueRange = 0f..100f,

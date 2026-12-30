@@ -127,7 +127,12 @@ RadioController::~RadioController()
 
 void RadioController::setTransport(std::unique_ptr<io::Transport> transport)
 {
-    if (running_.load()) {
+    setSharedTransport(std::shared_ptr<io::Transport>(std::move(transport)));
+}
+
+void RadioController::setSharedTransport(std::shared_ptr<io::Transport> transport)
+{
+    if (running_.load() || reader_.joinable()) {
         disconnect();
     }
     transport_ = std::move(transport);
@@ -329,13 +334,18 @@ void RadioController::disconnect()
     stop_requested_.store(true);
     reconnect_now_.store(false);
 
-    // Send graceful shutdown command 'X' before closing an active XDR TCP session.
+    // Best-effort single non-blocking 'X' before closing an active XDR TCP session (0ms wait).
     const bool send_x = [&]() {
         std::lock_guard<std::mutex> lock(mutex_);
         return state_.transport_kind == TransportKind::XdrTcp && connected_.load();
     }();
     if (send_x && transport_ && transport_->isOpen()) {
-        (void)sendRawLineUnchecked(protocol::commandDisconnect(), true);
+        if (auto* tcp = dynamic_cast<io::TcpTransport*>(transport_.get())) {
+            const std::string bye = protocol::commandDisconnect() + "\n";
+            if (tcp->writeNoWait(reinterpret_cast<const uint8_t*>(bye.data()), bye.size()) > 0) {
+                pushLog(LogEntry::Kind::Tx, protocol::commandDisconnect());
+            }
+        }
     }
 
     running_.store(false);
@@ -424,7 +434,19 @@ bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_
         return false;
     }
     if (log_tx) {
-        pushLog(LogEntry::Kind::Tx, command);
+        // Redact sensitive password management commands (NP,<pw> and WF,<ssid>,<pw>).
+        std::string safe_cmd = command;
+        if (safe_cmd.rfind("NP,", 0) == 0) {
+            safe_cmd = "NP,<redacted>";
+        } else if (safe_cmd.rfind("WF,", 0) == 0) {
+            const size_t second_comma = safe_cmd.find(',', 3);
+            if (second_comma != std::string::npos) {
+                safe_cmd = safe_cmd.substr(0, second_comma + 1) + "<redacted>";
+            } else {
+                safe_cmd = "WF,<redacted>";
+            }
+        }
+        pushLog(LogEntry::Kind::Tx, safe_cmd);
     }
     return true;
 }
@@ -434,10 +456,18 @@ bool RadioController::sendCommand(const std::string& command, bool log_tx)
     if (!connected_.load() || !transport_ || !transport_->isOpen()) {
         return false;
     }
-    const bool is_guest = [&]() {
+    bool is_guest = false;
+    bool tcp_not_ready = false;
+    {
         std::lock_guard<std::mutex> lock(mutex_);
-        return state_.auth_role == AuthRole::Guest;
-    }();
+        is_guest = (state_.auth_role == AuthRole::Guest);
+        tcp_not_ready = (state_.transport_kind == TransportKind::XdrTcp &&
+                         state_.conn_phase != ConnectionPhase::Ready);
+    }
+    if (tcp_not_ready && command != "x" && command != "X") {
+        pushLog(LogEntry::Kind::System, "TCP session not ready: command blocked");
+        return false;
+    }
     if (is_guest && command != "x" && command != "X") {
         pushLog(LogEntry::Kind::System, "guest read-only mode: command blocked");
         return false;
@@ -1007,7 +1037,8 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options)
         }
         notify();
 
-        if (!tcp->openTcp(options.host, options.port, options.connect_timeout_ms)) {
+        if (!tcp->openTcp(options.host, options.port, options.connect_timeout_ms,
+                          &stop_requested_)) {
             if (stop_requested_.load() || !running_.load()) {
                 break;
             }
@@ -1045,7 +1076,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options)
 
             enum class TcpStage { WaitSalt, WaitAuth, Active };
             TcpStage stage = TcpStage::WaitSalt;
-            const uint64_t stage_start_ms = steadyMillis();
+            uint64_t stage_start_ms = steadyMillis();
             uint64_t handshake_sent_ms = 0;
             bool auth_failed_fatal = false;
             bool session_had_ready = false;
@@ -1067,27 +1098,49 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options)
 
                 const uint64_t now = steadyMillis();
                 if (n == 0) {
-                    if (stage == TcpStage::WaitSalt &&
-                        now - stage_start_ms > static_cast<uint64_t>(options.connect_timeout_ms)) {
+                    const uint64_t timeout_u64 = static_cast<uint64_t>(options.connect_timeout_ms);
+                    if (stage == TcpStage::WaitSalt && now - stage_start_ms > timeout_u64) {
                         std::lock_guard<std::mutex> lock(mutex_);
                         last_error_ = "XDR TCP salt challenge timed out";
                         state_.last_error = last_error_;
                         pushLogLocked(LogEntry::Kind::Error, last_error_);
                         break;
                     }
+                    if (stage == TcpStage::WaitAuth && now - stage_start_ms > timeout_u64) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        last_error_ = "XDR TCP auth response timed out";
+                        state_.last_error = last_error_;
+                        pushLogLocked(LogEntry::Kind::Error, last_error_);
+                        break;
+                    }
+                    if (stage == TcpStage::Active && !session_had_ready &&
+                        now - stage_start_ms > timeout_u64) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        last_error_ = "XDR TCP handshake timed out";
+                        state_.last_error = last_error_;
+                        pushLogLocked(LogEntry::Kind::Error, last_error_);
+                        break;
+                    }
                     if (stage == TcpStage::Active && session_had_ready) {
-                        const uint64_t last_rx = last_rx_steady_ms_.load();
-                        if (last_rx > 0 &&
-                            now - last_rx > static_cast<uint64_t>(options.stall_timeout_ms)) {
-                            {
-                                std::lock_guard<std::mutex> lock(mutex_);
-                                state_.stream_stalled = true;
-                                last_error_ = "XDR TCP stream stalled (no data received)";
-                                state_.last_error = last_error_;
-                                pushLogLocked(LogEntry::Kind::Error, last_error_);
+                        // Exempt idle xdrd guest sessions (online_auth == 0) from 6s stall reconnect loop.
+                        const bool idle_guest = [&]() {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            return state_.auth_role == AuthRole::Guest && state_.online_auth == 0;
+                        }();
+                        if (!idle_guest) {
+                            const uint64_t last_rx = last_rx_steady_ms_.load();
+                            if (last_rx > 0 &&
+                                now - last_rx > static_cast<uint64_t>(options.stall_timeout_ms)) {
+                                {
+                                    std::lock_guard<std::mutex> lock(mutex_);
+                                    state_.stream_stalled = true;
+                                    last_error_ = "XDR TCP stream stalled (no data received)";
+                                    state_.last_error = last_error_;
+                                    pushLogLocked(LogEntry::Kind::Error, last_error_);
+                                }
+                                notify();
+                                break;
                             }
-                            notify();
-                            break;
                         }
                     }
                     continue;
@@ -1135,6 +1188,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options)
                                                   "TCP auth challenge received (SHA-1 redacted)");
                                 }
                                 stage = TcpStage::WaitAuth;
+                                stage_start_ms = now;
                                 got_event = true;
                                 break;
                             }
@@ -1153,6 +1207,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options)
                         if (stage == TcpStage::WaitAuth) {
                             // Server sent 'a1', 'o<auth>,<guest>', or initial tuner state.
                             stage = TcpStage::Active;
+                            stage_start_ms = now;
                             if (state_.auth_role == AuthRole::Guest) {
                                 // xdrd does not forward 'x' to the tuner for guest clients;
                                 // the guest session is ready immediately upon receiving a1/state.
@@ -1373,6 +1428,9 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
 {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_.load() || !state_.session_ready || state_.auth_role == AuthRole::Guest) {
+            return false;
+        }
         state_.scan_from_khz = from_khz;
         state_.scan_to_khz = to_khz;
         state_.scan_step_khz = step_khz;
@@ -1390,21 +1448,34 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
         }
     }
     notify();
-    if (!sendCommand(protocol::commandScanFrom(from_khz))) {
+
+    auto rollbackScan = [&]() -> bool {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state_.scan_active = false;
+        }
+        notify();
         return false;
+    };
+
+    if (!sendCommand(protocol::commandScanFrom(from_khz))) {
+        return rollbackScan();
     }
     if (!sendCommand(protocol::commandScanTo(to_khz))) {
-        return false;
+        return rollbackScan();
     }
     if (!sendCommand(protocol::commandScanStep(step_khz))) {
-        return false;
+        return rollbackScan();
     }
     if (bandwidth_hz >= 0) {
         if (!sendCommand(protocol::commandScanBandwidth(bandwidth_hz))) {
-            return false;
+            return rollbackScan();
         }
     }
-    return sendCommand(protocol::commandScanStart(repeat));
+    if (!sendCommand(protocol::commandScanStart(repeat))) {
+        return rollbackScan();
+    }
+    return true;
 }
 
 bool RadioController::stopScan()

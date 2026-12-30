@@ -68,13 +68,11 @@ object NativeBridge {
         name: String,
         host: String,
         port: Int,
-        password: String,
-        keepExistingPassword: Boolean,
         guestOnly: Boolean,
         autoReconnect: Boolean,
         note: String,
     ): String
     external fun nativeRemoveServerProfile(handle: Long, id: String): Boolean
-    external fun nativeConnectServerProfile(handle: Long, id: String): Boolean
+    external fun nativeTouchServerProfile(handle: Long, id: String, rttMs: Int): Boolean
     external fun nativeLogsText(handle: Long): String
 }

@@ -223,6 +223,7 @@ public:
     RadioController& operator=(const RadioController&) = delete;
 
     void setTransport(std::unique_ptr<io::Transport> transport);
+    void setSharedTransport(std::shared_ptr<io::Transport> transport);
     bool connect(const std::string& path, int baud = 115200);
     bool connectTcp(const TcpConnectOptions& options);
     void reconnectNow();
@@ -312,7 +313,7 @@ private:
     EventCallback callback_;
     std::string last_error_;
 
-    std::unique_ptr<io::Transport> transport_;
+    std::shared_ptr<io::Transport> transport_;
     std::thread reader_;
     std::atomic<bool> running_ {false};
     std::atomic<bool> stop_requested_ {false};

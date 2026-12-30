@@ -634,10 +634,12 @@ void DesktopApp::loadFonts(float dpi_scale)
     const char* cjk_path = findFirstExistingFont(kCjkCandidates, IM_ARRAYSIZE(kCjkCandidates));
     const char* mono_path = findFirstExistingFont(kMonoCandidates, IM_ARRAYSIZE(kMonoCandidates));
 
-    static ImVector<ImWchar> latin_ranges;
-    static ImVector<ImWchar> cjk_ranges;
-    static ImVector<ImWchar> hero_ranges;
-    if (latin_ranges.empty()) {
+    // Store glyph ranges as instance members (avoid static ImVector teardown after DestroyContext).
+    latin_ranges_.clear();
+    cjk_ranges_.clear();
+    hero_ranges_.clear();
+    {
+        ImVector<ImWchar> tmp;
         ImFontGlyphRangesBuilder lb;
         lb.AddRanges(io.Fonts->GetGlyphRangesDefault());
         static const ImWchar kExtraPunct[] = {
@@ -650,16 +652,26 @@ void DesktopApp::loadFonts(float dpi_scale)
             0,
         };
         lb.AddRanges(kExtraPunct);
-        lb.BuildRanges(&latin_ranges);
+        lb.BuildRanges(&tmp);
+        latin_ranges_.assign(tmp.begin(), tmp.end());
 
+        tmp.clear();
         ImFontGlyphRangesBuilder cb;
-        cb.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
+        // Common simplified CJK (~2500 glyphs) + explicit radio/audio UI glyphs keeps Retina atlas small & crisp.
+        cb.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        cb.AddText(
+            "频谱瀑布调谐静噪射降拖拽麦克风扬声备选离线访客重连退避脱敏标尺"
+            "锁帧音频带宽滤波增益校准端口天线立体单声波段扫描收藏解码日志"
+            "认证拒绝停滞待机就绪主机广播快捷删除编辑保存导出取消关闭显示隐藏");
         cb.AddRanges(kExtraPunct);
-        cb.BuildRanges(&cjk_ranges);
+        cb.BuildRanges(&tmp);
+        cjk_ranges_.assign(tmp.begin(), tmp.end());
 
+        tmp.clear();
         ImFontGlyphRangesBuilder hb;
         hb.AddText("0123456789.-+MHzkHz ");
-        hb.BuildRanges(&hero_ranges);
+        hb.BuildRanges(&tmp);
+        hero_ranges_.assign(tmp.begin(), tmp.end());
     }
 
     auto addWithCjk = [&](const char* base_path, float px, bool merge_cjk) -> ImFont* {
@@ -669,29 +681,38 @@ void DesktopApp::loadFonts(float dpi_scale)
         cfg.PixelSnapH = true;
         ImFont* font = nullptr;
         if (base_path != nullptr) {
-            font = io.Fonts->AddFontFromFileTTF(base_path, px * scale, &cfg, latin_ranges.Data);
-        } else if (cjk_path != nullptr) {
-            font = io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &cfg, cjk_ranges.Data);
-            return font;
-        } else {
+            font = io.Fonts->AddFontFromFileTTF(base_path, px * scale, &cfg,
+                                                reinterpret_cast<const ImWchar*>(latin_ranges_.data()));
+        }
+        if (font == nullptr && cjk_path != nullptr) {
+            ImFontConfig fallback_cfg = cfg;
+            fallback_cfg.OversampleH = 1;
+            fallback_cfg.OversampleV = 1;
+            font = io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &fallback_cfg,
+                                                reinterpret_cast<const ImWchar*>(cjk_ranges_.data()));
+            if (font != nullptr) {
+                return font;
+            }
+        }
+        if (font == nullptr) {
             font = io.Fonts->AddFontDefault(&cfg);
         }
         if (merge_cjk && cjk_path != nullptr && font != nullptr) {
             ImFontConfig cjk_cfg;
             cjk_cfg.MergeMode = true;
-            cjk_cfg.OversampleH = 2;
+            cjk_cfg.OversampleH = 1;
             cjk_cfg.OversampleV = 1;
             cjk_cfg.PixelSnapH = true;
-            io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &cjk_cfg, cjk_ranges.Data);
+            io.Fonts->AddFontFromFileTTF(cjk_path, px * scale, &cjk_cfg,
+                                         reinterpret_cast<const ImWchar*>(cjk_ranges_.data()));
         }
         return font;
     };
 
-    // Keep full CJK atlas comfortably within GPU texture limits on HiDPI displays.
     io.Fonts->TexDesiredWidth = 4096;
     font_ui_ = addWithCjk(sans_path, 15.0f, true);
     font_label_ = addWithCjk(sans_path, 13.0f, true);
-    font_mono_ = addWithCjk(mono_path ? mono_path : sans_path, 13.5f, false);
+    font_mono_ = addWithCjk(mono_path ? mono_path : sans_path, 13.5f, true);
 
     {
         ImFontConfig hero_cfg;
@@ -701,8 +722,10 @@ void DesktopApp::loadFonts(float dpi_scale)
         const char* hero_path = mono_path ? mono_path : sans_path;
         if (hero_path != nullptr) {
             font_freq_hero_ = io.Fonts->AddFontFromFileTTF(
-                hero_path, 44.0f * scale, &hero_cfg, hero_ranges.Data);
-        } else {
+                hero_path, 44.0f * scale, &hero_cfg,
+                reinterpret_cast<const ImWchar*>(hero_ranges_.data()));
+        }
+        if (font_freq_hero_ == nullptr) {
             font_freq_hero_ = font_ui_;
         }
     }
@@ -787,7 +810,53 @@ bool DesktopApp::init(const char* title, int width, int height)
     ims_ = snap.ims_enabled;
     nr_ = snap.nr_enabled;
     bandwidth_value_ = snap.bandwidth;
+
+    conn_worker_stop_ = false;
+    conn_worker_ = std::thread([this]() {
+        while (true) {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(conn_worker_mutex_);
+                conn_worker_cv_.wait(lock, [this]() {
+                    return conn_worker_stop_ || !conn_tasks_.empty();
+                });
+                if (conn_worker_stop_ && conn_tasks_.empty()) {
+                    break;
+                }
+                task = std::move(conn_tasks_.front());
+                conn_tasks_.pop_front();
+            }
+            if (task) {
+                task();
+            }
+        }
+    });
     return true;
+}
+
+void DesktopApp::enqueueConnTask(std::function<void()> task)
+{
+    {
+        std::lock_guard<std::mutex> lock(conn_worker_mutex_);
+        if (conn_worker_stop_) {
+            return;
+        }
+        conn_tasks_.push_back(std::move(task));
+    }
+    conn_worker_cv_.notify_one();
+}
+
+void DesktopApp::stopConnWorker()
+{
+    {
+        std::lock_guard<std::mutex> lock(conn_worker_mutex_);
+        conn_worker_stop_ = true;
+        conn_tasks_.clear();
+    }
+    conn_worker_cv_.notify_all();
+    if (conn_worker_.joinable()) {
+        conn_worker_.join();
+    }
 }
 
 void DesktopApp::refreshSerialPorts()
@@ -815,6 +884,7 @@ void DesktopApp::refreshSerialPorts()
 
 void DesktopApp::shutdown()
 {
+    stopConnWorker();
     engine_.radio().disconnect();
     if (gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
         if (image_texture_ != 0) {
@@ -926,13 +996,11 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
     active_tcp_password_ = profile.password;
     active_tcp_guest_ = profile.guest_only;
     active_tcp_auto_reconnect_ = profile.auto_reconnect;
+    status_message_.clear();
 
-    if (!engine_.radio().connectTcp(opts)) {
-        status_message_ = std::string(tr("TCP connect failed: ", "TCP 连接失败: ")) +
-                          engine_.radio().lastError();
-    } else {
-        status_message_.clear();
-    }
+    enqueueConnTask([this, opts]() {
+        (void)engine_.radio().connectTcp(opts);
+    });
 }
 
 void DesktopApp::connectSelectedServer()
@@ -981,12 +1049,15 @@ void DesktopApp::applyFrequencyInputText(const std::string& raw)
     if (endp == raw.c_str() || !std::isfinite(v) || v <= 0.0) {
         return;
     }
-    // Smart MHz vs kHz detection: FM/OIRT/AIR or decimal input <= 500 treated as MHz.
+    // Smart MHz vs kHz detection: LW/MW bands always treat input (including decimals) as kHz.
+    const bool is_khz_band =
+        radio_.band == protocol::Band::LW || radio_.band == protocol::Band::MW;
     const bool has_dot = raw.find('.') != std::string::npos;
     uint32_t hz = 0;
-    if (has_dot || (v < 500.0 && (radio_.band == protocol::Band::FM ||
-                                  radio_.band == protocol::Band::OIRT ||
-                                  radio_.band == protocol::Band::AIR))) {
+    if (!is_khz_band &&
+        (has_dot || (v < 500.0 && (radio_.band == protocol::Band::FM ||
+                                   radio_.band == protocol::Band::OIRT ||
+                                   radio_.band == protocol::Band::AIR)))) {
         hz = static_cast<uint32_t>(std::llround(v * 1000000.0));
     } else {
         hz = static_cast<uint32_t>(std::llround(v * 1000.0));
@@ -1231,6 +1302,52 @@ void DesktopApp::pollEngine()
     if (radio_.step_hz > 0) {
         ext_step_hz_ = static_cast<int>(radio_.step_hz);
     }
+    // Mirror remote echoed receiver settings back into UI widgets when values change on the wire.
+    if (radio_.session_ready) {
+        if (!has_synced_remote_controls_ || radio_.volume != synced_volume_) {
+            volume_ = radio_.volume;
+            synced_volume_ = radio_.volume;
+        }
+        if (!has_synced_remote_controls_ || radio_.squelch != synced_squelch_) {
+            squelch_ = radio_.squelch;
+            synced_squelch_ = radio_.squelch;
+        }
+        if (!has_synced_remote_controls_ || radio_.deemphasis != synced_deemphasis_) {
+            deemphasis_ = radio_.deemphasis;
+            synced_deemphasis_ = radio_.deemphasis;
+        }
+        if (!has_synced_remote_controls_ || radio_.agc != synced_agc_) {
+            agc_ = radio_.agc;
+            synced_agc_ = radio_.agc;
+        }
+        if (!has_synced_remote_controls_ || radio_.output_mode != synced_output_mode_) {
+            output_mode_ = radio_.output_mode;
+            synced_output_mode_ = radio_.output_mode;
+        }
+        if (!has_synced_remote_controls_ || radio_.antenna != synced_antenna_) {
+            antenna_ = radio_.antenna;
+            synced_antenna_ = radio_.antenna;
+        }
+        if (!has_synced_remote_controls_ || radio_.eq_enabled != synced_eq_) {
+            eq_ = radio_.eq_enabled;
+            synced_eq_ = radio_.eq_enabled;
+        }
+        if (!has_synced_remote_controls_ || radio_.ims_enabled != synced_ims_) {
+            ims_ = radio_.ims_enabled;
+            synced_ims_ = radio_.ims_enabled;
+        }
+        if (!has_synced_remote_controls_ || radio_.nr_enabled != synced_nr_) {
+            nr_ = radio_.nr_enabled;
+            synced_nr_ = radio_.nr_enabled;
+        }
+        if (!has_synced_remote_controls_ || radio_.no_mute_tuning != synced_no_mute_tuning_) {
+            no_mute_tuning_ = radio_.no_mute_tuning;
+            synced_no_mute_tuning_ = radio_.no_mute_tuning;
+        }
+        has_synced_remote_controls_ = true;
+    } else {
+        has_synced_remote_controls_ = false;
+    }
     if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_)) {
         last_mode_for_options_ = static_cast<int>(radio_.mode);
         auto options = protocol::bandwidthOptions(radio_.mode);
@@ -1329,17 +1446,17 @@ void DesktopApp::drawToolbar()
         ImGui::SameLine(0, 6);
         if (!busy_or_connected) {
             if (primaryButton(tr("Connect", "连接"), pal)) {
-                engine_.radio().setTransport(nullptr);
-                if (!engine_.radio().connect(port_input_, baud_)) {
-                    status_message_ = std::string(tr("Connect failed: ", "连接失败: ")) +
-                                      engine_.radio().lastError();
-                } else {
-                    status_message_.clear();
-                }
+                const std::string port_copy(port_input_);
+                const int baud_copy = baud_;
+                status_message_.clear();
+                enqueueConnTask([this, port_copy, baud_copy]() {
+                    engine_.radio().setTransport(nullptr);
+                    (void)engine_.radio().connect(port_copy, baud_copy);
+                });
             }
         } else {
             if (ImGui::Button(tr("Disconnect", "断开"))) {
-                engine_.radio().disconnect();
+                enqueueConnTask([this]() { engine_.radio().disconnect(); });
             }
         }
     } else {
@@ -1347,7 +1464,7 @@ void DesktopApp::drawToolbar()
         const int quick_idx = static_cast<int>(profiles.size());
         selected_server_index_ = std::clamp(selected_server_index_, 0, quick_idx);
 
-        const float sel_w = compact ? 165.0f : 230.0f;
+        const float sel_w = compact ? 150.0f : 210.0f;
         ImGui::SetNextItemWidth(sel_w);
         std::string preview;
         if (selected_server_index_ < quick_idx) {
@@ -1359,6 +1476,7 @@ void DesktopApp::drawToolbar()
         if (ImGui::BeginCombo("##server_sel", preview.c_str())) {
             for (int i = 0; i < quick_idx; ++i) {
                 const auto& p = profiles[static_cast<size_t>(i)];
+                ImGui::PushID(p.id.c_str());
                 std::string label = p.name + "  [" + p.host + ":" + std::to_string(p.port) + "]";
                 if (p.guest_only) {
                     label += " GUEST";
@@ -1366,6 +1484,7 @@ void DesktopApp::drawToolbar()
                 if (ImGui::Selectable(label.c_str(), selected_server_index_ == i)) {
                     selected_server_index_ = i;
                 }
+                ImGui::PopID();
             }
             if (quick_idx > 0) {
                 ImGui::Separator();
@@ -1378,11 +1497,23 @@ void DesktopApp::drawToolbar()
         }
         if (selected_server_index_ == quick_idx) {
             ImGui::SameLine(0, 4);
-            ImGui::SetNextItemWidth(compact ? 118.0f : 155.0f);
+            ImGui::SetNextItemWidth(compact ? 112.0f : 145.0f);
             if (ImGui::InputTextWithHint("##quick_ep", "192.168.1.50:7373",
                                          quick_tcp_endpoint_, sizeof(quick_tcp_endpoint_),
                                          ImGuiInputTextFlags_EnterReturnsTrue)) {
                 connectSelectedServer();
+            }
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(compact ? 74.0f : 96.0f);
+            if (ImGui::InputTextWithHint("##quick_pw", tr("Password", "密码"),
+                                         quick_tcp_password_, sizeof(quick_tcp_password_),
+                                         ImGuiInputTextFlags_Password |
+                                             ImGuiInputTextFlags_EnterReturnsTrue)) {
+                connectSelectedServer();
+            }
+            if (!compact) {
+                ImGui::SameLine(0, 4);
+                ImGui::Checkbox(tr("Guest", "访客"), &quick_tcp_guest_);
             }
         }
         ImGui::SameLine(0, 4);
@@ -1398,11 +1529,11 @@ void DesktopApp::drawToolbar()
                    radio_.conn_phase == engine::ConnectionPhase::Authenticating ||
                    radio_.conn_phase == engine::ConnectionPhase::Reconnecting) {
             if (ImGui::Button(tr("Cancel", "取消"))) {
-                engine_.radio().cancelReconnect();
+                enqueueConnTask([this]() { engine_.radio().cancelReconnect(); });
             }
         } else {
             if (ImGui::Button(tr("Disconnect", "断开"))) {
-                engine_.radio().disconnect();
+                enqueueConnTask([this]() { engine_.radio().disconnect(); });
             }
         }
     }
@@ -1579,7 +1710,7 @@ void DesktopApp::drawConnectionBanner()
         }
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Stop", "停止"))) {
-            engine_.radio().cancelReconnect();
+            enqueueConnTask([this]() { engine_.radio().cancelReconnect(); });
         }
     } else if (is_guest) {
         ImGui::TextColored(pal.warn, "%s",
@@ -3361,8 +3492,8 @@ void DesktopApp::drawAdvancedTab()
         ImGui::SameLine(0, 6);
         if (ImGui::Button("Set O")) radio.setCalibrationPpm(ppm_);
 
-        if (ImGui::Checkbox(tr("Mute while tuning (inv)", "调谐静音反转"), &no_mute_tuning_)) {
-            radio.setExtMuteTune(!no_mute_tuning_);
+        if (ImGui::Checkbox(tr("No mute while tuning", "调谐时不静音"), &no_mute_tuning_)) {
+            radio.setExtMuteTune(no_mute_tuning_);
         }
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {

@@ -3496,7 +3496,14 @@ void testServerProfileStore()
 #ifndef _WIN32
 class MockXdrTcpServer {
 public:
-    enum class Mode { AuthOk, AuthFail, GuestReadOnly, DropFirstThenOk };
+    enum class Mode {
+        AuthOk,
+        AuthFail,
+        GuestReadOnly,
+        DropFirstThenOk,
+        StallAuth,
+        GuestIdleNoAuth,
+    };
 
     explicit MockXdrTcpServer(Mode mode, std::string password = "pw123")
         : mode_(mode), password_(std::move(password))
@@ -3627,11 +3634,40 @@ private:
         const std::string expected = protocol::xdrTcpAuthHash(salt, password_);
         const bool auth_ok = (got_hex == expected);
 
-        if (mode_ == Mode::AuthFail || (!auth_ok && mode_ != Mode::GuestReadOnly)) {
+        if (mode_ == Mode::StallAuth) {
+            // Keep connection open after receiving auth hash without replying,
+            // allowing client to test WaitAuth timeout and pre-Ready write blocking.
+            char dummy[64];
+            while (running_.load()) {
+                fd_set rfds;
+                FD_ZERO(&rfds);
+                FD_SET(fd, &rfds);
+                struct timeval tv {0, 30000};
+                int sel = ::select(fd + 1, &rfds, nullptr, nullptr, &tv);
+                if (sel < 0) {
+                    break;
+                }
+                if (sel > 0) {
+                    ssize_t n = ::recv(fd, dummy, sizeof(dummy), 0);
+                    if (n <= 0) {
+                        break;
+                    }
+                    if (std::string(dummy, static_cast<size_t>(n)).find('T') != std::string::npos) {
+                        saw_tune_.store(true);
+                    }
+                }
+            }
+            return;
+        }
+        if (mode_ == Mode::AuthFail || (!auth_ok && mode_ != Mode::GuestReadOnly &&
+                                        mode_ != Mode::GuestIdleNoAuth)) {
             (void)sendStr(fd, "a0\n");
             return;
         }
-        if (mode_ == Mode::GuestReadOnly) {
+        if (mode_ == Mode::GuestIdleNoAuth) {
+            (void)sendStr(fd, "a1\n");
+            (void)sendStr(fd, "o0,1\n");
+        } else if (mode_ == Mode::GuestReadOnly) {
             (void)sendStr(fd, "a1\n");
             (void)sendStr(fd, "T98500\n");
             (void)sendStr(fd, "o1,1\n");
@@ -3799,6 +3835,10 @@ void testXdrTcpMockServerScenarios()
               }),
               "XDR TCP a1 guest enters Ready read-only with state + o1,1");
         check(!ctrl.tune(103900), "XDR TCP guest blocks tune write command");
+        check(!ctrl.startScan(87500, 108000, 100, 0, false),
+              "XDR TCP guest blocks startScan");
+        check(!ctrl.snapshot().scan_active,
+              "XDR TCP guest startScan rejection keeps scan_active false");
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
         check(!srv.sawTuneCommand(), "XDR TCP guest never transmits tune over wire");
         ctrl.disconnect();
@@ -3825,8 +3865,116 @@ void testXdrTcpMockServerScenarios()
               "XDR TCP auto-reconnect recovers Ready after abrupt drop");
         ctrl.disconnect();
     }
+
+    // 5. WaitAuth blocks pre-Ready write commands and times out cleanly.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::StallAuth, "pw123");
+        check(srv.start(), "MockXdrTcpServer StallAuth started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "pw123";
+        opts.auto_reconnect = false;
+        opts.connect_timeout_ms = 260;
+        check(ctrl.connectTcp(opts), "connectTcp StallAuth starts");
+        check(waitUntil([&]() {
+                  return ctrl.snapshot().conn_phase == engine::ConnectionPhase::Authenticating;
+              }, 800),
+              "XDR TCP enters Authenticating while waiting for auth response");
+        check(!ctrl.tune(99900), "XDR TCP blocks tune command during Authenticating phase");
+        check(!srv.sawTuneCommand(), "XDR TCP never transmits pre-Ready tune");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.conn_phase == engine::ConnectionPhase::Disconnected &&
+                         s.last_error.find("timed out") != std::string::npos;
+              }, 1500),
+              "XDR TCP WaitAuth timeout exits cleanly instead of hanging forever");
+        ctrl.disconnect();
+    }
+
+    // 6. Idle Guest with 0 authenticated owners (o0,1) exempt from stall reconnect loop.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::GuestIdleNoAuth, "pw123");
+        check(srv.start(), "MockXdrTcpServer GuestIdleNoAuth started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.guest_only = true;
+        opts.auto_reconnect = true;
+        opts.stall_timeout_ms = 180;
+        opts.initial_reconnect_ms = 50;
+        check(ctrl.connectTcp(opts), "connectTcp GuestIdleNoAuth starts");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.conn_phase == engine::ConnectionPhase::Ready &&
+                         s.auth_role == engine::AuthRole::Guest && s.online_auth == 0 &&
+                         s.online_guest == 1;
+              }, 1000),
+              "XDR TCP GuestIdleNoAuth reaches Ready with o0,1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(420));
+        auto snap = ctrl.snapshot();
+        check(srv.connections() == 1 && snap.conn_phase == engine::ConnectionPhase::Ready,
+              "XDR TCP idle guest with 0 owners stays Ready without stall reconnect loop");
+        ctrl.disconnect();
+    }
+
+    // 7. Sensitive NP,/WF, commands are redacted in controller logs.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::AuthOk, "pw123");
+        check(srv.start(), "MockXdrTcpServer LogRedact started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "pw123";
+        opts.auto_reconnect = false;
+        check(ctrl.connectTcp(opts), "connectTcp LogRedact starts");
+        check(waitUntil([&]() { return ctrl.snapshot().session_ready; }, 1000),
+              "LogRedact reaches Ready");
+        (void)ctrl.sendRaw("NP,UltraSecretAdmin99");
+        (void)ctrl.sendRaw("WF,HomeSSID,SuperSecretWifiKey!");
+        bool secret_leaked = false;
+        for (const auto& entry : ctrl.logs()) {
+            if (entry.text.find("UltraSecretAdmin99") != std::string::npos ||
+                entry.text.find("SuperSecretWifiKey!") != std::string::npos) {
+                secret_leaked = true;
+            }
+        }
+        check(!secret_leaked, "NP,/WF, commands redact credentials in logs");
+        ctrl.disconnect();
+    }
 }
 #endif
+
+void testUtf8Sanitization()
+{
+    // Valid ASCII and multi-byte UTF-8 remain untouched.
+    const std::string valid = "FM 103.9 MHz \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x93\xBB";
+    check(protocol::sanitizeUtf8(valid) == valid, "sanitizeUtf8 preserves valid ASCII/CJK/emoji");
+
+    // Embedded NUL and invalid single bytes replaced with '?'.
+    std::string with_nul = "AB";
+    with_nul.push_back('\0');
+    with_nul += "CD";
+    check(protocol::sanitizeUtf8(with_nul) == "AB?CD", "sanitizeUtf8 replaces embedded NUL");
+
+    const std::string bad_bytes = std::string("X") + '\x80' + '\xFF' + "Y";
+    check(protocol::sanitizeUtf8(bad_bytes) == "X??Y",
+          "sanitizeUtf8 replaces lone continuation and 0xFF bytes");
+
+    // Overlong encoding (0xC0 0xAF) and UTF-16 surrogate (0xED 0xA0 0x80) replaced.
+    const std::string overlong = "\xC0\xAF";
+    check(protocol::sanitizeUtf8(overlong) == "??", "sanitizeUtf8 rejects overlong UTF-8");
+
+    const std::string surrogate = "\xED\xA0\x80";
+    check(protocol::sanitizeUtf8(surrogate) == "???", "sanitizeUtf8 rejects UTF-16 surrogates");
+
+    // Truncated 3-byte sequence at end.
+    const std::string truncated = "OK\xE4\xB8";
+    check(protocol::sanitizeUtf8(truncated) == "OK??", "sanitizeUtf8 replaces truncated sequence");
+}
 
 } // namespace
 
@@ -3835,6 +3983,7 @@ int main()
     testProtocolEncoding();
     testProtocolParsing();
     testSha1AndXdrTcpProtocol();
+    testUtf8Sanitization();
     testServerProfileStore();
 #ifndef _WIN32
     testXdrTcpMockServerScenarios();

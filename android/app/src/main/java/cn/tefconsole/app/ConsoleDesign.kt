@@ -439,20 +439,25 @@ fun StatusDot(color: Color, size: Dp = 7.dp) {
  * Fixes the legacy dBm offset bug where 0 dBf noise pegged the bar at 100%.
  */
 fun normalizeDbfLevel(levelDbf: Double): Float {
+    if (!levelDbf.isFinite()) return 0f
     return ((levelDbf + 10.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
 }
 
 /**
  * Smart MHz/kHz frequency parser.
- * For FM/OIRT/AIR or decimal inputs < 500, interprets as MHz; otherwise kHz.
+ * LW/MW always parse as kHz (including decimal kHz like 531.5).
+ * FM/OIRT/AIR or other bands with decimals interpret as MHz; integer values as kHz.
  */
 fun parseFrequencyInputToHz(raw: String, bandName: String): Int? {
     val clean = raw.trim()
     val value = clean.toDoubleOrNull() ?: return null
     if (!value.isFinite() || value <= 0.0) return null
     val upperBand = bandName.uppercase(Locale.US)
+    val isKhzBand = upperBand == "LW" || upperBand == "MW"
     val isMhzBand = upperBand == "FM" || upperBand == "OIRT" || upperBand == "AIR"
-    val hz = if (clean.contains('.') || (isMhzBand && value < 500.0)) {
+    val hz = if (isKhzBand) {
+        (value * 1_000.0).roundToInt()
+    } else if (clean.contains('.') || (isMhzBand && value < 500.0)) {
         (value * 1_000_000.0).roundToInt()
     } else {
         (value * 1_000.0).roundToInt()

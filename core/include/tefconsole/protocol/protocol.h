@@ -214,6 +214,9 @@ std::string commandDisconnect();
 std::string sha1Hex(const std::string& data);
 std::string xdrTcpAuthHash(const std::string& salt, const std::string& password);
 
+// Sanitize arbitrary wire/decoded bytes into valid NUL-free UTF-8 (replacing invalid sequences with '?').
+std::string sanitizeUtf8(const std::string& input);
+
 // Phase 2C @ extension namespace (fully supported FMDX/XDR firmware protocol).
 std::string commandExtCap();
 std::string commandExtMode(Demod demod);

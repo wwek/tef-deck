@@ -18,7 +18,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -40,11 +40,7 @@ void ensureWinsock()
     (void)initialized;
 }
 
-std::string socketErrorString(int code)
-{
-    return "WSA error " + std::to_string(code);
-}
-
+std::string socketErrorString(int code) { return "WSA error " + std::to_string(code); }
 int lastSocketError() { return WSAGetLastError(); }
 
 bool isWouldBlock(int code)
@@ -58,22 +54,31 @@ bool setNonBlocking(NativeSocket s, bool non_blocking)
     return ioctlsocket(s, FIONBIO, &mode) == 0;
 }
 
-void closeNativeSocket(NativeSocket s)
+void shutdownNativeSocket(NativeSocket s) { shutdown(s, SD_BOTH); }
+void closeNativeSocketOnly(NativeSocket s) { closesocket(s); }
+
+int waitSocket(NativeSocket s, bool want_read, bool want_write, int timeout_ms)
 {
-    shutdown(s, SD_BOTH);
-    closesocket(s);
+    fd_set rfds;
+    fd_set wfds;
+    fd_set efds;
+    FD_ZERO(&rfds);
+    FD_ZERO(&wfds);
+    FD_ZERO(&efds);
+    if (want_read) FD_SET(s, &rfds);
+    if (want_write) FD_SET(s, &wfds);
+    FD_SET(s, &efds);
+    struct timeval tv {};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    return ::select(0, want_read ? &rfds : nullptr, want_write ? &wfds : nullptr, &efds, &tv);
 }
 #else
 using NativeSocket = int;
 constexpr NativeSocket kInvalidSocket = -1;
 
 void ensureWinsock() {}
-
-std::string socketErrorString(int code)
-{
-    return std::strerror(code);
-}
-
+std::string socketErrorString(int code) { return std::strerror(code); }
 int lastSocketError() { return errno; }
 
 bool isWouldBlock(int code)
@@ -95,10 +100,20 @@ bool setNonBlocking(NativeSocket s, bool non_blocking)
     return fcntl(s, F_SETFL, flags) == 0;
 }
 
-void closeNativeSocket(NativeSocket s)
+void shutdownNativeSocket(NativeSocket s) { ::shutdown(s, SHUT_RDWR); }
+void closeNativeSocketOnly(NativeSocket s) { ::close(s); }
+
+// POSIX poll() safely handles any fd value (including fd >= 1024 on Android/macOS).
+int waitSocket(NativeSocket s, bool want_read, bool want_write, int timeout_ms)
 {
-    ::shutdown(s, SHUT_RDWR);
-    ::close(s);
+    struct pollfd pfd {};
+    pfd.fd = s;
+    pfd.events = static_cast<short>((want_read ? POLLIN : 0) | (want_write ? POLLOUT : 0));
+    int rc = ::poll(&pfd, 1, timeout_ms);
+    if (rc < 0 && errno == EINTR) {
+        return 0;
+    }
+    return rc;
 }
 #endif
 
@@ -125,6 +140,32 @@ uint64_t steadyMs()
 
 } // namespace
 
+// Ref-counted socket wrapper: shutdown() wakes blocked poll()/recv() immediately,
+// while ::close() is deferred until the last in-flight reader/writer drops its ref.
+struct TcpTransport::SocketHolder {
+    NativeSocket fd = kInvalidSocket;
+    std::atomic<bool> closed {false};
+
+    explicit SocketHolder(NativeSocket s) : fd(s) {}
+    ~SocketHolder()
+    {
+        if (fd != kInvalidSocket) {
+            if (!closed.exchange(true)) {
+                shutdownNativeSocket(fd);
+            }
+            closeNativeSocketOnly(fd);
+            fd = kInvalidSocket;
+        }
+    }
+
+    void wakeAndMarkClosed()
+    {
+        if (!closed.exchange(true) && fd != kInvalidSocket) {
+            shutdownNativeSocket(fd);
+        }
+    }
+};
+
 TcpTransport::TcpTransport()
 {
     ensureWinsock();
@@ -142,12 +183,10 @@ bool TcpTransport::parseEndpoint(const std::string& input, std::string* host,
     if (trimmed.empty()) {
         return false;
     }
-    // Strip optional tcp:// or xdr:// scheme prefix.
     const size_t scheme = trimmed.find("://");
     if (scheme != std::string::npos) {
         trimmed = trimmed.substr(scheme + 3);
     }
-    // Strip trailing path if pasted from URL.
     const size_t slash = trimmed.find('/');
     if (slash != std::string::npos) {
         trimmed = trimmed.substr(0, slash);
@@ -232,14 +271,34 @@ bool TcpTransport::open(const std::string& path, int port_or_baud)
         setError("invalid TCP endpoint: " + path);
         return false;
     }
-    return openTcp(host, port, 5000);
+    return openTcp(host, port, 5000, nullptr);
 }
 
-bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_timeout_ms)
+bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_timeout_ms,
+                           const std::atomic<bool>* external_cancel)
 {
-    close();
-    closing_.store(false);
+    // Drop any previous socket without losing concurrent cancel generations.
+    std::shared_ptr<SocketHolder> old_holder;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        old_holder = takeHolderLocked();
+    }
+    if (old_holder) {
+        old_holder->wakeAndMarkClosed();
+        old_holder.reset();
+    }
+
+    const uint64_t my_gen = cancel_gen_.load();
+    auto isCancelled = [&]() -> bool {
+        return (external_cancel != nullptr && external_cancel->load()) ||
+               cancel_gen_.load() != my_gen;
+    };
+
     connect_rtt_ms_.store(-1);
+    if (isCancelled()) {
+        setError("connect cancelled");
+        return false;
+    }
 
     const std::string clean_host = trimCopy(host);
     if (clean_host.empty() || port == 0) {
@@ -259,6 +318,11 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
         setError(std::string("DNS lookup failed: ") + gai_strerror(gai));
         return false;
     }
+    if (isCancelled()) {
+        freeaddrinfo(result);
+        setError("connect cancelled");
+        return false;
+    }
 
     const int timeout_ms = std::clamp(connect_timeout_ms, 200, 30000);
     const uint64_t deadline = steadyMs() + static_cast<uint64_t>(timeout_ms);
@@ -266,7 +330,7 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
     NativeSocket connected_sock = kInvalidSocket;
     int measured_rtt = -1;
 
-    for (struct addrinfo* rp = result; rp != nullptr && !closing_.load(); rp = rp->ai_next) {
+    for (struct addrinfo* rp = result; rp != nullptr && !isCancelled(); rp = rp->ai_next) {
         const uint64_t now = steadyMs();
         if (now >= deadline) {
             last_attempt_err = "connect timed out";
@@ -279,7 +343,7 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
         }
         if (!setNonBlocking(s, true)) {
             last_attempt_err = socketErrorString(lastSocketError());
-            closeNativeSocket(s);
+            closeNativeSocketOnly(s);
             continue;
         }
 
@@ -294,42 +358,24 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
         const int err = lastSocketError();
         if (!isWouldBlock(err)) {
             last_attempt_err = socketErrorString(err);
-            closeNativeSocket(s);
+            closeNativeSocketOnly(s);
             continue;
         }
 
         bool ok = false;
-        while (!closing_.load()) {
+        while (!isCancelled()) {
             const uint64_t cur = steadyMs();
             if (cur >= deadline) {
                 last_attempt_err = "connect timed out";
                 break;
             }
             const int slice_ms = static_cast<int>(std::min<uint64_t>(50, deadline - cur));
-            fd_set wfds;
-            fd_set efds;
-            FD_ZERO(&wfds);
-            FD_ZERO(&efds);
-            FD_SET(s, &wfds);
-            FD_SET(s, &efds);
-            struct timeval tv {};
-            tv.tv_sec = slice_ms / 1000;
-            tv.tv_usec = (slice_ms % 1000) * 1000;
-#ifdef _WIN32
-            int sel = ::select(0, nullptr, &wfds, &efds, &tv);
-#else
-            int sel = ::select(s + 1, nullptr, &wfds, &efds, &tv);
-#endif
-            if (sel < 0) {
-#ifndef _WIN32
-                if (errno == EINTR) {
-                    continue;
-                }
-#endif
+            const int ready = waitSocket(s, false, true, slice_ms);
+            if (ready < 0) {
                 last_attempt_err = socketErrorString(lastSocketError());
                 break;
             }
-            if (sel == 0) {
+            if (ready == 0) {
                 continue;
             }
             int so_err = 0;
@@ -352,17 +398,14 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
             connected_sock = s;
             break;
         }
-        closeNativeSocket(s);
+        shutdownNativeSocket(s);
+        closeNativeSocketOnly(s);
     }
 
     freeaddrinfo(result);
 
     if (connected_sock == kInvalidSocket) {
-        if (closing_.load()) {
-            setError("connect cancelled");
-        } else {
-            setError(last_attempt_err);
-        }
+        setError(isCancelled() ? "connect cancelled" : last_attempt_err);
         return false;
     }
 
@@ -376,14 +419,14 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
                reinterpret_cast<const char*>(&one), sizeof(one));
 #endif
 
+    auto new_holder = std::make_shared<SocketHolder>(connected_sock);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closing_.load()) {
-            closeNativeSocket(connected_sock);
+        if (isCancelled()) {
             last_error_ = "connect cancelled";
             return false;
         }
-        sock_ = connected_sock;
+        holder_ = std::move(new_holder);
         open_.store(true);
         connect_rtt_ms_.store(std::max(0, measured_rtt));
         last_error_.clear();
@@ -391,20 +434,43 @@ bool TcpTransport::openTcp(const std::string& host, uint16_t port, int connect_t
     return true;
 }
 
-void TcpTransport::closeSocketLocked()
+std::shared_ptr<TcpTransport::SocketHolder> TcpTransport::takeHolderLocked()
 {
-    if (sock_ != kInvalidSocket) {
-        closeNativeSocket(sock_);
-        sock_ = kInvalidSocket;
-    }
     open_.store(false);
+    return std::move(holder_);
+}
+
+std::shared_ptr<TcpTransport::SocketHolder> TcpTransport::currentHolder() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return holder_;
+}
+
+void TcpTransport::invalidateHolder(const std::shared_ptr<SocketHolder>& expected)
+{
+    std::shared_ptr<SocketHolder> drop;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (holder_ == expected) {
+            drop = takeHolderLocked();
+        }
+    }
+    if (drop) {
+        drop->wakeAndMarkClosed();
+    }
 }
 
 void TcpTransport::close()
 {
-    closing_.store(true);
-    std::lock_guard<std::mutex> lock(mutex_);
-    closeSocketLocked();
+    cancel_gen_.fetch_add(1);
+    std::shared_ptr<SocketHolder> drop;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        drop = takeHolderLocked();
+    }
+    if (drop) {
+        drop->wakeAndMarkClosed();
+    }
 }
 
 bool TcpTransport::isOpen() const
@@ -417,62 +483,42 @@ int TcpTransport::read(uint8_t* buffer, size_t max_len, int timeout_ms)
     if (buffer == nullptr || max_len == 0) {
         return 0;
     }
-    NativeSocket s = kInvalidSocket;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        s = sock_;
-    }
-    if (s == kInvalidSocket || !open_.load() || closing_.load()) {
+    // Hold a ref-counted SocketHolder across poll()/recv() so fd cannot be closed/reused mid-call.
+    auto h = currentHolder();
+    if (!h || h->closed.load() || h->fd == kInvalidSocket) {
         return -1;
     }
 
     const int wait_ms = std::max(0, timeout_ms);
     const uint64_t deadline = steadyMs() + static_cast<uint64_t>(wait_ms);
-    while (!closing_.load() && open_.load()) {
+    while (!h->closed.load() && open_.load()) {
         const uint64_t now = steadyMs();
         const int remain = now < deadline ? static_cast<int>(deadline - now) : 0;
         const int slice = std::min(remain, 50);
 
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(s, &rfds);
-        struct timeval tv {};
-        tv.tv_sec = slice / 1000;
-        tv.tv_usec = (slice % 1000) * 1000;
-#ifdef _WIN32
-        int sel = ::select(0, &rfds, nullptr, nullptr, &tv);
-#else
-        int sel = ::select(s + 1, &rfds, nullptr, nullptr, &tv);
-#endif
-        if (sel < 0) {
-#ifndef _WIN32
-            if (errno == EINTR) {
-                continue;
-            }
-#endif
-            if (closing_.load() || !open_.load()) {
+        const int ready = waitSocket(h->fd, true, false, slice);
+        if (ready < 0) {
+            if (h->closed.load() || !open_.load()) {
                 return -1;
             }
             setError(socketErrorString(lastSocketError()));
-            std::lock_guard<std::mutex> lock(mutex_);
-            closeSocketLocked();
+            invalidateHolder(h);
             return -1;
         }
-        if (sel == 0) {
+        if (ready == 0) {
             if (steadyMs() >= deadline) {
                 return 0;
             }
             continue;
         }
-        int n = static_cast<int>(::recv(s, reinterpret_cast<char*>(buffer),
+        int n = static_cast<int>(::recv(h->fd, reinterpret_cast<char*>(buffer),
                                         static_cast<int>(max_len), 0));
         if (n > 0) {
             return n;
         }
         if (n == 0) {
             setError("peer closed connection");
-            std::lock_guard<std::mutex> lock(mutex_);
-            closeSocketLocked();
+            invalidateHolder(h);
             return -1;
         }
         const int err = lastSocketError();
@@ -483,11 +529,27 @@ int TcpTransport::read(uint8_t* buffer, size_t max_len, int timeout_ms)
             continue;
         }
         setError(socketErrorString(err));
-        std::lock_guard<std::mutex> lock(mutex_);
-        closeSocketLocked();
+        invalidateHolder(h);
         return -1;
     }
     return -1;
+}
+
+int TcpTransport::writeNoWait(const uint8_t* data, size_t len)
+{
+    if (data == nullptr || len == 0) {
+        return 0;
+    }
+    auto h = currentHolder();
+    if (!h || h->closed.load() || h->fd == kInvalidSocket) {
+        return -1;
+    }
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    return static_cast<int>(::send(h->fd, reinterpret_cast<const char*>(data),
+                                   static_cast<int>(len), flags));
 }
 
 int TcpTransport::write(const uint8_t* data, size_t len)
@@ -495,20 +557,20 @@ int TcpTransport::write(const uint8_t* data, size_t len)
     if (data == nullptr || len == 0) {
         return 0;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (sock_ == kInvalidSocket || !open_.load() || closing_.load()) {
-        last_error_ = "socket not open";
+    auto h = currentHolder();
+    if (!h || h->closed.load() || h->fd == kInvalidSocket) {
+        setError("socket not open");
         return -1;
     }
 
     size_t sent = 0;
     const uint64_t deadline = steadyMs() + 2000U;
-    while (sent < len && !closing_.load()) {
+    while (sent < len && !h->closed.load() && open_.load()) {
         int flags = 0;
 #ifdef MSG_NOSIGNAL
         flags = MSG_NOSIGNAL;
 #endif
-        int n = static_cast<int>(::send(sock_, reinterpret_cast<const char*>(data + sent),
+        int n = static_cast<int>(::send(h->fd, reinterpret_cast<const char*>(data + sent),
                                         static_cast<int>(len - sent), flags));
         if (n > 0) {
             sent += static_cast<size_t>(n);
@@ -517,23 +579,15 @@ int TcpTransport::write(const uint8_t* data, size_t len)
         if (n < 0) {
             const int err = lastSocketError();
             if (isWouldBlock(err) && steadyMs() < deadline) {
-                fd_set wfds;
-                FD_ZERO(&wfds);
-                FD_SET(sock_, &wfds);
-                struct timeval tv {0, 50000};
-#ifdef _WIN32
-                (void)::select(0, nullptr, &wfds, nullptr, &tv);
-#else
-                (void)::select(sock_ + 1, nullptr, &wfds, nullptr, &tv);
-#endif
+                (void)waitSocket(h->fd, false, true, 50);
                 continue;
             }
-            last_error_ = socketErrorString(err);
-            closeSocketLocked();
+            setError(socketErrorString(err));
+            invalidateHolder(h);
             return -1;
         }
-        last_error_ = "send returned 0";
-        closeSocketLocked();
+        setError("send returned 0");
+        invalidateHolder(h);
         return -1;
     }
     return static_cast<int>(sent);

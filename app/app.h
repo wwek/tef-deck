@@ -7,9 +7,13 @@
 
 #include <SDL.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct ImFont;
@@ -47,6 +51,8 @@ private:
     void applyFavorite(const engine::FavoriteItem& item);
     void saveFavorites();
     void saveServerProfiles();
+    void enqueueConnTask(std::function<void()> task);
+    void stopConnWorker();
     void connectSelectedServer();
     void connectServerProfile(const engine::ServerProfile& profile);
     void exportDecoderText(int format);
@@ -80,6 +86,29 @@ private:
     ImFont* font_label_ = nullptr;
     ImFont* font_mono_ = nullptr;
     ImFont* font_freq_hero_ = nullptr;
+    std::vector<uint16_t> latin_ranges_;
+    std::vector<uint16_t> cjk_ranges_;
+    std::vector<uint16_t> hero_ranges_;
+
+    // Background single-threaded connection worker so UI never blocks on disconnect/DNS.
+    std::mutex conn_worker_mutex_;
+    std::condition_variable conn_worker_cv_;
+    std::deque<std::function<void()>> conn_tasks_;
+    bool conn_worker_stop_ = false;
+    std::thread conn_worker_;
+
+    // Snapshot mirror tracking so remote XDR TCP echoes sync back to UI controls.
+    int synced_volume_ = -1;
+    int synced_squelch_ = -999;
+    int synced_deemphasis_ = -1;
+    int synced_agc_ = -1;
+    int synced_output_mode_ = -1;
+    int synced_antenna_ = -1;
+    bool synced_eq_ = false;
+    bool synced_ims_ = false;
+    bool synced_nr_ = false;
+    bool synced_no_mute_tuning_ = false;
+    bool has_synced_remote_controls_ = false;
 
     // Connection hub state (Serial vs XDR TCP).
     int conn_mode_ = 0; // 0 = Serial, 1 = XDR TCP

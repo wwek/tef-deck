@@ -62,6 +62,16 @@
 
 ---
 
+## 純音訊模式快速上手（免改機、免序列埠即用）
+
+> **手邊只有一般 TEF6686 收音機、沒有接序列埠或未刷寫 XDR-GTK 韌體？** 依然可免費使用完整 DSP 與解碼功能：
+> 1. 以 **3.5 mm 音訊線**將收音機音訊輸出接至電腦 **Line In** 或 USB 音效卡（Android 端可接 USB-C 音效卡）。
+> 2. 開啟音訊擷取並選擇輸入裝置，即可直接使用 **48 kHz 即時頻譜與 GPU 瀑布圖**、**WAV / MP3（128/192 kbps）錄音**、**離線通聯地圖**（純自然海岸線 + Maidenhead 網格 + 即時晨昏線）、**TXT / CSV / JSON 記錄匯出與告警**、**WEFAX 自動傾斜校正與排程** 及 **全部 10 種數位解碼器**！
+>
+> 各解碼器建議接收模式與頻寬參數請參閱 **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)**。
+
+---
+
 ## 下載安裝與內建更新
 
 - **預編譯安裝檔**：請至 [GitHub Releases](https://github.com/wwek/tef-deck/releases) 下載 **macOS（arm64）**、**Windows（x64）**、**Linux（x86_64）** 與 **Android 7.0+（`arm64-v8a` APK）** 及 `SHA256SUMS.txt` 校驗檔。

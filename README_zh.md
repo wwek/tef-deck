@@ -62,6 +62,17 @@
 
 ---
 
+## 纯音频模式上手指南（免改机、免串口即用）
+
+> **手头只有普通 TEF6686 收音机、没接串口或没刷 XDR-GTK 固件？** 同样可以免费解锁 TEF Deck 全部信号分析与解码能力：
+> 1. 用一根 **3.5 mm 音频线**把收音机耳机/线路输出接到电脑的 **Line In** 或廉价 USB 声卡（Android 端可接 USB-C 声卡）。
+> 2. 打开 **频谱与瀑布**（Android 端为 **音频与解码**），选择对应音频输入并点击 **开启音频**。
+> 3. 无需串口控制，即可立刻使用 **48 kHz 实时频谱与 GPU 瀑布图**、**WAV / MP3（128/192 kbps）录音**、**离线通联地图**（纯自然海岸线 + Maidenhead 网格 + 实时晨昏线）、**TXT / CSV / JSON 解码日志导出与告警**、**WEFAX 自动倾斜校正与定时接收** 以及 **全部 10 大内置数字解码器**！
+>
+> 各解码器推荐接收模式、中频带宽、去加重与音频电平参数详见 **[docs/CAPABILITIES.zh.md](docs/CAPABILITIES.zh.md)**。
+
+---
+
 ## 安装下载与内置更新
 
 - **预编译安装包**：前往 [GitHub Releases](https://github.com/wwek/tef-deck/releases) 下载 **macOS（arm64）**、**Windows（x64）**、**Linux（x86_64）** 与 **Android 7.0+（`arm64-v8a` APK）** 及 `SHA256SUMS.txt` 校验文件。

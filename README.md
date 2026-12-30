@@ -62,6 +62,17 @@
 
 ---
 
+## Audio-Only Mode (Zero Hardware Mod Required)
+
+> **Own a standard TEF6686 radio with no USB serial / XDR-GTK firmware?** You can still unlock TEF Deck's entire DSP workbench in seconds:
+> 1. Connect your radio's **3.5 mm audio out** to your computer's **Line In** or a USB sound card (or a USB-C audio interface on Android).
+> 2. Open **Spectrum & Waterfall** (or **Audio & Decode** on Android), pick your audio input, and click **Start Audio**.
+> 3. Immediately use the **48 kHz Spectrum & GPU Waterfall**, **WAV / MP3 (128/192 kbps) Recording**, **Offline Radio Contact Map** (natural coastlines, Maidenhead grid, real-time Grayline), **TXT / CSV / JSON Decode Log Export & Alerts**, **WEFAX Auto-Slant & UTC Scheduler**, and **all 10 Digital Decoders** — no serial cable or firmware modification needed!
+>
+> See **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** for recommended demodulation mode, IF bandwidth, de-emphasis, and audio level settings per decoder.
+
+---
+
 ## Installation & Updates
 
 - **Prebuilt Binaries**: Download packages for **macOS (arm64)**, **Windows (x64)**, **Linux (x86_64)**, and **Android 7.0+ (`arm64-v8a` APK)** plus `SHA256SUMS.txt` from [GitHub Releases](https://github.com/wwek/tef-deck/releases).

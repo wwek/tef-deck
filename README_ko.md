@@ -62,6 +62,16 @@
 
 ---
 
+## 오디오 전용 모드 빠른 시작 (시리얼 개조 없이 바로 사용)
+
+> **USB 시리얼이나 XDR-GTK 펌웨어가 없는 일반 TEF6686 라디오만 있으신가요?**
+> 1. 라디오의 **3.5 mm 오디오 출력**을 PC의 **Line In** 또는 USB 사운드카드(Android는 USB-C 오디오 인터페이스)에 연결하세요.
+> 2. 오디오 입력을 선택하고 캡처를 시작하면 시리얼 연결 없이도 **48 kHz 스펙트럼 & GPU 워터폴**, **WAV / MP3 (128/192 kbps) 녹음**, **오프라인 교신 지도**(자연 해안선·Maidenhead 그리드·실시간 그레이라인), **TXT / CSV / JSON 로그 내보내기 및 알림**, **WEFAX 자동 기울기 보정·UTC 예약 수신**, 그리고 **10종 디지털 디코더 전체**를 무료로 바로 사용할 수 있습니다!
+>
+> 각 디코더별 권장 수신 모드, IF 대역폭, 디엠퍼시스 설정은 **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** 를 참고하세요.
+
+---
+
 ## 다운로드, 설치 및 내장 업데이트 확인
 
 - **사전 빌드 패키지**: [GitHub Releases](https://github.com/wwek/tef-deck/releases)에서 **macOS (arm64)**, **Windows (x64)**, **Linux (x86_64)**, **Android 7.0+ (`arm64-v8a` APK)** 및 `SHA256SUMS.txt`를 다운로드할 수 있습니다.

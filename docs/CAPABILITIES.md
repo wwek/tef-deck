@@ -29,6 +29,29 @@
 | 9 | **FT8** | Mono AF (USB) | Vendored MIT `ft8_lib`, Costas sync, LDPC/CRC, 15 s UTC slots |
 | 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@IQ,lowif12,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
 
+## Recommended Receiver Parameters per Decoder (Serial & Audio-Only Mode)
+
+Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding audio from any standalone receiver via a 3.5 mm cable (**Audio-Only Mode**):
+
+| Decoder | Recommended Demod | IF Bandwidth | De-Emphasis | Input Audio Level | Key Notes |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **CW** | USB / CW | `500 Hz – 1.5 kHz` (`W200`–`W1500`) | Off | `-18 to -6 dBFS` | Match BFO pitch to CW tone (default `700 Hz`); slow/medium AGC |
+| **RTTY** | USB / RTTY | `500 Hz – 2.1 kHz` | Off | `-18 to -6 dBFS` | Default 170 Hz shift (`2125/2295 Hz`, 45.45 baud); toggle **Reverse** if garbled |
+| **PSK31** | USB / PSK | `1.5 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Keep **Auto tone** + **AFC** on; avoid audio clipping |
+| **WEFAX** | USB | `2.4 – 3.0 kHz` | Off | `-16 to -6 dBFS` | Tune dial **1.9 kHz below** carrier center; enable **Auto Slant** (`120 LPM` standard) |
+| **NAVTEX** | USB | `1.5 – 2.4 kHz` | Off | `-18 to -6 dBFS` | `518 kHz` (Intl) / `490 kHz` (Local); tune **1.7 kHz below** carrier (`1615/1785 Hz`) |
+| **FT8** | USB | `2.7 – 3.0 kHz` | Off | `-20 to -6 dBFS` | Sync system clock (NTP ≤ 0.5 s); 15 s UTC slots auto-plot onto Offline Radio Map |
+| **WSPR** | USB | `2.4 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Sync system clock (NTP ≤ 1 s); 2-minute even UTC slots auto-plot onto Offline Map |
+| **SSTV** | USB (HF) / FM (VHF) | `2.7 kHz` (HF) / `12–15 kHz` (VHF) | Off (HF) / Normal (VHF) | `-16 to -6 dBFS` | VIS header auto-selects Martin M1/M2 or Scottie S1/S2 |
+| **APRS** | NFM / FM | `12 – 17 kHz` | Off / Flat | `-16 to -6 dBFS` | `144.800` (EU/CN) / `144.390` (NA) / `144.640` (CN); disable squelch tail clipping |
+| **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
+
+### Audio-Only Mode & Extras
+- **Audio-Only Mode**: Works with any standalone TEF6686 / shortwave / VHF receiver via 3.5 mm Line-In or USB sound card (no serial/XDR connection required).
+- **Recording Formats**: Lossless **WAV (PCM16 48 kHz)** or **MP3 (128 / 192 kbps CBR)** via vendored LGPL-2.1 `shine` (zero external DLLs/dylibs).
+- **Offline Radio Map**: Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + FT8/WSPR great-circle arcs + APRS trails/weather/messages (`DXCC Entity / Region` terminology).
+- **Decode Log Export & Alerts**: Structured **TXT / CSV (RFC 4180 + formula-injection safe) / JSON** export, background periodic auto-save (`Off / 1m / 5m / 15m`), custom keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
+
 ---
 
 For the complete wire-level command compatibility matrix across Standard XDR-GTK / `xdrd`, FMDX / PE5PVB, and Extended `@CAP` / V3 firmware (plus auth state machine and graceful degradation), see **[docs/PROTOCOL.md](PROTOCOL.md)** ([简体中文](PROTOCOL.zh.md)).

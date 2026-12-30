@@ -26,8 +26,12 @@ Releases are grouped by capability so radio operators can see what changed at a 
 - Unified USB OTG + XDR TCP Connection Hub, **Android Keystore (`AES-256-GCM`)** encrypted password vault (`allowBackup=false`), Android 14/15 FGS `onTimeout` compliance, and JNI UTF-16 conversion for safe emoji handling.
 - In-app GitHub Releases update check in **Settings → Updates & About**.
 
-### Digital Decoders & Audio
-- 48 kHz stereo audio capture, independent host monitoring, WAV PCM16 recording with mute-pause level gate, and 10 built-in decoders (`CW`, `RTTY`, `PSK31`, `NAVTEX`, `APRS`, `SSTV`, `WEFAX`, `WSPR`, `FT8`, `DRM30` Mode B front-end).
+### Digital Decoders, Audio & Offline Radio Map
+- **Offline Radio Contact & APRS Map** (Desktop & Android): Pure natural geographic coastlines (including Mainland China, Taiwan Island, Hainan Island; zero political borders) + Maidenhead grid + real-time solar Grayline + great-circle FT8/WSPR arcs + APRS station trails, weather, and messages using standard `DXCC Entity / Region` terminology.
+- **Unified Decode Log Exporter & Alerts**: One-click structured **TXT / CSV (RFC 4180 + spreadsheet formula-injection safe) / JSON** export, non-blocking background auto-save (`Off / 1m / 5m / 15m`), custom case-insensitive keyword alerts, and NAVTEX urgent `B2 = A/B/D/L` highlighting.
+- **Zero-Dependency MP3 Recording**: Direct streaming **MP3 (128 / 192 kbps CBR)** recording alongside lossless **WAV PCM16** (and WAV-to-MP3 transcoding) via vendored LGPL-2.1 `shine`.
+- **WEFAX Auto-Slant Correction & UTC Scheduler**: Automatic horizontal correlation slant estimation + manual PPM fine-tuning, zero-dependency grayscale PNG export, and midnight-safe UTC reception scheduling.
+- **Audio-Only Mode & Decoder Parameter Guide**: Documented standalone 3.5 mm Line-In / USB sound card workflow (no serial mod required) and per-decoder recommended demod/bandwidth/level settings across all 5 READMEs and `docs/CAPABILITIES*.md`.
 
 ### Upgrade & Installation Notes
 - Verify downloaded packages against `SHA256SUMS.txt` on the GitHub Release page.

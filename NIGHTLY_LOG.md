@@ -244,8 +244,17 @@
   plus temporary preview snapshots for connected tuner/scan/audio states;
   desktop CMake build + ctest (2/2) and Android debug/release builds + APK
   smoke passed.
-- Next: all automated PLAN.md items are complete. Remaining Phase 6 items
-  require human hardware validation (real TEF668X serial device, desktop
-  UAC/mic audio decoders, Android phone USB OTG CDC + AudioRecord and
-  on-device release APK install/launch smoke). Autonomous progression stops
-  here until hardware validation is available.
+- 2026-12-30 slot 33: DRM30 Mode B OFDM front-end (first stage of the DRM30
+  TODO, now that UI/decoder parity pass is complete): added 63-tap
+  Hann-windowed sinc FIR decimation 48k->12k complex baseband, cyclic-prefix
+  correlation symbol timing with peak lock (Mode B Tu=256/Tg=64/Ts=320),
+  256-pt FFT demodulation, active carrier count and in-band/adjacent SNR
+  estimate, public `ofdmLocked/ofdmSymbols/ofdmSnrDb/ofdmCarriers` accessors,
+  and status text reporting Mode B sync; synthetic QPSK OFDM cyclic-prefix
+  symbol test + reset check added. Verified desktop CMake build + ctest
+  (2/2 pass) and Android debug build + Android release smoke. Protocol
+  surfaces unchanged.
+- Next: DRM30 FAC/SDC/MSC channel decoding + AAC/HE-AAC audio decode on the
+  Mode B OFDM front-end (needs ETSI ES 201 980 tables or vendored permissive
+  implementation); Phase 6 hardware validation still requires human device
+  testing.

@@ -744,11 +744,23 @@ public:
     double noiseDb() const { return noise_db_; }
     double estimatedSnrDb() const { return snr_db_; }
     double peakOffsetHz() const { return peak_offset_hz_; }
+    bool ofdmLocked() const { return ofdm_locked_; }
+    uint64_t ofdmSymbols() const { return ofdm_symbols_; }
+    double ofdmSnrDb() const { return ofdm_snr_db_; }
+    size_t ofdmCarriers() const { return ofdm_carriers_; }
     static constexpr size_t fftSize() { return 4096; }
+    static constexpr size_t ofdmModeBFftSize() { return 256; }
+    static constexpr size_t ofdmModeBGuardSamples() { return 64; }
+    static constexpr size_t ofdmModeBSymbolSamples() { return 320; }
 
 private:
     void processPair(double l, double r, uint32_t sample_rate);
     void analyzeSpectrum();
+    void initOfdm();
+    void feedOfdmSample(float i, float q);
+    void correlateOfdmSymbol();
+    void processOfdmSymbol();
+    std::complex<float> ofdmAtAge(size_t age) const;
 
     double sample_rate_ = 48000.0;
     DrmSourceMode source_mode_ = DrmSourceMode::Auto;
@@ -776,6 +788,26 @@ private:
     double snr_db_ = 0.0;
     double peak_offset_hz_ = 0.0;
     bool has_analysis_ = false;
+
+    // DRM30 Mode B OFDM front-end (12 kHz decimated complex baseband).
+    std::vector<float> ofdm_fir_;
+    std::vector<std::complex<float>> ofdm_fir_history_;
+    std::vector<std::complex<float>> ofdm_ring_;
+    size_t ofdm_ring_pos_ = 0;
+    size_t ofdm_ring_fill_ = 0;
+    int ofdm_decim_phase_ = 0;
+    int ofdm_decim_factor_ = 4;
+    bool ofdm_locked_ = false;
+    int ofdm_symbol_countdown_ = 0;
+    uint64_t ofdm_symbols_ = 0;
+    double ofdm_snr_db_ = 0.0;
+    size_t ofdm_carriers_ = 0;
+    std::vector<std::complex<float>> ofdm_fft_;
+    std::vector<std::complex<float>> ofdm_candidate_;
+    double ofdm_prev_metric_ = 0.0;
+    double ofdm_best_metric_ = 0.0;
+    bool ofdm_prev_valid_ = false;
+    bool ofdm_candidate_valid_ = false;
 };
 
 // Owns all available decoders and routes audio to the selected one.

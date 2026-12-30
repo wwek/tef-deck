@@ -72,11 +72,16 @@ Work rules for each nightly slot:
       auto/invert, WEFAX LPM), keyword line highlighting, TXT/CSV/JSON export,
       auto-save timer, SSTV/WEFAX GL texture preview, completed-image gallery
       and PPM/PGM save; `DecoderEngine` config/image accessors + tests.
-- [ ] TODO: DRM30 full decoder — OFDM frame acquisition + FAC/SDC/MSC and
-      AAC/HE-AAC audio decode on the stereo IQ/IF front-end (needs ETSI
-      ES 201 980 implementation or vendoring Dream/drmm; DRM+ stays
-      external-SDR only). Deferred until the UI/decoder-parity pass is
-      complete.
+- [x] DRM30 Mode B OFDM front-end: 63-tap Hann-windowed sinc decimation FIR
+      (48 kHz -> 12 kHz complex baseband), cyclic-prefix symbol timing/peak
+      lock (Mode B Tu=256/Tg=64/Ts=320), 256-point FFT demodulation, active
+      carrier count + in-band/adjacent SNR estimate, `ofdmLocked/ofdmSymbols/
+      ofdmSnrDb/ofdmCarriers` accessors; synthetic QPSK OFDM cyclic-prefix
+      test + reset check.
+- [ ] TODO: DRM30 full decoder — FAC/SDC/MSC channel decoding and
+      AAC/HE-AAC audio decode on the Mode B OFDM front-end (needs ETSI
+      ES 201 980 tables/implementation or vendoring Dream/drmm; DRM+ stays
+      external-SDR only).
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

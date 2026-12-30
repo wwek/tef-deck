@@ -4114,6 +4114,188 @@ void DrmDecoder::reset()
     snr_db_ = 0.0;
     peak_offset_hz_ = 0.0;
     has_analysis_ = false;
+    initOfdm();
+}
+
+void DrmDecoder::initOfdm()
+{
+    // 63-tap Hann-windowed sinc low-pass for 48 kHz -> 12 kHz decimation.
+    constexpr int taps = 63;
+    constexpr double cutoff_hz = 4800.0;
+    const double fs = sample_rate_ > 0.0 ? sample_rate_ : 48000.0;
+    ofdm_fir_.assign(taps, 0.0f);
+    const double fc = std::min(cutoff_hz, 0.45 * fs);
+    const double mid = 0.5 * (taps - 1);
+    double sum = 0.0;
+    for (int i = 0; i < taps; ++i) {
+        const double x = static_cast<double>(i) - mid;
+        const double arg = 2.0 * fc / fs * x;
+        const double sinc = std::fabs(arg) < 1e-9 ? 1.0 : std::sin(kPi * arg) / (kPi * arg);
+        const double hann = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(i) /
+                                                static_cast<double>(taps - 1)));
+        ofdm_fir_[static_cast<size_t>(i)] = static_cast<float>(2.0 * fc / fs * sinc * hann);
+        sum += ofdm_fir_[static_cast<size_t>(i)];
+    }
+    if (std::fabs(sum) > 1e-12) {
+        for (float& tap : ofdm_fir_) {
+            tap = static_cast<float>(tap / sum);
+        }
+    }
+    ofdm_fir_history_.assign(static_cast<size_t>(taps), std::complex<float>(0.0f, 0.0f));
+    ofdm_decim_factor_ = std::max(1, static_cast<int>(std::lround(fs / 12000.0)));
+    ofdm_decim_phase_ = 0;
+    ofdm_ring_.assign(ofdmModeBSymbolSamples(), std::complex<float>(0.0f, 0.0f));
+    ofdm_ring_pos_ = 0;
+    ofdm_ring_fill_ = 0;
+    ofdm_locked_ = false;
+    ofdm_symbol_countdown_ = 0;
+    ofdm_symbols_ = 0;
+    ofdm_snr_db_ = 0.0;
+    ofdm_carriers_ = 0;
+    ofdm_fft_.assign(ofdmModeBFftSize(), std::complex<float>(0.0f, 0.0f));
+    ofdm_candidate_.assign(ofdmModeBFftSize(), std::complex<float>(0.0f, 0.0f));
+    ofdm_prev_metric_ = 0.0;
+    ofdm_best_metric_ = 0.0;
+    ofdm_prev_valid_ = false;
+    ofdm_candidate_valid_ = false;
+}
+
+std::complex<float> DrmDecoder::ofdmAtAge(size_t age) const
+{
+    const size_t n = ofdm_ring_.size();
+    const size_t index = (ofdm_ring_pos_ + n - 1 - (age % n)) % n;
+    return ofdm_ring_[index];
+}
+
+void DrmDecoder::feedOfdmSample(float i, float q)
+{
+    const size_t taps = ofdm_fir_.size();
+    std::complex<float> sample(i, q);
+    if (taps > 1) {
+        std::memmove(&ofdm_fir_history_[1], &ofdm_fir_history_[0],
+                     (taps - 1) * sizeof(std::complex<float>));
+    }
+    ofdm_fir_history_[0] = sample;
+    ++ofdm_decim_phase_;
+    if (ofdm_decim_phase_ < ofdm_decim_factor_) {
+        return;
+    }
+    ofdm_decim_phase_ = 0;
+    std::complex<float> out(0.0f, 0.0f);
+    for (size_t k = 0; k < taps; ++k) {
+        out += ofdm_fir_history_[k] * ofdm_fir_[k];
+    }
+    // Feed 12 kHz complex baseband into the Mode B symbol ring.
+    ofdm_ring_[ofdm_ring_pos_] = out;
+    ofdm_ring_pos_ = (ofdm_ring_pos_ + 1) % ofdm_ring_.size();
+    if (ofdm_ring_fill_ < ofdm_ring_.size()) {
+        ++ofdm_ring_fill_;
+        return;
+    }
+    if (ofdm_locked_) {
+        --ofdm_symbol_countdown_;
+        if (ofdm_symbol_countdown_ <= 0) {
+            processOfdmSymbol();
+            ofdm_symbol_countdown_ = static_cast<int>(ofdmModeBSymbolSamples());
+        }
+        return;
+    }
+    correlateOfdmSymbol();
+}
+
+void DrmDecoder::correlateOfdmSymbol()
+{
+    constexpr size_t tu = ofdmModeBFftSize();
+    constexpr size_t tg = ofdmModeBGuardSamples();
+    constexpr size_t ts = ofdmModeBSymbolSamples();
+    double corr_re = 0.0;
+    double corr_im = 0.0;
+    double e1 = 0.0;
+    double e2 = 0.0;
+    for (size_t k = 0; k < tg; ++k) {
+        const std::complex<float> g = ofdmAtAge(ts - 1 - k);
+        const std::complex<float> b = ofdmAtAge(tg - 1 - k);
+        corr_re += static_cast<double>(g.real()) * b.real() +
+                   static_cast<double>(g.imag()) * b.imag();
+        corr_im += static_cast<double>(g.imag()) * b.real() -
+                   static_cast<double>(g.real()) * b.imag();
+        e1 += static_cast<double>(g.real()) * g.real() +
+              static_cast<double>(g.imag()) * g.imag();
+        e2 += static_cast<double>(b.real()) * b.real() +
+              static_cast<double>(b.imag()) * b.imag();
+    }
+    const double eps = 1e-12;
+    const double metric = std::sqrt(corr_re * corr_re + corr_im * corr_im) /
+                          std::sqrt(e1 * e2 + eps);
+    if (metric > ofdm_best_metric_) {
+        ofdm_best_metric_ = metric;
+        for (size_t i = 0; i < tu; ++i) {
+            ofdm_candidate_[i] = ofdmAtAge(tu - 1 - i);
+        }
+        ofdm_candidate_valid_ = true;
+    }
+    constexpr double threshold = 0.45;
+    const bool peak = ofdm_prev_valid_ && ofdm_prev_metric_ > threshold &&
+                      ofdm_prev_metric_ >= metric && ofdm_best_metric_ > threshold;
+    if (peak) {
+        if (ofdm_candidate_valid_) {
+            ofdm_locked_ = true;
+            ofdm_fft_ = ofdm_candidate_;
+            processOfdmSymbol();
+            ofdm_symbol_countdown_ = static_cast<int>(ts);
+        }
+        ofdm_best_metric_ = 0.0;
+        ofdm_candidate_valid_ = false;
+    }
+    ofdm_prev_metric_ = metric;
+    ofdm_prev_valid_ = true;
+}
+
+void DrmDecoder::processOfdmSymbol()
+{
+    constexpr size_t tu = ofdmModeBFftSize();
+    if (!ofdm_locked_) {
+        for (size_t i = 0; i < tu; ++i) {
+            ofdm_fft_[i] = ofdmAtAge(tu - 1 - i);
+        }
+    }
+    dsp::fft(ofdm_fft_, false);
+    double peak_power = 0.0;
+    for (size_t k = 0; k < tu; ++k) {
+        peak_power = std::max(peak_power, static_cast<double>(std::norm(ofdm_fft_[k])));
+    }
+    double active_sum = 0.0;
+    size_t active_count = 0;
+    size_t carrier_count = 0;
+    for (int k = -96; k <= 96; ++k) {
+        if (std::abs(k) < 3) {
+            continue;
+        }
+        const size_t bin = static_cast<size_t>((k + static_cast<int>(tu)) % static_cast<int>(tu));
+        const double power = static_cast<double>(std::norm(ofdm_fft_[bin]));
+        active_sum += power;
+        ++active_count;
+        if (power > peak_power * 0.08) {
+            ++carrier_count;
+        }
+    }
+    double noise_sum = 0.0;
+    size_t noise_count = 0;
+    for (int k = 110; k <= 127; ++k) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            const size_t bin = static_cast<size_t>((sign * k + static_cast<int>(tu)) %
+                                                   static_cast<int>(tu));
+            noise_sum += static_cast<double>(std::norm(ofdm_fft_[bin]));
+            ++noise_count;
+        }
+    }
+    const double eps = 1e-20;
+    const double active_mean = active_count > 0 ? active_sum / active_count : 0.0;
+    const double noise_mean = noise_count > 0 ? noise_sum / noise_count : eps;
+    ofdm_snr_db_ = std::min(99.0, 10.0 * std::log10(std::max(active_mean, eps) /
+                                                      std::max(noise_mean, eps)));
+    ofdm_carriers_ = carrier_count;
+    ++ofdm_symbols_;
 }
 
 void DrmDecoder::setSourceMode(DrmSourceMode mode)
@@ -4197,6 +4379,7 @@ void DrmDecoder::processPair(double l, double r, uint32_t sample_rate)
     lp_i2_ += (lp_i1_ - lp_i2_) * a;
     lp_q1_ += (mixed_q - lp_q1_) * a;
     lp_q2_ += (lp_q1_ - lp_q2_) * a;
+    feedOfdmSample(static_cast<float>(lp_i2_), static_cast<float>(lp_q2_));
     analysis_[analysis_pos_++] =
         std::complex<float>(static_cast<float>(lp_i2_), static_cast<float>(lp_q2_));
     ++iq_samples_;
@@ -4273,9 +4456,15 @@ DecoderStatus DrmDecoder::status() const
     const char* source = effective == DrmSourceMode::IqStereo
                              ? "DRM30 IQ stereo (L=I,R=Q)"
                              : "DRM30 low-IF 12 kHz real";
-    char buf[192];
+    char buf[256];
     if (!has_analysis_) {
         std::snprintf(buf, sizeof(buf), "%s: collecting IQ/IF...", source);
+    } else if (ofdm_locked_) {
+        std::snprintf(buf, sizeof(buf),
+                      "%s: 10 kHz OFDM detected, SNR~%.1f dB, OFDM sync Mode B "
+                      "(%llu symbols, %zu carriers, FAC/SDC/MSC pending)",
+                      source, ofdm_snr_db_, static_cast<unsigned long long>(ofdm_symbols_),
+                      ofdm_carriers_);
     } else if (snr_db_ >= 3.0) {
         std::snprintf(buf, sizeof(buf),
                       "%s: 10 kHz OFDM detected, SNR~%.1f dB (FAC/SDC/MSC pending)",

@@ -1513,6 +1513,89 @@ void testDrmStereoFrontEnd()
           "DecoderEngine processStereo routes DRM IQ",
           engine_status.status);
 
+    // Mode B OFDM frame front-end: 12 kHz complex baseband (4x at 48 kHz),
+    // Tu=256, Tg=64, symbols with cyclic prefix and QPSK data carriers.
+    {
+        const double carrier_spacing = 12000.0 / 256.0;
+        const size_t body = 256 * 4;
+        const size_t guard = 64 * 4;
+        const size_t symbol = body + guard;
+        const size_t symbols = 12;
+        std::vector<float> ofdm_iq(symbols * symbol * 2);
+        std::vector<int> bins;
+        for (int k = -80; k <= 80; ++k) {
+            if (k != 0) bins.push_back(k);
+        }
+        uint32_t lcg = 0x12345678u;
+        auto next_phase = [&]() {
+            lcg = lcg * 1664525u + 1013904223u;
+            const uint32_t q = (lcg >> 30) & 3u;
+            return 0.25 * 3.14159265358979323846 * static_cast<double>(q) * 2.0;
+        };
+        std::vector<std::complex<double>> amps;
+        amps.reserve(bins.size());
+        for (size_t i = 0; i < bins.size(); ++i) {
+            const double ph = next_phase();
+            amps.emplace_back(std::cos(ph), std::sin(ph));
+        }
+        std::vector<std::complex<double>> body_samples(body);
+        for (size_t n = 0; n < body; ++n) {
+            std::complex<double> v(0.0, 0.0);
+            const double t = static_cast<double>(n) / 48000.0;
+            for (size_t i = 0; i < bins.size(); ++i) {
+                const double ang = 2.0 * 3.14159265358979323846 *
+                                   static_cast<double>(bins[i]) * carrier_spacing * t;
+                v += amps[i] * std::complex<double>(std::cos(ang), std::sin(ang));
+            }
+            body_samples[n] = v / std::sqrt(static_cast<double>(bins.size()));
+        }
+        for (size_t s = 0; s < symbols; ++s) {
+            // New QPSK per symbol so the cyclic prefix is the only periodic
+            // structure the synchronizer can exploit.
+            for (auto& amp : amps) {
+                const double ph = next_phase();
+                amp = std::complex<double>(std::cos(ph), std::sin(ph));
+            }
+            for (size_t n = 0; n < body; ++n) {
+                std::complex<double> v(0.0, 0.0);
+                const double t = static_cast<double>(n) / 48000.0;
+                for (size_t i = 0; i < bins.size(); ++i) {
+                    const double ang = 2.0 * 3.14159265358979323846 *
+                                       static_cast<double>(bins[i]) * carrier_spacing * t;
+                    v += amps[i] * std::complex<double>(std::cos(ang), std::sin(ang));
+                }
+                body_samples[n] = v / std::sqrt(static_cast<double>(bins.size()));
+            }
+            const size_t base = s * symbol;
+            for (size_t n = 0; n < guard; ++n) {
+                const auto& v = body_samples[body - guard + n];
+                ofdm_iq[(base + n) * 2] = static_cast<float>(v.real());
+                ofdm_iq[(base + n) * 2 + 1] = static_cast<float>(v.imag());
+            }
+            for (size_t n = 0; n < body; ++n) {
+                const auto& v = body_samples[n];
+                ofdm_iq[(base + guard + n) * 2] = static_cast<float>(v.real());
+                ofdm_iq[(base + guard + n) * 2 + 1] = static_cast<float>(v.imag());
+            }
+        }
+        decode::DrmDecoder drm_ofdm;
+        drm_ofdm.setSourceMode(decode::DrmSourceMode::IqStereo);
+        drm_ofdm.processStereo(ofdm_iq.data(), symbols * symbol, 48000);
+        check(drm_ofdm.ofdmLocked() && drm_ofdm.ofdmSymbols() >= 6 &&
+                  drm_ofdm.ofdmSnrDb() > 15.0 && drm_ofdm.ofdmCarriers() > 100 &&
+                  drm_ofdm.status().status.find("OFDM sync Mode B") != std::string::npos &&
+                  drm_ofdm.status().status.find("10 kHz OFDM detected") != std::string::npos,
+              "DRM Mode B OFDM synchronization + demod",
+              "locked=" + std::to_string(drm_ofdm.ofdmLocked()) +
+                  " symbols=" + std::to_string(drm_ofdm.ofdmSymbols()) +
+                  " snr=" + std::to_string(drm_ofdm.ofdmSnrDb()) +
+                  " carriers=" + std::to_string(drm_ofdm.ofdmCarriers()) +
+                  " status=" + drm_ofdm.status().status);
+        drm_ofdm.reset();
+        check(!drm_ofdm.ofdmLocked() && drm_ofdm.ofdmSymbols() == 0,
+              "DRM OFDM state resets");
+    }
+
     // Default processStereo mixes to mono for existing mono decoders.
     decode::CwDecoder cw;
     cw.setToneHz(700.0);

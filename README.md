@@ -179,7 +179,9 @@ requires an arm64 physical device.
   even-minute scheduler), FT8 (vendored MIT ft8_lib: STFT waterfall, Costas
   sync, LDPC/CRC decode, message parsing, 15 s UTC slot scheduler), DRM30
   stereo/IQ front-end (auto IQ vs 12 kHz low-IF, downconvert/filter, 10 kHz
-  in-band SNR/peak analysis; OFDM FAC/SDC/MSC decoding is the next stage).
+  in-band SNR/peak analysis; Mode B OFDM front-end with 48k->12k FIR
+  decimation, cyclic-prefix symbol sync, 256-pt FFT demod, carrier/SNR
+  tracking; FAC/SDC/MSC + audio decode is the next stage).
 - WAV recorder (PCM16 stereo) with mute-pause level gate (threshold dBFS,
   hold time, smoothed 150 ms detector), recorded-time timer and skipped-frame
   counters. Audio input/output/monitor preferences persist in

@@ -160,13 +160,15 @@ void ConsoleEngine::poll()
 
 bool ConsoleEngine::startAudio(const std::string& input_id, const std::string& output_id)
 {
-    stopNetAudio();
+    std::lock_guard<std::mutex> lock(audio_lifecycle_mutex_);
+    net_audio_.stop();
     audio_monitor_only_ = false;
     return audio_.start(input_id, output_id);
 }
 
 void ConsoleEngine::stopAudio()
 {
+    std::lock_guard<std::mutex> lock(audio_lifecycle_mutex_);
     audio_monitor_only_ = false;
     audio_.stop();
     audio_level_dbfs_.store(-120.0f);
@@ -174,8 +176,14 @@ void ConsoleEngine::stopAudio()
 
 bool ConsoleEngine::startNetAudio(const audio::NetAudioConfig& cfg, const std::string& output_id)
 {
-    stopNetAudio();
+    std::lock_guard<std::mutex> lock(audio_lifecycle_mutex_);
+    net_audio_.stop();
     if (cfg.mode == audio::NetAudioMode::None) {
+        if (audio_monitor_only_) {
+            audio_monitor_only_ = false;
+            audio_.stop();
+            audio_level_dbfs_.store(-120.0f);
+        }
         return true;
     }
     if (!net_audio_.start(cfg)) {
@@ -188,8 +196,14 @@ bool ConsoleEngine::startNetAudio(const audio::NetAudioConfig& cfg, const std::s
     return true;
 }
 
+void ConsoleEngine::requestStopNetAudio()
+{
+    net_audio_.requestStop();
+}
+
 void ConsoleEngine::stopNetAudio()
 {
+    std::lock_guard<std::mutex> lock(audio_lifecycle_mutex_);
     net_audio_.stop();
     if (audio_monitor_only_) {
         audio_monitor_only_ = false;

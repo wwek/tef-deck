@@ -245,6 +245,7 @@ void IqDemodulator::setSampleRate(double sample_rate)
     }
     if (std::fabs(sample_rate - cfg_.sample_rate) > 0.5) {
         cfg_.sample_rate = sample_rate;
+        cfg_ = sanitizeConfig(cfg_);
         rebuildFilterLocked();
     }
 }

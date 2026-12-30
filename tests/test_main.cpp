@@ -4767,7 +4767,13 @@ void testComplexIqEngine()
     check(std::fabs(dominantAudioFreq(out_sam) - 1000.0) < 40.0 && rmsTail(out_sam) > 0.08,
           "SAM synchronous PLL demodulator locks carrier and recovers 1000 Hz audio");
 
-    // 6. NaN / Inf safety guard.
+    // 6. NaN / Inf safety guard & P2-1 sample rate change re-clamping.
+    demod.setOffsetHz(15000.0);
+    demod.setSampleRate(8000.0);
+    check(std::fabs(demod.config().offset_hz) <= 3600.0 + 1e-6 &&
+              demod.config().bandwidth_hz <= 3200.0 + 1e-6,
+          "IqDemodulator::setSampleRate re-clamps offset_hz and bandwidth_hz within Nyquist");
+    demod.setSampleRate(kFs);
     demod.setOffsetHz(std::numeric_limits<double>::quiet_NaN());
     std::vector<float> bad_iq(256 * 2U, std::numeric_limits<float>::quiet_NaN());
     std::vector<float> out_bad(256, 1.0f);
@@ -5009,6 +5015,117 @@ void testNetAudioReceiverAndProfiles()
             check(std::fabs(got[0] - 0.5f) < 0.002f && std::fabs(got[1] - (-0.5f)) < 0.002f,
                   "RTP Push converts big-endian L16 stereo samples accurately");
         }
+    }
+
+    // 5. P2-2: parseRtpL16Packet filters non-L16 payload types (e.g., PCMU PT=0) while accepting PT=10/11/96.
+    {
+        uint8_t pkt[20] = {};
+        pkt[0] = 0x80; // V=2
+        pkt[1] = 0;    // PCMU (non-L16)
+        audio::RtpPacketView view;
+        check(!audio::parseRtpL16Packet(pkt, sizeof(pkt), &view),
+              "RTP parser rejects non-L16 payload type PT=0");
+        pkt[1] = 96;
+        check(audio::parseRtpL16Packet(pkt, sizeof(pkt), &view) && view.payload_type == 96,
+              "RTP parser accepts firmware dynamic L16 payload type PT=96");
+    }
+
+    // 6. P0-3 & P1-2: Oversized malicious WAV JUNK chunks (>64 KiB) abort cleanly without OOM,
+    //    and non-200 status line containing " 200" substring ("HTTP/1.1 404 Error 200") is rejected.
+    {
+        auto runBadHttpServer = [](const std::string& payload, std::string* out_err) {
+            int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+            int reuse = 1;
+            ::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            struct sockaddr_in addr {};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = 0;
+            ::bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+            ::listen(lfd, 2);
+            socklen_t alen = sizeof(addr);
+            ::getsockname(lfd, reinterpret_cast<struct sockaddr*>(&addr), &alen);
+            const uint16_t port = ntohs(addr.sin_port);
+
+            std::atomic<bool> stop_srv {false};
+            std::thread srv([&]() {
+                struct pollfd pfd {lfd, POLLIN, 0};
+                while (!stop_srv.load()) {
+                    if (::poll(&pfd, 1, 30) <= 0) continue;
+                    int cfd = ::accept(lfd, nullptr, nullptr);
+                    if (cfd < 0) continue;
+                    char req[512];
+                    (void)::recv(cfd, req, sizeof(req), 0);
+                    size_t off = 0;
+                    while (off < payload.size()) {
+                        const ssize_t n = ::send(cfd, payload.data() + off, payload.size() - off, 0);
+                        if (n <= 0) break;
+                        off += static_cast<size_t>(n);
+                    }
+                    ::close(cfd);
+                    break;
+                }
+            });
+
+            audio::NetAudioReceiver rx;
+            audio::NetAudioConfig cfg;
+            cfg.mode = audio::NetAudioMode::HttpPull;
+            cfg.http_url = "http://127.0.0.1:" + std::to_string(port) + "/audio";
+            cfg.reconnect_initial_ms = 2000;
+            rx.start(cfg);
+            for (int i = 0; i < 40; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                const auto st = rx.status();
+                if (!st.last_error.empty()) {
+                    *out_err = st.last_error;
+                    break;
+                }
+            }
+            rx.requestStop();
+            rx.stop();
+            stop_srv.store(true);
+            srv.join();
+            ::close(lfd);
+        };
+
+        std::string err_404;
+        runBadHttpServer("HTTP/1.1 404 Error 200\r\nContent-Length: 0\r\n\r\n", &err_404);
+        check(err_404.find("404") != std::string::npos,
+              "HTTP Pull strictly rejects non-200 status line containing '200' text");
+
+        // Build RIFF....WAVE followed by 3 x 30 KiB JUNK chunks (> 64 KiB total, no data chunk).
+        std::string wav_bomb = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n\r\n";
+        wav_bomb.append("RIFF\xFF\xFF\xFF\x00WAVE", 12);
+        for (int k = 0; k < 3; ++k) {
+            wav_bomb.append("JUNK", 4);
+            const uint32_t jsz = 30000U;
+            wav_bomb.append(reinterpret_cast<const char*>(&jsz), 4);
+            wav_bomb.append(jsz, '\0');
+        }
+        std::string err_oom;
+        runBadHttpServer(wav_bomb, &err_oom);
+        check(err_oom.find("WAV header") != std::string::npos,
+              "HTTP Pull rejects oversized malicious WAV JUNK header (>64 KiB) without OOM");
+    }
+
+    // 7. P0-1: Concurrent start()/stop() race stress test must never std::terminate.
+    {
+        audio::NetAudioReceiver rx;
+        auto worker_fn = [&]() {
+            for (int i = 0; i < 6; ++i) {
+                audio::NetAudioConfig c;
+                c.mode = audio::NetAudioMode::RtpPush;
+                c.rtp_port = 0;
+                (void)rx.start(c);
+                rx.requestStop();
+                rx.stop();
+            }
+        };
+        std::thread t1(worker_fn);
+        std::thread t2(worker_fn);
+        t1.join();
+        t2.join();
+        check(!rx.isRunning(), "Concurrent NetAudioReceiver start/stop stress completes cleanly");
     }
 #endif
 }

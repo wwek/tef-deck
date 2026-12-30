@@ -140,6 +140,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeDestroy(JNIEnv*, jobject, jlong handle
         std::lock_guard<std::mutex> lock(session->transport_mutex);
         session->transport.reset();
     }
+    session->net_audio.stop();
     session->controller.disconnect();
     {
         std::lock_guard<std::mutex> lock(session->audio_mutex);
@@ -234,6 +235,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeRequestStop(JNIEnv*, jobject, jlong ha
     AndroidSession* session = sessionFrom(handle);
     if (session != nullptr) {
         session->controller.requestStop();
+        session->net_audio.requestStop();
     }
 }
 

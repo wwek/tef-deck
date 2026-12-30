@@ -4,7 +4,9 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <memory>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -158,6 +160,120 @@ uint32_t readLe32(const uint8_t* p)
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
+// Parse HTTP/1.0 or HTTP/1.1 status line and verify exact 3-digit status code == 200.
+bool isHttp200StatusLine(const std::string& status_line)
+{
+    if (status_line.size() < 12) return false;
+    if (status_line.compare(0, 9, "HTTP/1.1 ") != 0 &&
+        status_line.compare(0, 9, "HTTP/1.0 ") != 0) {
+        return false;
+    }
+    if (status_line[9] != '2' || status_line[10] != '0' || status_line[11] != '0') {
+        return false;
+    }
+    return status_line.size() == 12 || status_line[12] == ' ' || status_line[12] == '\t';
+}
+
+// Inspect HTTP response headers line-by-line for Transfer-Encoding: chunked and Content-Type: audio/L16.
+void parseHttpResponseHeaders(const std::string& hdrs, bool* out_chunked, bool* out_be_l16)
+{
+    *out_chunked = false;
+    *out_be_l16 = false;
+    size_t pos = 0;
+    bool first_line = true;
+    while (pos < hdrs.size()) {
+        size_t eol = hdrs.find("\r\n", pos);
+        if (eol == std::string::npos) eol = hdrs.size();
+        const std::string line = hdrs.substr(pos, eol - pos);
+        pos = (eol + 2 <= hdrs.size()) ? (eol + 2) : hdrs.size();
+        if (first_line) {
+            first_line = false;
+            continue;
+        }
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string name = toLowerAscii(trimAscii(line.substr(0, colon)));
+        const std::string val = toLowerAscii(trimAscii(line.substr(colon + 1)));
+        if (name == "transfer-encoding" && val.find("chunked") != std::string::npos) {
+            *out_chunked = true;
+        } else if (name == "content-type" && val.find("audio/l16") != std::string::npos) {
+            *out_be_l16 = true;
+        }
+    }
+}
+
+// Interruptible DNS resolution: numeric IPv4/IPv6 resolve synchronously via AI_NUMERICHOST;
+// hostnames run on a detached helper thread owning a ref-counted result block (0 UAF, 0 leak).
+bool resolveAddressInterruptible(const std::string& host, const std::string& port_str,
+                                 int timeout_ms, const std::atomic<bool>& stop_flag,
+                                 struct addrinfo** out_res)
+{
+    *out_res = nullptr;
+
+    // Fast path: numeric IP literals never hit DNS and never block.
+    struct addrinfo num_hints {};
+    num_hints.ai_family = AF_UNSPEC;
+    num_hints.ai_socktype = SOCK_STREAM;
+    num_hints.ai_flags = AI_NUMERICHOST;
+    if (::getaddrinfo(host.c_str(), port_str.c_str(), &num_hints, out_res) == 0 &&
+        *out_res != nullptr) {
+        return true;
+    }
+    *out_res = nullptr;
+
+    struct DnsState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        bool abandoned = false;
+        int rc = EAI_FAIL;
+        struct addrinfo* res = nullptr;
+    };
+    auto st = std::make_shared<DnsState>();
+    std::thread([st, host, port_str]() {
+        struct addrinfo hints {};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo* local_res = nullptr;
+        const int rc = ::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &local_res);
+        std::unique_lock<std::mutex> lock(st->mutex);
+        if (st->abandoned) {
+            lock.unlock();
+            if (local_res != nullptr) {
+                ::freeaddrinfo(local_res);
+            }
+            return;
+        }
+        st->rc = rc;
+        st->res = local_res;
+        st->done = true;
+        st->cv.notify_one();
+    }).detach();
+
+    const int budget = std::max(500, timeout_ms);
+    int waited = 0;
+    std::unique_lock<std::mutex> lock(st->mutex);
+    while (!st->done && !stop_flag.load() && waited < budget) {
+        const int step = std::min(50, budget - waited);
+        st->cv.wait_for(lock, std::chrono::milliseconds(step), [&]() { return st->done; });
+        waited += step;
+    }
+    if (!st->done) {
+        st->abandoned = true;
+        return false;
+    }
+    if (st->rc != 0 || st->res == nullptr) {
+        if (st->res != nullptr) {
+            ::freeaddrinfo(st->res);
+            st->res = nullptr;
+        }
+        return false;
+    }
+    *out_res = st->res;
+    st->res = nullptr;
+    return true;
+}
+
 // Incremental HTTP/1.1 Transfer-Encoding: chunked decoder.
 class ChunkedDecoder {
 public:
@@ -230,9 +346,12 @@ private:
     std::vector<uint8_t> buf_;
 };
 
-// Streaming WAV header sniffer + raw PCM16 frame converter.
+// Streaming WAV header sniffer (bounded at 64 KiB total header bytes to prevent OOM)
+// + raw PCM16 frame converter.
 class PcmStreamParser {
 public:
+    static constexpr size_t kMaxWavHeaderBytes = 65536U;
+
     explicit PcmStreamParser(bool default_big_endian)
         : big_endian_(default_big_endian)
     {
@@ -241,16 +360,17 @@ public:
     uint32_t sampleRate() const { return sample_rate_; }
     uint32_t channels() const { return channels_; }
 
-    void feed(const uint8_t* data, size_t len, std::vector<float>* out_stereo)
+    // Returns false if a malformed/oversized WAV header exceeds kMaxWavHeaderBytes.
+    bool feed(const uint8_t* data, size_t len, std::vector<float>* out_stereo)
     {
-        if (len == 0) return;
+        if (len == 0) return true;
         raw_.insert(raw_.end(), data, data + len);
 
         if (!header_resolved_) {
-            if (raw_.size() < 12) return;
+            if (raw_.size() < 12) return true;
             if (std::memcmp(raw_.data(), "RIFF", 4) == 0 &&
                 std::memcmp(raw_.data() + 8, "WAVE", 4) == 0) {
-                // Parse WAV chunks until "data".
+                // Parse WAV chunks until "data", strictly bounding total header bytes.
                 size_t pos = 12;
                 while (pos + 8 <= raw_.size()) {
                     const uint8_t* ch_id = raw_.data() + pos;
@@ -261,14 +381,14 @@ public:
                         header_resolved_ = true;
                         break;
                     }
-                    if (ch_sz > 65536U) {
-                        // Unreasonable header chunk size; abort WAV sniff and treat as raw PCM.
-                        header_resolved_ = true;
-                        break;
+                    if (ch_sz > kMaxWavHeaderBytes ||
+                        pos + 8 + static_cast<size_t>(ch_sz) + (ch_sz & 1U) > kMaxWavHeaderBytes) {
+                        raw_.clear();
+                        return false;
                     }
                     const size_t next_pos = pos + 8 + static_cast<size_t>(ch_sz) + (ch_sz & 1U);
                     if (next_pos > raw_.size()) {
-                        return; // Wait for rest of WAV header chunk.
+                        return raw_.size() <= kMaxWavHeaderBytes;
                     }
                     if (std::memcmp(ch_id, "fmt ", 4) == 0 && ch_sz >= 16) {
                         const uint16_t audio_fmt = readLe16(raw_.data() + pos + 8);
@@ -283,7 +403,13 @@ public:
                     }
                     pos = next_pos;
                 }
-                if (!header_resolved_) return;
+                if (!header_resolved_) {
+                    if (raw_.size() > kMaxWavHeaderBytes) {
+                        raw_.clear();
+                        return false;
+                    }
+                    return true;
+                }
             } else {
                 header_resolved_ = true;
             }
@@ -291,7 +417,7 @@ public:
 
         const size_t frame_bytes = static_cast<size_t>(channels_) * 2U;
         const size_t frames = raw_.size() / frame_bytes;
-        if (frames == 0) return;
+        if (frames == 0) return true;
 
         out_stereo->reserve(out_stereo->size() + frames * 2U);
         const uint8_t* p = raw_.data();
@@ -312,6 +438,7 @@ public:
             p += frame_bytes;
         }
         raw_.erase(raw_.begin(), raw_.begin() + static_cast<long>(frames * frame_bytes));
+        return true;
     }
 
 private:
@@ -508,7 +635,12 @@ bool parseRtpL16Packet(const uint8_t* data, size_t len, RtpPacketView* out)
     if (end <= offset) {
         return false;
     }
+    // Accept only standard L16 payload types (PT=10 stereo, PT=11 mono) and dynamic
+    // RTP payload types (96..127, matching firmware net_audio PT=96 48 kHz stereo L16).
     const uint8_t pt = data[1] & 0x7FU;
+    if (pt != 10 && pt != 11 && pt < 96) {
+        return false;
+    }
     const size_t payload_bytes = end - offset;
     const size_t sample_align = (pt == 11) ? 2U : 4U;
     if (payload_bytes < sample_align) {
@@ -601,26 +733,52 @@ void NetAudioReceiver::pushStereoFrames(const float* interleaved, size_t frames)
     status_.buffered_frames = jitter_pcm_.size() / 2U;
 }
 
+void NetAudioReceiver::requestStop()
+{
+    stop_requested_.store(true);
+    wakeupActiveSocket();
+}
+
+void NetAudioReceiver::stopLocked()
+{
+    stop_requested_.store(true);
+    wakeupActiveSocket();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    running_.store(false);
+    setActiveSocket(static_cast<intptr_t>(kInvalidSock));
+    std::lock_guard<std::mutex> dlock(data_mutex_);
+    status_.running = false;
+    status_.connected = false;
+    status_.bound_rtp_port = 0;
+    jitter_pcm_.clear();
+    status_.buffered_frames = 0;
+}
+
 bool NetAudioReceiver::start(const NetAudioConfig& config)
 {
-    stop();
+    ParsedAudioUrl parsed_url;
+    std::string url_err;
+    if (config.mode == NetAudioMode::HttpPull &&
+        !parseSafeHttpAudioUrl(config.http_url, &parsed_url, &url_err)) {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        stopLocked();
+        std::lock_guard<std::mutex> dlock(data_mutex_);
+        status_ = NetAudioStatus {};
+        status_.mode = config.mode;
+        status_.last_error = url_err;
+        return false;
+    }
+
+    // Hold lifecycle_mutex_ continuously across stopLocked() -> thread launch so
+    // concurrent start() calls can never overwrite a joinable worker_.
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    stopLocked();
     if (config.mode == NetAudioMode::None) {
         return true;
     }
 
-    ParsedAudioUrl parsed_url;
-    if (config.mode == NetAudioMode::HttpPull) {
-        std::string url_err;
-        if (!parseSafeHttpAudioUrl(config.http_url, &parsed_url, &url_err)) {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            status_ = NetAudioStatus {};
-            status_.mode = config.mode;
-            status_.last_error = url_err;
-            return false;
-        }
-    }
-
-    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     {
         std::lock_guard<std::mutex> dlock(data_mutex_);
         jitter_pcm_.clear();
@@ -650,19 +808,7 @@ bool NetAudioReceiver::start(const NetAudioConfig& config)
 void NetAudioReceiver::stop()
 {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
-    stop_requested_.store(true);
-    wakeupActiveSocket();
-    if (worker_.joinable()) {
-        worker_.join();
-    }
-    running_.store(false);
-    setActiveSocket(static_cast<intptr_t>(kInvalidSock));
-    std::lock_guard<std::mutex> dlock(data_mutex_);
-    status_.running = false;
-    status_.connected = false;
-    status_.bound_rtp_port = 0;
-    jitter_pcm_.clear();
-    status_.buffered_frames = 0;
+    stopLocked();
 }
 
 bool NetAudioReceiver::isRunning() const
@@ -694,14 +840,11 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
         NativeSocket sock = kInvalidSock;
         std::string connect_err;
 
-        struct addrinfo hints {};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
         struct addrinfo* res = nullptr;
         const std::string port_str = std::to_string(url.port);
-        const int gai = ::getaddrinfo(url.host.c_str(), port_str.c_str(), &hints, &res);
-        if (gai != 0 || res == nullptr) {
-            connect_err = "DNS lookup failed for " + url.host;
+        if (!resolveAddressInterruptible(url.host, port_str, cfg.connect_timeout_ms,
+                                         stop_requested_, &res)) {
+            connect_err = "DNS lookup failed or timed out for " + url.host;
         } else {
             for (struct addrinfo* ai = res; ai != nullptr && !stop_requested_.load(); ai = ai->ai_next) {
                 NativeSocket cand = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -759,7 +902,7 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
             continue;
         }
 
-        // Send HTTP/1.1 GET request.
+        // Send HTTP/1.1 GET request with bounded timeout.
         std::string host_hdr = (url.host.find(':') != std::string::npos)
                                    ? ("[" + url.host + "]")
                                    : url.host;
@@ -774,7 +917,18 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
 
         size_t sent = 0;
         bool write_ok = true;
+        const int send_budget_ms = std::max(500, cfg.connect_timeout_ms);
+        const auto send_start = std::chrono::steady_clock::now();
         while (sent < req.size() && !stop_requested_.load()) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - send_start)
+                                        .count();
+            if (elapsed_ms >= send_budget_ms) {
+                write_ok = false;
+                std::lock_guard<std::mutex> lock(data_mutex_);
+                status_.last_error = "HTTP audio request send timed out";
+                break;
+            }
             const int pr = pollSock(sock, false, true, 150);
             if (pr < 0) {
                 write_ok = false;
@@ -802,6 +956,24 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
             std::vector<uint8_t> decoded_bytes;
             std::vector<float> stereo_out;
             uint8_t recv_buf[4096];
+
+            auto feedPcmChecked = [&](const uint8_t* ptr, size_t len) -> bool {
+                stereo_out.clear();
+                if (!pcm_parser->feed(ptr, len, &stereo_out)) {
+                    std::lock_guard<std::mutex> lock(data_mutex_);
+                    status_.last_error = "Malformed or oversized WAV header (>64 KiB)";
+                    return false;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(data_mutex_);
+                    status_.sample_rate = pcm_parser->sampleRate();
+                    status_.channels = pcm_parser->channels();
+                }
+                if (!stereo_out.empty()) {
+                    pushStereoFrames(stereo_out.data(), stereo_out.size() / 2U);
+                }
+                return true;
+            };
 
             while (!stop_requested_.load()) {
                 const int pr = pollSock(sock, true, false, 150);
@@ -833,15 +1005,12 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
                     const size_t first_eol = hdrs.find("\r\n");
                     const std::string status_line =
                         (first_eol == std::string::npos) ? hdrs : hdrs.substr(0, first_eol);
-                    if (status_line.find(" 200") == std::string::npos) {
+                    if (!isHttp200StatusLine(status_line)) {
                         std::lock_guard<std::mutex> lock(data_mutex_);
                         status_.last_error = "HTTP audio rejected: " + status_line;
                         break;
                     }
-                    const std::string hdrs_low = toLowerAscii(hdrs);
-                    is_chunked = (hdrs_low.find("transfer-encoding:") != std::string::npos &&
-                                  hdrs_low.find("chunked") != std::string::npos);
-                    big_endian_pcm = (hdrs_low.find("audio/l16") != std::string::npos);
+                    parseHttpResponseHeaders(hdrs, &is_chunked, &big_endian_pcm);
                     if (is_chunked) {
                         chunked = std::make_unique<ChunkedDecoder>();
                     }
@@ -863,18 +1032,12 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
                                 reinterpret_cast<const uint8_t*>(rem.data()), rem.size(),
                                 &decoded_bytes);
                             if (r == ChunkedDecoder::Result::Error) break;
-                            stereo_out.clear();
-                            pcm_parser->feed(decoded_bytes.data(), decoded_bytes.size(), &stereo_out);
-                            if (!stereo_out.empty()) {
-                                pushStereoFrames(stereo_out.data(), stereo_out.size() / 2U);
-                            }
+                            if (!feedPcmChecked(decoded_bytes.data(), decoded_bytes.size())) break;
                             if (r == ChunkedDecoder::Result::Eof) break;
                         } else {
-                            stereo_out.clear();
-                            pcm_parser->feed(reinterpret_cast<const uint8_t*>(rem.data()),
-                                             rem.size(), &stereo_out);
-                            if (!stereo_out.empty()) {
-                                pushStereoFrames(stereo_out.data(), stereo_out.size() / 2U);
+                            if (!feedPcmChecked(reinterpret_cast<const uint8_t*>(rem.data()),
+                                                rem.size())) {
+                                break;
                             }
                         }
                     }
@@ -887,23 +1050,17 @@ void NetAudioReceiver::runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url)
                     std::lock_guard<std::mutex> lock(data_mutex_);
                     status_.packets_received++;
                 }
-                stereo_out.clear();
                 if (is_chunked) {
                     decoded_bytes.clear();
                     const auto r = chunked->feed(payload, payload_len, &decoded_bytes);
                     if (r == ChunkedDecoder::Result::Error) break;
-                    if (!decoded_bytes.empty()) {
-                        pcm_parser->feed(decoded_bytes.data(), decoded_bytes.size(), &stereo_out);
-                    }
-                    if (!stereo_out.empty()) {
-                        pushStereoFrames(stereo_out.data(), stereo_out.size() / 2U);
+                    if (!decoded_bytes.empty() &&
+                        !feedPcmChecked(decoded_bytes.data(), decoded_bytes.size())) {
+                        break;
                     }
                     if (r == ChunkedDecoder::Result::Eof) break;
                 } else {
-                    pcm_parser->feed(payload, payload_len, &stereo_out);
-                    if (!stereo_out.empty()) {
-                        pushStereoFrames(stereo_out.data(), stereo_out.size() / 2U);
-                    }
+                    if (!feedPcmChecked(payload, payload_len)) break;
                 }
             }
         }

@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -85,6 +86,8 @@ class TefSessionService : Service() {
 
     @Volatile
     private var netAudioRunning: Boolean = false
+
+    private val netAudioGen = AtomicLong(0L)
 
     @Volatile
     private var netAudioPumpThread: Thread? = null
@@ -185,7 +188,7 @@ class TefSessionService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Foreground service timeout reached (type=$fgsType); stopping session safely")
         statusMessage = getString(R.string.status_session_stopped)
-        stopAudioInternal()
+        stopAudioNonBlocking(enqueueNativeStop = true)
         usbSession?.stop()
         usbSession = null
         tcpActive = false
@@ -201,15 +204,15 @@ class TefSessionService : Service() {
     override fun onDestroy() {
         destroying.set(true)
         unregisterNetworkCallback()
-        stopAudioInternal()
+        stopAudioNonBlocking(enqueueNativeStop = false)
         usbSession?.stop()
         usbSession = null
         tcpActive = false
         tcpSawNonIdlePhase = false
         tcpLabel = ""
 
-        // Non-blocking stop signal: wakes any poll()/read() inside connExecutor without
-        // racing RadioController::disconnect() or blocking main thread on join()/DNS.
+        // Non-blocking stop signal: wakes any poll()/read()/DNS inside connExecutor without
+        // racing RadioController::disconnect() / NetAudioReceiver::stop() or blocking main thread.
         val hForStop = handleRwLock.read { handle }
         if (hForStop != 0L) {
             try {
@@ -465,67 +468,95 @@ class TefSessionService : Service() {
             statusMessage = getString(R.string.status_native_unavailable)
             return false
         }
-        stopNetAudioInternal()
+        signalStopNetAudioNonBlocking()
         if (mode <= 0) {
+            submitConnTask {
+                withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+                postRefreshForeground()
+            }
             refreshForegroundState()
             return true
         }
-        // Stop local mic capture when switching to companion network audio stream.
+        // Stop local mic capture before switching to companion network audio so both sources never mix.
         audioCapture?.stop()
         audioCapture = null
-        val ok = withHandle(false) { hh ->
-            NativeBridge.nativeStartNetAudio(hh, mode, httpUrl, rtpPort.coerceIn(1, 65535))
-        }
-        if (!ok) {
-            statusMessage = "Network audio start failed"
-            refreshForegroundState()
-            return false
-        }
+        val myGen = netAudioGen.incrementAndGet()
         netAudioRunning = true
-        if (audioMonitor == null) {
-            val monitor = AudioMonitor(h)
-            if (monitor.start()) {
-                audioMonitor = monitor
+        val clampedPort = rtpPort.coerceIn(1, 65535)
+        submitConnTask {
+            if (netAudioGen.get() != myGen || destroying.get()) {
+                return@submitConnTask
             }
-        }
-        val pump = Thread({
-            while (netAudioRunning && !destroying.get()) {
-                val frames = withHandle(0) { hh -> NativeBridge.nativePumpNetAudio(hh) }
-                if (frames <= 0) {
-                    try {
-                        Thread.sleep(10L)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
+            val ok = withHandle(false) { hh ->
+                NativeBridge.nativeStartNetAudio(hh, mode, httpUrl, clampedPort)
+            }
+            if (!ok) {
+                if (netAudioGen.get() == myGen) {
+                    netAudioRunning = false
+                    statusMessage = "Network audio start failed"
+                    postRefreshForeground()
+                }
+                return@submitConnTask
+            }
+            if (netAudioGen.get() != myGen || destroying.get()) {
+                withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+                return@submitConnTask
+            }
+            val activeHandle = handleRwLock.read { handle }
+            if (activeHandle != 0L && audioMonitor == null) {
+                val monitor = AudioMonitor(activeHandle)
+                if (monitor.start()) {
+                    audioMonitor = monitor
                 }
             }
-        }, "TefNetAudioPump").apply { isDaemon = true }
-        netAudioPumpThread = pump
-        pump.start()
+            val pump = Thread({
+                while (netAudioGen.get() == myGen && !destroying.get()) {
+                    val frames = withHandle(0) { hh -> NativeBridge.nativePumpNetAudio(hh) }
+                    if (frames <= 0) {
+                        try {
+                            Thread.sleep(10L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            }, "TefNetAudioPump").apply { isDaemon = true }
+            netAudioPumpThread = pump
+            pump.start()
+            postRefreshForeground()
+        }
         refreshForegroundState()
         return true
     }
 
     fun stopNetAudio() {
-        stopNetAudioInternal()
-        refreshForegroundState()
-    }
-
-    private fun stopNetAudioInternal() {
-        netAudioRunning = false
-        netAudioPumpThread?.interrupt()
-        try {
-            netAudioPumpThread?.join(400L)
-        } catch (_: InterruptedException) {
-        }
-        netAudioPumpThread = null
-        withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+        signalStopNetAudioNonBlocking()
         if (audioCapture == null) {
             if (recordingFile != null) {
                 stopRecording()
             }
             audioMonitor?.stop()
             audioMonitor = null
+        }
+        submitConnTask {
+            withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+            postRefreshForeground()
+        }
+        refreshForegroundState()
+    }
+
+    // Non-blocking stop signal safe on main thread: never joins threads or blocks on DNS/socket teardown.
+    private fun signalStopNetAudioNonBlocking() {
+        netAudioGen.incrementAndGet()
+        netAudioRunning = false
+        netAudioPumpThread?.interrupt()
+        netAudioPumpThread = null
+        val h = handleRwLock.read { handle }
+        if (h != 0L) {
+            try {
+                NativeBridge.nativeRequestStop(h)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -536,6 +567,13 @@ class TefSessionService : Service() {
             return false
         }
         if (audioCapture != null) return true
+        // Always stop companion network audio before starting local capture to prevent dual-source mixing.
+        if (netAudioRunning || netAudioPumpThread != null) {
+            signalStopNetAudioNonBlocking()
+            submitConnTask {
+                withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+            }
+        }
         val capture = AudioCapture(h)
         if (!capture.start()) {
             statusMessage = getString(R.string.status_audio_capture_failed)
@@ -912,8 +950,8 @@ class TefSessionService : Service() {
         }
     }
 
-    private fun stopAudioInternal() {
-        stopNetAudioInternal()
+    private fun stopAudioNonBlocking(enqueueNativeStop: Boolean) {
+        signalStopNetAudioNonBlocking()
         if (recordingFile != null) {
             stopRecording()
         }
@@ -921,6 +959,15 @@ class TefSessionService : Service() {
         audioMonitor = null
         audioCapture?.stop()
         audioCapture = null
+        if (enqueueNativeStop) {
+            submitConnTask {
+                withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+            }
+        }
+    }
+
+    private fun stopAudioInternal() {
+        stopAudioNonBlocking(enqueueNativeStop = true)
     }
 
     private fun acquireWakeLock() {

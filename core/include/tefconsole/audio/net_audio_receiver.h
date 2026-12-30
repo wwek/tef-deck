@@ -92,6 +92,8 @@ public:
     NetAudioReceiver& operator=(const NetAudioReceiver&) = delete;
 
     bool start(const NetAudioConfig& config);
+    // Non-blocking wakeup signal for UI/onDestroy teardown (never blocks on join or DNS).
+    void requestStop();
     void stop();
     bool isRunning() const;
 
@@ -100,6 +102,7 @@ public:
     NetAudioStatus status() const;
 
 private:
+    void stopLocked();
     void runHttpPullLoop(NetAudioConfig cfg, ParsedAudioUrl url);
     void runRtpPushLoop(NetAudioConfig cfg);
     void pushStereoFrames(const float* interleaved, size_t frames);

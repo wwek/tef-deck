@@ -56,6 +56,7 @@ public:
     bool startAudio(const std::string& input_id = "", const std::string& output_id = "");
     void stopAudio();
     bool startNetAudio(const audio::NetAudioConfig& cfg, const std::string& output_id = "");
+    void requestStopNetAudio();
     void stopNetAudio();
     bool isNetAudioRunning() const { return net_audio_.isRunning(); }
     bool startRecording(const std::string& path,
@@ -70,6 +71,7 @@ private:
     void syncDecodedTelemetry();
 
     RadioController radio_;
+    std::mutex audio_lifecycle_mutex_;
     audio::AudioEngine audio_;
     audio::NetAudioReceiver net_audio_;
     bool audio_monitor_only_ = false;

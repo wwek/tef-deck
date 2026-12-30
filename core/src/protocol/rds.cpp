@@ -36,7 +36,7 @@ std::string trimWhitespace(std::string s)
 // Convert Modified Julian Date (MJD) to Gregorian calendar date (IEC 62106 Annex G).
 bool mjdToYmd(int mjd, int* year, int* month, int* day)
 {
-    if (mjd < 40587 || mjd > 100000) { // 1970-01-01 .. ~2132
+    if (mjd < 40586 || mjd > 100001) { // 1969-12-31 .. ~2132 (1-day padding for timezone wrap)
         return false;
     }
     const int y_prime = static_cast<int>((static_cast<double>(mjd) - 15078.2) / 365.25);
@@ -498,7 +498,9 @@ RdsChanges RdsDecoder::group(const RdsGroup& grp)
                     ++local_mjd;
                 }
                 int ly = y, lm = m, ld = day;
-                (void)mjdToYmd(local_mjd, &ly, &lm, &ld);
+                if (!mjdToYmd(local_mjd, &ly, &lm, &ld)) {
+                    break;
+                }
                 const int lh = total_min / 60;
                 const int lmin = total_min % 60;
                 const int abs_off = std::abs(off_min);

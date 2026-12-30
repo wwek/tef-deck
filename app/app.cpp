@@ -920,7 +920,9 @@ void DesktopApp::shutdown()
         update_thread_.detach();
     }
     engine_.radio().requestStop();
+    engine_.requestStopNetAudio();
     stopConnWorker();
+    engine_.stopNetAudio();
     engine_.radio().disconnect();
     if (gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {
         if (image_texture_ != 0) {
@@ -1193,13 +1195,16 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
         acfg.rtp_port = static_cast<uint16_t>(std::clamp(net_audio_rtp_port_, 1, 65535));
         const std::string out_id =
             outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
-        if (!engine_.startNetAudio(acfg, out_id)) {
-            audio_error_ = engine_.netAudio().status().last_error;
-        } else {
-            audio_error_.clear();
-        }
+        audio_error_.clear();
+        engine_.requestStopNetAudio();
+        enqueueConnTask([this, acfg, out_id]() {
+            (void)engine_.startNetAudio(acfg, out_id);
+        });
     } else if (engine_.isNetAudioRunning()) {
-        engine_.stopNetAudio();
+        engine_.requestStopNetAudio();
+        enqueueConnTask([this]() {
+            engine_.stopNetAudio();
+        });
     }
 }
 
@@ -2850,19 +2855,25 @@ void DesktopApp::drawSpectrumTab()
                     cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
                     const std::string out_id =
                         outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
-                    if (!engine_.startNetAudio(cfg, out_id)) {
-                        audio_error_ = engine_.netAudio().status().last_error;
-                    } else {
-                        audio_error_.clear();
-                    }
+                    audio_error_.clear();
+                    engine_.requestStopNetAudio();
+                    enqueueConnTask([this, cfg, out_id]() {
+                        (void)engine_.startNetAudio(cfg, out_id);
+                    });
                 }
             } else {
                 if (ImGui::Button(tr("Stop Net Audio", "停止网络音频"))) {
-                    engine_.stopNetAudio();
+                    engine_.requestStopNetAudio();
+                    enqueueConnTask([this]() {
+                        engine_.stopNetAudio();
+                    });
                 }
             }
         } else if (mode_changed && na_stat.running) {
-            engine_.stopNetAudio();
+            engine_.requestStopNetAudio();
+            enqueueConnTask([this]() {
+                engine_.stopNetAudio();
+            });
         }
         if (na_stat.running || !na_stat.last_error.empty()) {
             ImGui::SameLine(0, 8);

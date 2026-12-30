@@ -307,5 +307,14 @@
   PRBS-scrambles, 16-QAM encodes, bit-interleaves and cell-interleaves three
   multiplex frames and verifies all three decoded logical frames bit-exact.
   Desktop ctest 2/2 pass; Android debug/release builds + APK smoke pass.
-  Next: DRM30 MSC 16-QAM level 1, UEP, 64-QAM + AAC/HE-AAC; Phase 6 hardware
+  Next: DRM30 MSC 16-QAM UEP, 64-QAM + AAC/HE-AAC; Phase 6 hardware
   validation still requires human device testing.
+- 2026-12-30 slot 39: DRM30 Mode B MSC 16-QAM EEP level-1 logical-frame
+  decode: generalized two-level Viterbi to rates 1/3, 1/2, 2/3, 3/4 with
+  tail rp 0/1/2 (B2 at tail positions 0/3 for rp=2), parse SDC entity
+  type-0 stream part A/B byte lengths to confirm EEP (part A=0), decode
+  level 1 (R0=1/2 -> 2331 bits, R1=3/4 -> 3495 bits, 5826 logical bits)
+  with 4674-bit deinterleavers, expose `protection_level` in `DrmMscInfo`;
+  extended synthetic test with fourth super frame verifying level-1
+  logical frames bit-exact and flush tail handling. Desktop ctest 2/2 pass;
+  Android debug/release builds + APK smoke pass.

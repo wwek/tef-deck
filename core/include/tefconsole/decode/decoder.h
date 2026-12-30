@@ -763,6 +763,8 @@ struct DrmSdcInfo {
     bool has_multiplex_description = false;
     int protection_a = 0;
     int protection_b = 0;
+    int part_a_bytes = 0;
+    int part_b_bytes = 0;
     uint64_t blocks_decoded = 0;
     uint64_t crc_errors = 0;
 };
@@ -774,6 +776,7 @@ struct DrmMscInfo {
     std::vector<std::vector<std::complex<float>>> frames;
     std::vector<std::vector<uint8_t>> logical_bits;
     uint64_t logical_frames_decoded = 0;
+    int protection_level = -1;
 };
 
 // DRM30 front-end on stereo/IQ input: auto-detects L=I/R=Q complex IQ vs

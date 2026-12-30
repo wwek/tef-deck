@@ -41,7 +41,7 @@ Rules:
 | `core/include/tefconsole/engine/` | `controller.h`, `console_engine.h` |
 | `core/include/tefconsole/dsp/` | `spectrum.h` (FFT + spectrum + waterfall) |
 | `core/include/tefconsole/audio/` | `audio_engine.h`, `recorder.h` |
-| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8 implemented; DRM30 Mode B OFDM + FAC + SDC (4/16-QAM) + MSC cell deinterleaver + 16-QAM EEP level-0 logical frames implemented, remaining MSC/64-QAM + AAC planned) |
+| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8 implemented; DRM30 Mode B OFDM + FAC + SDC (4/16-QAM) + MSC cell deinterleaver + 16-QAM EEP level-0/1 logical frames implemented, remaining UEP/64-QAM + AAC planned) |
 | `core/src/<folder>/` | matching implementation files |
 | `app/` | desktop entrypoint and ImGui UI |
 | `android/app/src/main/java/cn/tefconsole/app/` | Compose Activity, USB and AudioRecord bridges |

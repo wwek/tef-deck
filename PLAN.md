@@ -116,7 +116,14 @@ Work rules for each nightly slot:
       `logical_frames_decoded` in `DrmMscInfo`; synthetic transmitter test
       encodes 3 multiplex frames with PRBS + 16-QAM mapping + cell
       interleaver and verifies all 3 decoded logical frames bit-exact.
-- [ ] TODO: DRM30 full decoder — MSC 16-QAM level 1, UEP part A/B, 64-QAM
+- [x] DRM30 Mode B MSC 16-QAM EEP protection level 1 logical-frame decode:
+      generalized two-level Viterbi to rates 1/3, 1/2, 2/3, 3/4 with
+      tail-puncturing rp 0/1/2 (B2 at tail positions 0/3 for rp=2), SDC
+      entity type-0 part A/B byte-length parsing to confirm EEP (part A=0),
+      level-1 parameters R0=1/2 (2331 bits) + R1=3/4 (3495 bits) = 5826
+      logical bits, expose `protection_level` in `DrmMscInfo`; synthetic
+      fourth super frame verifies level-1 decode bit-exact.
+- [ ] TODO: DRM30 full decoder — MSC 16-QAM UEP part A/B, 64-QAM
       multilevel demapping/Viterbi (cell -> soft bits -> logical frames),
       and AAC/HE-AAC audio decode on the Mode B OFDM/FAC/SDC front-end
       (needs ETSI ES 201 980 tables and a permissive AAC/HE-AAC decoder or

@@ -4374,8 +4374,8 @@ bool drmViterbiRateHalf(const std::vector<float>& llr, int data_bits, uint8_t* o
     return true;
 }
 
-bool drmViterbiTwoLevel(const std::vector<float>& llr, int data_bits, bool one_third,
-                        bool tail_b2, uint8_t* out_bits)
+bool drmViterbiTwoLevel(const std::vector<float>& llr, int data_bits, int rate_mode,
+                        int tail_rp, uint8_t* out_bits)
 {
     const int steps = data_bits + 6;
     constexpr int states = 64;
@@ -4403,15 +4403,34 @@ bool drmViterbiTwoLevel(const std::vector<float>& llr, int data_bits, bool one_t
         bool has1 = false;
         bool has2 = false;
         if (i < data_bits) {
-            if (one_third) {
+            if (rate_mode == 0) { // 1/3
                 if (r + 3 > llr.size()) return false;
                 l0 = llr[r];
                 l1 = llr[r + 1];
                 l2 = llr[r + 2];
                 r += 3;
                 has0 = has1 = has2 = true;
-            } else {
+            } else if (rate_mode == 1) { // 1/2
+                if (r + 2 > llr.size()) return false;
+                l0 = llr[r];
+                l1 = llr[r + 1];
+                r += 2;
+                has0 = has1 = true;
+            } else if (rate_mode == 2) { // 2/3
                 if (i % 2 == 0) {
+                    if (r + 2 > llr.size()) return false;
+                    l0 = llr[r];
+                    l1 = llr[r + 1];
+                    r += 2;
+                    has0 = has1 = true;
+                } else {
+                    if (r + 1 > llr.size()) return false;
+                    l0 = llr[r];
+                    ++r;
+                    has0 = true;
+                }
+            } else { // 3/4
+                if (i % 3 == 0) {
                     if (r + 2 > llr.size()) return false;
                     l0 = llr[r];
                     l1 = llr[r + 1];
@@ -4431,7 +4450,9 @@ bool drmViterbiTwoLevel(const std::vector<float>& llr, int data_bits, bool one_t
             l1 = llr[r + 1];
             r += 2;
             has0 = has1 = true;
-            if (tail_b2 && (k == 0 || k == 3)) {
+            const bool b2 = (tail_rp == 1 && k == 0) ||
+                            (tail_rp == 2 && (k == 0 || k == 3));
+            if (b2) {
                 if (r + 1 > llr.size()) return false;
                 l2 = llr[r];
                 ++r;
@@ -4553,11 +4574,16 @@ void drmParseSdcEntities(const uint8_t* data_bits, int data_bit_count,
 }
 
 bool drmDecodeMsc16QamEep(const std::vector<std::complex<float>>& cells,
-                          std::vector<uint8_t>* out_bits)
+                          int protection_level, std::vector<uint8_t>* out_bits)
 {
-    if (cells.size() != 2337) {
+    if (cells.size() != 2337 || (protection_level != 0 && protection_level != 1)) {
         return false;
     }
+    const int data0 = protection_level == 0 ? 1554 : 2331;
+    const int data1 = protection_level == 0 ? 3108 : 3495;
+    const int rate0 = protection_level == 0 ? 0 : 1; // 1/3 or 1/2
+    const int rate1 = protection_level == 0 ? 2 : 3; // 2/3 or 3/4
+    const int total_bits = data0 + data1;
     std::vector<float> inter0(4674, 0.0f);
     std::vector<float> inter1(4674, 0.0f);
     const double a = 1.0 / std::sqrt(10.0);
@@ -4609,19 +4635,23 @@ bool drmDecodeMsc16QamEep(const std::vector<std::complex<float>>& cells,
         v0[static_cast<size_t>(perm0[i])] = inter0[i];
         v1[static_cast<size_t>(perm1[i])] = inter1[i];
     }
-    std::vector<uint8_t> l0(1554, 0);
-    std::vector<uint8_t> l1(3108, 0);
-    if (!drmViterbiTwoLevel(v0, 1554, true, false, l0.data()) ||
-        !drmViterbiTwoLevel(v1, 3108, false, false, l1.data())) {
+    std::vector<uint8_t> l0(static_cast<size_t>(data0), 0);
+    std::vector<uint8_t> l1(static_cast<size_t>(data1), 0);
+    const int tail0 = protection_level == 0 ? 0 : 0;
+    const int tail1 = protection_level == 0 ? 0 : 2;
+    if (!drmViterbiTwoLevel(v0, data0, rate0, tail0, l0.data()) ||
+        !drmViterbiTwoLevel(v1, data1, rate1, tail1, l1.data())) {
         return false;
     }
     uint16_t prbs = 0x1FF;
-    out_bits->assign(4662, 0);
-    for (size_t i = 0; i < 1554; ++i) {
-        (*out_bits)[i] = static_cast<uint8_t>(l0[i] ^ drmNextPrbsBit(prbs));
+    out_bits->assign(static_cast<size_t>(total_bits), 0);
+    for (int i = 0; i < data0; ++i) {
+        (*out_bits)[static_cast<size_t>(i)] =
+            static_cast<uint8_t>(l0[static_cast<size_t>(i)] ^ drmNextPrbsBit(prbs));
     }
-    for (size_t i = 0; i < 3108; ++i) {
-        (*out_bits)[1554 + i] = static_cast<uint8_t>(l1[i] ^ drmNextPrbsBit(prbs));
+    for (int i = 0; i < data1; ++i) {
+        (*out_bits)[static_cast<size_t>(data0 + i)] =
+            static_cast<uint8_t>(l1[static_cast<size_t>(i)] ^ drmNextPrbsBit(prbs));
     }
     return true;
 }
@@ -5193,8 +5223,8 @@ void DrmDecoder::decodeSdcFrame()
         }
         uint8_t l0[210] = {};
         uint8_t l1[420] = {};
-        if (!drmViterbiTwoLevel(v0, 210, true, true, l0) ||
-            !drmViterbiTwoLevel(v1, 420, false, true, l1)) {
+        if (!drmViterbiTwoLevel(v0, 210, 0, 2, l0) ||
+            !drmViterbiTwoLevel(v1, 420, 2, 2, l1)) {
             ++sdc_info_.crc_errors;
             return;
         }
@@ -5244,6 +5274,19 @@ void DrmDecoder::decodeSdcFrame()
             info.has_multiplex_description = true;
             info.protection_a = (entity.body_bits[0] ? 2 : 0) | (entity.body_bits[1] ? 1 : 0);
             info.protection_b = (entity.body_bits[2] ? 2 : 0) | (entity.body_bits[3] ? 1 : 0);
+            const size_t stream_bits = entity.body_bits.size() > 4 ? entity.body_bits.size() - 4 : 0;
+            const size_t streams = stream_bits / 24;
+            auto read12 = [&](size_t offset) {
+                int value = 0;
+                for (size_t b = 0; b < 12; ++b) {
+                    value = (value << 1) | (entity.body_bits[offset + b] ? 1 : 0);
+                }
+                return value;
+            };
+            for (size_t st = 0; st < streams; ++st) {
+                info.part_a_bytes += read12(4 + st * 24);
+                info.part_b_bytes += read12(4 + st * 24 + 12);
+            }
             break;
         }
     }
@@ -5285,7 +5328,9 @@ void DrmDecoder::finishMscFrame()
         const bool decode_16qam_eep =
             fac_info_.msc_mode == 3 && sdc_info_.valid &&
             sdc_info_.has_multiplex_description && sdc_info_.protection_a == 0 &&
-            sdc_info_.protection_b == 0;
+            sdc_info_.part_a_bytes == 0 &&
+            (sdc_info_.protection_b == 0 || sdc_info_.protection_b == 1);
+        info.protection_level = decode_16qam_eep ? sdc_info_.protection_b : -1;
         for (size_t f = 0; f < 3; ++f) {
             info.frames[f].assign(cells_per_frame, std::complex<float>(0.0f, 0.0f));
             const size_t base = f * cells_per_frame;
@@ -5295,7 +5340,7 @@ void DrmDecoder::finishMscFrame()
             }
             if (decode_16qam_eep) {
                 std::vector<uint8_t> bits;
-                if (drmDecodeMsc16QamEep(info.frames[f], &bits)) {
+                if (drmDecodeMsc16QamEep(info.frames[f], info.protection_level, &bits)) {
                     info.logical_bits.push_back(std::move(bits));
                     ++info.logical_frames_decoded;
                 }

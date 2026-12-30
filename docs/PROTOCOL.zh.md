@@ -195,6 +195,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `mpx_spectrum`、`decoder` | `0\|1` | 片上 MPX 频谱与固件侧解码器能力 |
 | `iq_supported`、`iq_lowif12`、`iq_stereo_offset`、`iq_zero_if`、`iq_draft_q` | `0\|1` | 原始 IQ / Low-IF 模式能力（如 DRM30 所需 12 kHz Low-IF） |
 | `disc_supported` | `0\|1` | 鉴频器音频通路支持标志 |
+| `i2s` | `0\|1`（可选） | 硬件数字 I2S / USB UAC 音频能力标识（`1`=具备数字音频，`0`=仅模拟音频机型如 DP-666）。未上报该字段的第三方固件（`PE5PVB` / `xdrd` / 标准 FMDX）安全解析为三态 `TriState::Unknown`，不报错也不强制干预。 |
 | `am_filters`、`fm_own_filters` | int | 可用自定义 AM / FM 滤波器数量 |
 | `iq_modes`、`iq_offset_choices`、`disc_bw_options` | string | 固件宣告的 IQ 模式、偏置与鉴频带宽选项列表 |
 

@@ -46,6 +46,19 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 | **APRS** | NFM / FM | `12 – 17 kHz` | Off / Flat | `-16 to -6 dBFS` | `144.800` (EU/CN) / `144.390` (NA) / `144.640` (CN); disable squelch tail clipping |
 | **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
 
+### Dual-Plane Architecture (Control Plane × Data Plane) & 3-Tier Signal Modes
+
+TEF Deck decouples the **Control Plane** (`USB/Serial`, `XDR TCP`, or `Audio-Only`) from the **Data Plane** (`No Audio`, `Local Sound Card / USB UAC`, `HTTP Pull`, or `RTP Push`) and exposes three explicit **Signal Modes**:
+
+| Signal Mode | Signal Path & DSP Behavior | Typical Use Cases |
+| :--- | :--- | :--- |
+| **Audio** (`audio`) | Standard demodulated audio → audio spectrum, monitor, recorder, and all AF decoders | FM/AM broadcast listening, TEF668x hardware demod, or external SSB transceiver via 3.5 mm / sound card |
+| **40 kHz IQ** (`iq40k`) | Stereo 48 kHz complex I/Q → ±20 kHz complex FFT waterfall + software quadrature demod (**USB / LSB / CW / AM / SAM**) → monitor, recorder, and decoders (auto-links sideband per decoder) | Software SSB/CW reception on IQ-capable receivers, click-to-tune HF FT8/WSPR/WEFAX/CW |
+| **Disc / IF** (`disc_if`) | Unfiltered discriminator / 12 kHz IF wideband passthrough (0–24 kHz spectrum, zero voice-band truncation) + raw unfiltered stereo WAV recording | Inspecting 12 kHz IF / MPX spectrum, built-in DRM30 front-end, or recording raw IF WAV files for external decoders such as **Dream** |
+
+- **Smart Routing & Gentle Fallback Hints**: A single-line signal flow pill displays the live chain (e.g. `40 kHz IQ -> USB 2.7k -> FT8`), while mismatch warnings stay hidden by default and only appear with a one-click fix (never disabling any decoder button, preserving full freedom for external SSB sound-card setups).
+- **Quick Frequency Presets**: Curated one-click presets for FT8, FT4, WSPR, APRS, WEFAX, NAVTEX, CW, RTTY, PSK31, SSTV, and DRM30 tune the receiver, align the sideband/signal mode, and launch decoding in one step.
+
 ### Audio-Only Mode & Extras
 - **40 kHz Complex IQ SDR**: Stereo 48 kHz I/Q input drives a ±20 kHz complex FFT waterfall and click-to-tune software quadrature demodulator (**USB / LSB / CW / AM / SAM**), routing clean audio to monitor playback, recording, and all 10 digital decoders.
 - **Companion Network Audio**: Supports both **HTTP Pull** (WAV/PCM16, chunked transfer) and **RTP/UDP Push** (48 kHz big-endian L16, default port `5004`), sharing the full downstream DSP/decoder/recorder pipeline.

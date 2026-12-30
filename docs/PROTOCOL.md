@@ -195,6 +195,7 @@ These commands exist in `core/include/tefconsole/protocol/protocol.h` specifical
 | `mpx_spectrum`, `decoder` | `0\|1` | On-device MPX spectrum & firmware decoder support |
 | `iq_supported`, `iq_lowif12`, `iq_stereo_offset`, `iq_zero_if`, `iq_draft_q` | `0\|1` | Raw IQ / Low-IF modes (e.g. 12 kHz Low-IF for DRM30) |
 | `disc_supported` | `0\|1` | Discriminator audio path support |
+| `i2s` | `0\|1` (optional) | Digital I2S / USB UAC audio output presence (`1`=has digital audio, `0`=analog-only hardware such as DP-666). Omitted on third-party firmware (`PE5PVB` / `xdrd` / standard FMDX) and parsed as `TriState::Unknown` without error. |
 | `am_filters`, `fm_own_filters` | int | Available custom AM/FM filter counts |
 | `iq_modes`, `iq_offset_choices`, `disc_bw_options` | string | Advertised mode/offset/bandwidth option lists |
 

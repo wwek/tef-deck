@@ -10,6 +10,7 @@
 #include <fstream>
 
 #ifndef _WIN32
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -245,6 +246,9 @@ bool ServerProfileStore::save(const std::string& path, bool include_passwords) c
     size_t written = 0;
     while (written < payload.size()) {
         ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
         if (n <= 0) {
             ::close(fd);
             ::unlink(tmp_path.c_str());

@@ -91,8 +91,15 @@ std::string jstringToUtf8(JNIEnv* env, jstring value)
 
 jstring utf8ToJstring(JNIEnv* env, const std::string& value)
 {
-    const std::string clean = tefconsole::protocol::sanitizeUtf8(value);
-    return env->NewStringUTF(clean.c_str());
+    if (value.empty()) {
+        return env->NewString(nullptr, 0);
+    }
+    const std::vector<uint16_t> utf16 = tefconsole::protocol::utf8ToUtf16(value);
+    if (utf16.empty()) {
+        return env->NewString(nullptr, 0);
+    }
+    return env->NewString(reinterpret_cast<const jchar*>(utf16.data()),
+                          static_cast<jsize>(utf16.size()));
 }
 
 } // namespace
@@ -200,6 +207,15 @@ Java_cn_tefconsole_app_NativeBridge_nativeCancelReconnect(JNIEnv*, jobject, jlon
     AndroidSession* session = sessionFrom(handle);
     if (session != nullptr) {
         session->controller.cancelReconnect();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeRequestStop(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->controller.requestStop();
     }
 }
 

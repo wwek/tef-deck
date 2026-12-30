@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+namespace tefconsole::io {
+class TcpTransport;
+}
+
 namespace tefconsole::engine {
 
 enum class TransportKind {
@@ -228,6 +232,9 @@ public:
     bool connectTcp(const TcpConnectOptions& options);
     void reconnectNow();
     void cancelReconnect();
+    // Non-blocking teardown trigger: sets stop flags and closes active transport
+    // to wake poll()/read() without joining reader_ (safe from UI/onDestroy).
+    void requestStop();
     void disconnect();
     bool isConnected() const;
     std::string lastError() const;
@@ -295,8 +302,11 @@ public:
     bool requestStateDump();
 
 private:
-    void readLoop();
-    void tcpSessionLoop(TcpConnectOptions options);
+    void readLoop(std::shared_ptr<io::Transport> transport);
+    void tcpSessionLoop(TcpConnectOptions options, std::shared_ptr<io::TcpTransport> tcp);
+    void disconnectLocked();
+    std::shared_ptr<io::Transport> currentTransport() const;
+    void replaceTransport(std::shared_ptr<io::Transport> transport);
     void handleLineLocked(const std::string& line, bool* notify_log_rx);
     void handleExtCapabilityLocked(const protocol::WireEvent& event);
     void syncRdsLocked();
@@ -306,6 +316,8 @@ private:
     void pushLogLocked(LogEntry::Kind kind, const std::string& text);
     void notify();
 
+    mutable std::mutex lifecycle_mutex_;
+    mutable std::mutex transport_mutex_;
     mutable std::mutex mutex_;
     RadioState state_;
     protocol::RdsDecoder rds_decoder_;

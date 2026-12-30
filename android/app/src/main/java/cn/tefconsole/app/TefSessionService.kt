@@ -195,19 +195,14 @@ class TefSessionService : Service() {
         tcpSawNonIdlePhase = false
         tcpLabel = ""
 
-        // Cancel any pending reconnect and stop worker threads before destroying handle.
-        val hForDisconnect = handleRwLock.read { handle }
-        if (hForDisconnect != 0L) {
+        // Non-blocking stop signal: wakes any poll()/read() inside connExecutor without
+        // racing RadioController::disconnect() or blocking main thread on join()/DNS.
+        val hForStop = handleRwLock.read { handle }
+        if (hForStop != 0L) {
             try {
-                NativeBridge.nativeCancelReconnect(hForDisconnect)
+                NativeBridge.nativeRequestStop(hForStop)
             } catch (_: Throwable) {
             }
-        }
-        connExecutor.shutdownNow()
-        try {
-            connExecutor.awaitTermination(1500, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
         }
 
         releaseWakeLock()
@@ -220,13 +215,40 @@ class TefSessionService : Service() {
             inForeground = false
         }
 
-        val toDestroy = handleRwLock.write {
-            val h = handle
-            handle = 0L
-            h
+        // Enqueue final nativeDestroy as the tail task on the single-threaded connExecutor
+        // so it strictly follows any in-flight connectTcp/disconnect without blocking main thread.
+        var queuedDestroy = false
+        try {
+            if (!connExecutor.isShutdown) {
+                connExecutor.execute {
+                    val toDestroy = handleRwLock.write {
+                        val h = handle
+                        handle = 0L
+                        h
+                    }
+                    if (toDestroy != 0L) {
+                        NativeBridge.nativeDestroy(toDestroy)
+                    }
+                }
+                queuedDestroy = true
+            }
+        } catch (_: Throwable) {
         }
-        if (toDestroy != 0L) {
-            NativeBridge.nativeDestroy(toDestroy)
+        connExecutor.shutdown()
+        try {
+            connExecutor.awaitTermination(250, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        if (!queuedDestroy) {
+            val toDestroy = handleRwLock.write {
+                val h = handle
+                handle = 0L
+                h
+            }
+            if (toDestroy != 0L) {
+                NativeBridge.nativeDestroy(toDestroy)
+            }
         }
         super.onDestroy()
     }
@@ -803,6 +825,24 @@ class TefSessionService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             inForeground = true
+        } catch (se: SecurityException) {
+            // Fallback to DATA_SYNC if microphone/USB permission was revoked mid-session
+            // so Android 12+/15 never throws ForegroundServiceDidNotStartInTimeException.
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    )
+                    inForeground = true
+                    Log.w(TAG, "startForeground fell back to DATA_SYNC after SecurityException", se)
+                    return
+                } catch (t2: Throwable) {
+                    Log.e(TAG, "startForeground DATA_SYNC fallback failed", t2)
+                }
+            }
+            inForeground = false
         } catch (t: Throwable) {
             Log.e(TAG, "startForeground failed", t)
             inForeground = false

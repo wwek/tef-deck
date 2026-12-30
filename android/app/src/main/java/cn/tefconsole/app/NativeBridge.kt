@@ -21,6 +21,7 @@ object NativeBridge {
     ): Boolean
     external fun nativeReconnectNow(handle: Long)
     external fun nativeCancelReconnect(handle: Long)
+    external fun nativeRequestStop(handle: Long)
     external fun nativeDisconnect(handle: Long)
     external fun nativeFeedRx(handle: Long, data: ByteArray, len: Int)
     external fun nativeTakeTx(handle: Long): ByteArray

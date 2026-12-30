@@ -884,6 +884,7 @@ void DesktopApp::refreshSerialPorts()
 
 void DesktopApp::shutdown()
 {
+    engine_.radio().requestStop();
     stopConnWorker();
     engine_.radio().disconnect();
     if (gl_context_ != nullptr && SDL_GL_MakeCurrent(window_, gl_context_) == 0) {

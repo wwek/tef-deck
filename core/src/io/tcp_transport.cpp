@@ -540,6 +540,7 @@ int TcpTransport::writeNoWait(const uint8_t* data, size_t len)
     if (data == nullptr || len == 0) {
         return 0;
     }
+    std::lock_guard<std::mutex> write_lock(write_mutex_);
     auto h = currentHolder();
     if (!h || h->closed.load() || h->fd == kInvalidSocket) {
         return -1;
@@ -557,6 +558,7 @@ int TcpTransport::write(const uint8_t* data, size_t len)
     if (data == nullptr || len == 0) {
         return 0;
     }
+    std::lock_guard<std::mutex> write_lock(write_mutex_);
     auto h = currentHolder();
     if (!h || h->closed.load() || h->fd == kInvalidSocket) {
         setError("socket not open");

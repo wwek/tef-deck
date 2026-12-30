@@ -217,6 +217,11 @@ std::string xdrTcpAuthHash(const std::string& salt, const std::string& password)
 // Sanitize arbitrary wire/decoded bytes into valid NUL-free UTF-8 (replacing invalid sequences with '?').
 std::string sanitizeUtf8(const std::string& input);
 
+// Decode arbitrary UTF-8 bytes into valid UTF-16 code units for JNI NewString().
+// Invalid bytes and embedded NULs map to U+FFFD; supplementary plane code points
+// (4-byte UTF-8 emoji) encode as valid UTF-16 surrogate pairs.
+std::vector<uint16_t> utf8ToUtf16(const std::string& input);
+
 // Phase 2C @ extension namespace (fully supported FMDX/XDR firmware protocol).
 std::string commandExtCap();
 std::string commandExtMode(Demod demod);

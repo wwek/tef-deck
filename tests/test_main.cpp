@@ -3945,6 +3945,41 @@ void testXdrTcpMockServerScenarios()
         check(!secret_leaked, "NP,/WF, commands redact credentials in logs");
         ctrl.disconnect();
     }
+
+    // 8. Concurrent requestStop / connectTcp / disconnect stress test (no UB / deadlock).
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::AuthOk, "pw123");
+        check(srv.start(), "MockXdrTcpServer ConcurrentLifecycle started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "pw123";
+        opts.auto_reconnect = true;
+        opts.initial_reconnect_ms = 30;
+
+        std::thread stopper([&]() {
+            for (int i = 0; i < 20; ++i) {
+                ctrl.requestStop();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        std::thread disconnector([&]() {
+            for (int i = 0; i < 10; ++i) {
+                ctrl.disconnect();
+                std::this_thread::sleep_for(std::chrono::milliseconds(9));
+            }
+        });
+        for (int i = 0; i < 8; ++i) {
+            (void)ctrl.connectTcp(opts);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        stopper.join();
+        disconnector.join();
+        ctrl.disconnect();
+        check(ctrl.snapshot().conn_phase == engine::ConnectionPhase::Disconnected,
+              "Concurrent requestStop/connectTcp/disconnect settles cleanly in Disconnected");
+    }
 }
 #endif
 
@@ -3974,6 +4009,28 @@ void testUtf8Sanitization()
     // Truncated 3-byte sequence at end.
     const std::string truncated = "OK\xE4\xB8";
     check(protocol::sanitizeUtf8(truncated) == "OK??", "sanitizeUtf8 replaces truncated sequence");
+
+    // utf8ToUtf16: 4-byte emoji (U+1F4FB 📻) encodes to valid UTF-16 surrogate pair (0xD83D 0xDCFB),
+    // preventing Android CheckJNI NewStringUTF abort on 0xF0..0xF4 bytes.
+    const std::string emoji_mix = "A\xE4\xB8\xAD\xF0\x9F\x93\xBB";
+    const std::vector<uint16_t> u16 = protocol::utf8ToUtf16(emoji_mix);
+    check(u16.size() == 4 && u16[0] == 0x0041U && u16[1] == 0x4E2DU && u16[2] == 0xD83DU &&
+              u16[3] == 0xDCFBU,
+          "utf8ToUtf16 encodes ASCII + CJK + 4-byte emoji to valid UTF-16 surrogate pair");
+
+    // utf8ToUtf16: embedded NUL, invalid bytes, overlong, and surrogate bytes map to U+FFFD.
+    std::string corrupt_u16 = "Z";
+    corrupt_u16.push_back('\0');
+    corrupt_u16 += "\x80\xFF\xC0\xAF\xED\xA0\x80\xF0\x9F";
+    const std::vector<uint16_t> u16_bad = protocol::utf8ToUtf16(corrupt_u16);
+    bool all_repl = !u16_bad.empty() && u16_bad[0] == static_cast<uint16_t>('Z');
+    for (size_t i = 1; i < u16_bad.size(); ++i) {
+        if (u16_bad[i] != 0xFFFDU) {
+            all_repl = false;
+        }
+    }
+    check(all_repl && u16_bad.size() == 11,
+          "utf8ToUtf16 maps NUL/invalid/overlong/surrogate/truncated bytes to U+FFFD");
 }
 
 } // namespace

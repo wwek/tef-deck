@@ -125,6 +125,18 @@ RadioController::~RadioController()
     disconnect();
 }
 
+std::shared_ptr<io::Transport> RadioController::currentTransport() const
+{
+    std::lock_guard<std::mutex> lock(transport_mutex_);
+    return transport_;
+}
+
+void RadioController::replaceTransport(std::shared_ptr<io::Transport> transport)
+{
+    std::lock_guard<std::mutex> lock(transport_mutex_);
+    transport_ = std::move(transport);
+}
+
 void RadioController::setTransport(std::unique_ptr<io::Transport> transport)
 {
     setSharedTransport(std::shared_ptr<io::Transport>(std::move(transport)));
@@ -132,10 +144,11 @@ void RadioController::setTransport(std::unique_ptr<io::Transport> transport)
 
 void RadioController::setSharedTransport(std::shared_ptr<io::Transport> transport)
 {
+    std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
     if (running_.load() || reader_.joinable()) {
-        disconnect();
+        disconnectLocked();
     }
-    transport_ = std::move(transport);
+    replaceTransport(std::move(transport));
 }
 
 void RadioController::setEventCallback(EventCallback callback)
@@ -181,63 +194,68 @@ void RadioController::pushLog(LogEntry::Kind kind, const std::string& text)
 
 bool RadioController::connect(const std::string& path, int baud)
 {
-    if (running_.load() || reader_.joinable() || connected_.load()) {
-        disconnect();
-    }
-    stop_requested_.store(false);
-    reconnect_now_.store(false);
-    if (!transport_) {
-        transport_ = std::make_unique<io::SerialTransport>();
-    }
-    const bool is_queue = dynamic_cast<io::QueueTransport*>(transport_.get()) != nullptr;
-    const TransportKind kind = is_queue ? TransportKind::UsbQueue : TransportKind::Serial;
-    if (!transport_->open(path, baud)) {
+    {
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        if (running_.load() || reader_.joinable() || connected_.load()) {
+            disconnectLocked();
+        }
+        stop_requested_.store(false);
+        reconnect_now_.store(false);
+        auto transport = currentTransport();
+        if (!transport) {
+            transport = std::make_shared<io::SerialTransport>();
+            replaceTransport(transport);
+        }
+        const bool is_queue = dynamic_cast<io::QueueTransport*>(transport.get()) != nullptr;
+        const TransportKind kind = is_queue ? TransportKind::UsbQueue : TransportKind::Serial;
+        if (!transport->open(path, baud)) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_error_ = transport->lastError();
+                pushLogLocked(LogEntry::Kind::Error, "open " + path + " failed: " + last_error_);
+                state_.connected = false;
+                state_.session_ready = false;
+                state_.transport_kind = kind;
+                state_.conn_phase = ConnectionPhase::Disconnected;
+                state_.endpoint_label = path;
+                state_.last_error = last_error_;
+            }
+            notify();
+            return false;
+        }
+
+        last_rx_steady_ms_.store(steadyMillis());
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            last_error_ = transport_->lastError();
-            pushLogLocked(LogEntry::Kind::Error, "open " + path + " failed: " + last_error_);
-            state_.connected = false;
+            rx_buffer_.clear();
+            state_.connected = true;
             state_.session_ready = false;
             state_.transport_kind = kind;
-            state_.conn_phase = ConnectionPhase::Disconnected;
+            state_.conn_phase = ConnectionPhase::Handshaking;
+            state_.auth_role = AuthRole::Owner;
             state_.endpoint_label = path;
-            state_.last_error = last_error_;
+            state_.active_profile_id.clear();
+            state_.online_auth = 0;
+            state_.online_guest = 0;
+            state_.rtt_ms = -1;
+            state_.last_rx_age_ms = 0;
+            state_.stream_stalled = false;
+            state_.auto_reconnect = false;
+            state_.reconnect_attempt = 0;
+            state_.reconnect_in_ms = 0;
+            state_.scan_active = false;
+            state_.has_capabilities = false;
+            capabilities_requested_ = false;
+            last_error_.clear();
+            state_.last_error.clear();
+            rds_decoder_.reset();
+            state_.rds = RdsState {};
+            pushLogLocked(LogEntry::Kind::System, "opened " + path + " at " + std::to_string(baud) + " baud");
         }
-        notify();
-        return false;
+        connected_.store(true);
+        running_.store(true);
+        reader_ = std::thread(&RadioController::readLoop, this, transport);
     }
-
-    last_rx_steady_ms_.store(steadyMillis());
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        rx_buffer_.clear();
-        state_.connected = true;
-        state_.session_ready = false;
-        state_.transport_kind = kind;
-        state_.conn_phase = ConnectionPhase::Handshaking;
-        state_.auth_role = AuthRole::Owner;
-        state_.endpoint_label = path;
-        state_.active_profile_id.clear();
-        state_.online_auth = 0;
-        state_.online_guest = 0;
-        state_.rtt_ms = -1;
-        state_.last_rx_age_ms = 0;
-        state_.stream_stalled = false;
-        state_.auto_reconnect = false;
-        state_.reconnect_attempt = 0;
-        state_.reconnect_in_ms = 0;
-        state_.scan_active = false;
-        state_.has_capabilities = false;
-        capabilities_requested_ = false;
-        last_error_.clear();
-        state_.last_error.clear();
-        rds_decoder_.reset();
-        state_.rds = RdsState {};
-        pushLogLocked(LogEntry::Kind::System, "opened " + path + " at " + std::to_string(baud) + " baud");
-    }
-    connected_.store(true);
-    running_.store(true);
-    reader_ = std::thread(&RadioController::readLoop, this);
     notify();
     // Handshake: firmware replies OK.
     return sendCommand("x", true);
@@ -245,76 +263,80 @@ bool RadioController::connect(const std::string& path, int baud)
 
 bool RadioController::connectTcp(const TcpConnectOptions& raw_options)
 {
-    if (running_.load() || reader_.joinable() || connected_.load()) {
-        disconnect();
-    }
+    {
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        if (running_.load() || reader_.joinable() || connected_.load()) {
+            disconnectLocked();
+        }
 
-    TcpConnectOptions opts = raw_options;
-    if (opts.port == 0) {
-        opts.port = 7373;
-    }
-    std::string parsed_host;
-    uint16_t parsed_port = opts.port;
-    if (!io::TcpTransport::parseEndpoint(opts.host, &parsed_host, &parsed_port, opts.port)) {
+        TcpConnectOptions opts = raw_options;
+        if (opts.port == 0) {
+            opts.port = 7373;
+        }
+        std::string parsed_host;
+        uint16_t parsed_port = opts.port;
+        if (!io::TcpTransport::parseEndpoint(opts.host, &parsed_host, &parsed_port, opts.port)) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_error_ = "invalid TCP host";
+                state_.connected = false;
+                state_.session_ready = false;
+                state_.transport_kind = TransportKind::XdrTcp;
+                state_.conn_phase = ConnectionPhase::Disconnected;
+                state_.last_error = last_error_;
+                pushLogLocked(LogEntry::Kind::Error, "TCP connect failed: " + last_error_);
+            }
+            notify();
+            return false;
+        }
+        opts.host = parsed_host;
+        opts.port = parsed_port;
+        opts.connect_timeout_ms = std::clamp(opts.connect_timeout_ms, 200, 30000);
+        opts.initial_reconnect_ms = std::clamp(opts.initial_reconnect_ms, 20, 30000);
+        opts.max_reconnect_ms = std::clamp(opts.max_reconnect_ms, opts.initial_reconnect_ms, 60000);
+        opts.stall_timeout_ms = std::clamp(opts.stall_timeout_ms, 500, 60000);
+
+        const std::string ep_addr = opts.host + ":" + std::to_string(opts.port);
+        const std::string ep_label =
+            opts.profile_name.empty() ? ep_addr : (opts.profile_name + " (" + ep_addr + ")");
+
+        stop_requested_.store(false);
+        reconnect_now_.store(false);
+        connected_.store(false);
+        last_rx_steady_ms_.store(0);
+        auto tcp = std::make_shared<io::TcpTransport>();
+        replaceTransport(tcp);
+
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            last_error_ = "invalid TCP host";
+            rx_buffer_.clear();
             state_.connected = false;
             state_.session_ready = false;
             state_.transport_kind = TransportKind::XdrTcp;
-            state_.conn_phase = ConnectionPhase::Disconnected;
-            state_.last_error = last_error_;
-            pushLogLocked(LogEntry::Kind::Error, "TCP connect failed: " + last_error_);
+            state_.conn_phase = ConnectionPhase::Connecting;
+            state_.auth_role = opts.guest_only ? AuthRole::Guest : AuthRole::Owner;
+            state_.endpoint_label = ep_label;
+            state_.active_profile_id = opts.profile_id;
+            state_.online_auth = 0;
+            state_.online_guest = 0;
+            state_.rtt_ms = -1;
+            state_.last_rx_age_ms = -1;
+            state_.stream_stalled = false;
+            state_.auto_reconnect = opts.auto_reconnect;
+            state_.reconnect_attempt = 0;
+            state_.reconnect_in_ms = 0;
+            state_.scan_active = false;
+            state_.has_capabilities = false;
+            capabilities_requested_ = false;
+            last_error_.clear();
+            state_.last_error.clear();
+            rds_decoder_.reset();
+            state_.rds = RdsState {};
+            pushLogLocked(LogEntry::Kind::System, "connecting XDR TCP " + ep_addr + "...");
         }
-        notify();
-        return false;
+        running_.store(true);
+        reader_ = std::thread(&RadioController::tcpSessionLoop, this, opts, std::move(tcp));
     }
-    opts.host = parsed_host;
-    opts.port = parsed_port;
-    opts.connect_timeout_ms = std::clamp(opts.connect_timeout_ms, 200, 30000);
-    opts.initial_reconnect_ms = std::clamp(opts.initial_reconnect_ms, 20, 30000);
-    opts.max_reconnect_ms = std::clamp(opts.max_reconnect_ms, opts.initial_reconnect_ms, 60000);
-    opts.stall_timeout_ms = std::clamp(opts.stall_timeout_ms, 500, 60000);
-
-    const std::string ep_addr = opts.host + ":" + std::to_string(opts.port);
-    const std::string ep_label =
-        opts.profile_name.empty() ? ep_addr : (opts.profile_name + " (" + ep_addr + ")");
-
-    stop_requested_.store(false);
-    reconnect_now_.store(false);
-    connected_.store(false);
-    last_rx_steady_ms_.store(0);
-    transport_ = std::make_unique<io::TcpTransport>();
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        rx_buffer_.clear();
-        state_.connected = false;
-        state_.session_ready = false;
-        state_.transport_kind = TransportKind::XdrTcp;
-        state_.conn_phase = ConnectionPhase::Connecting;
-        state_.auth_role = opts.guest_only ? AuthRole::Guest : AuthRole::Owner;
-        state_.endpoint_label = ep_label;
-        state_.active_profile_id = opts.profile_id;
-        state_.online_auth = 0;
-        state_.online_guest = 0;
-        state_.rtt_ms = -1;
-        state_.last_rx_age_ms = -1;
-        state_.stream_stalled = false;
-        state_.auto_reconnect = opts.auto_reconnect;
-        state_.reconnect_attempt = 0;
-        state_.reconnect_in_ms = 0;
-        state_.scan_active = false;
-        state_.has_capabilities = false;
-        capabilities_requested_ = false;
-        last_error_.clear();
-        state_.last_error.clear();
-        rds_decoder_.reset();
-        state_.rds = RdsState {};
-        pushLogLocked(LogEntry::Kind::System, "connecting XDR TCP " + ep_addr + "...");
-    }
-    running_.store(true);
-    reader_ = std::thread(&RadioController::tcpSessionLoop, this, opts);
     notify();
     return true;
 }
@@ -329,18 +351,37 @@ void RadioController::cancelReconnect()
     disconnect();
 }
 
-void RadioController::disconnect()
+void RadioController::requestStop()
 {
     stop_requested_.store(true);
     reconnect_now_.store(false);
+    running_.store(false);
+    auto transport = currentTransport();
+    if (transport) {
+        transport->close();
+    }
+}
+
+void RadioController::disconnect()
+{
+    std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+    disconnectLocked();
+}
+
+void RadioController::disconnectLocked()
+{
+    stop_requested_.store(true);
+    reconnect_now_.store(false);
+
+    auto transport = currentTransport();
 
     // Best-effort single non-blocking 'X' before closing an active XDR TCP session (0ms wait).
     const bool send_x = [&]() {
         std::lock_guard<std::mutex> lock(mutex_);
         return state_.transport_kind == TransportKind::XdrTcp && connected_.load();
     }();
-    if (send_x && transport_ && transport_->isOpen()) {
-        if (auto* tcp = dynamic_cast<io::TcpTransport*>(transport_.get())) {
+    if (send_x && transport && transport->isOpen()) {
+        if (auto* tcp = dynamic_cast<io::TcpTransport*>(transport.get())) {
             const std::string bye = protocol::commandDisconnect() + "\n";
             if (tcp->writeNoWait(reinterpret_cast<const uint8_t*>(bye.data()), bye.size()) > 0) {
                 pushLog(LogEntry::Kind::Tx, protocol::commandDisconnect());
@@ -349,8 +390,8 @@ void RadioController::disconnect()
     }
 
     running_.store(false);
-    if (transport_) {
-        transport_->close();
+    if (transport) {
+        transport->close();
     }
     if (reader_.joinable()) {
         reader_.join();
@@ -418,15 +459,16 @@ void RadioController::clearLogs()
 
 bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_tx)
 {
-    if (!transport_ || !transport_->isOpen()) {
+    auto transport = currentTransport();
+    if (!transport || !transport->isOpen()) {
         return false;
     }
     std::string line = command + "\n";
-    int written = transport_->write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
+    int written = transport->write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
     if (written != static_cast<int>(line.size())) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            last_error_ = transport_->lastError();
+            last_error_ = transport->lastError();
             state_.last_error = last_error_;
             pushLogLocked(LogEntry::Kind::Error, "write failed: " + last_error_);
         }
@@ -453,7 +495,8 @@ bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_
 
 bool RadioController::sendCommand(const std::string& command, bool log_tx)
 {
-    if (!connected_.load() || !transport_ || !transport_->isOpen()) {
+    auto transport = currentTransport();
+    if (!connected_.load() || !transport || !transport->isOpen()) {
         return false;
     }
     bool is_guest = false;
@@ -940,19 +983,19 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
     }
 }
 
-void RadioController::readLoop()
+void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
 {
     std::vector<uint8_t> buffer(256);
     while (running_.load()) {
-        if (!transport_ || !transport_->isOpen()) {
+        if (!transport || !transport->isOpen()) {
             break;
         }
-        int n = transport_->read(buffer.data(), buffer.size(), 50);
+        int n = transport->read(buffer.data(), buffer.size(), 50);
         if (n < 0) {
             bool notify_needed = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                last_error_ = transport_->lastError();
+                last_error_ = transport->lastError();
                 state_.last_error = last_error_;
                 state_.connected = false;
                 state_.session_ready = false;
@@ -1007,10 +1050,10 @@ void RadioController::readLoop()
     running_.store(false);
 }
 
-void RadioController::tcpSessionLoop(TcpConnectOptions options)
+void RadioController::tcpSessionLoop(TcpConnectOptions options,
+                                     std::shared_ptr<io::TcpTransport> tcp)
 {
-    auto* tcp = dynamic_cast<io::TcpTransport*>(transport_.get());
-    if (tcp == nullptr) {
+    if (!tcp) {
         running_.store(false);
         return;
     }

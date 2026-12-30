@@ -49,6 +49,7 @@ private:
     void invalidateHolder(const std::shared_ptr<SocketHolder>& expected);
 
     mutable std::mutex mutex_;
+    std::mutex write_mutex_;
     std::shared_ptr<SocketHolder> holder_;
     std::atomic<bool> open_ {false};
     std::atomic<uint64_t> cancel_gen_ {0};

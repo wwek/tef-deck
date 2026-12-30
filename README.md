@@ -2,7 +2,7 @@
 
 # TEF Deck
 
-**Precision Cross-Platform Console for TEF6686 / TEF668x + ESP32 DSP Radio Tuners (USB Serial & XDR-GTK TCP)**
+**Precision Cross-Platform Console for TEF6686 / TEF668x & XDR-GTK / FMDX Radio Tuners (USB Serial, XDR TCP & Extended XDR Protocol)**
 
 **English** | [简体中文](README_zh.md) | [繁體中文](README_zh-Hant.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 

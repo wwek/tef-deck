@@ -2,7 +2,7 @@
 
 # TEF Deck
 
-**TEF6686 / TEF668x + ESP32 DSP ラジオチューナー向け クロスプラットフォーム精密コンソール（USB シリアル & XDR-GTK TCP）**
+**TEF6686 / TEF668x・XDR-GTK / FMDX プロトコル対応 クロスプラットフォーム精密ラジオコンソール（USB シリアル・XDR TCP・拡張 XDR プロトコル）**
 
 [English](README.md) | [简体中文](README_zh.md) | [繁體中文](README_zh-Hant.md) | **日本語** | [한국어](README_ko.md)
 

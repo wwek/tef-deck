@@ -2,7 +2,7 @@
 
 # TEF Deck
 
-**專為 TEF6686 / TEF668x + ESP32 DSP 無線電調諧器打造的跨平台精密主控台（USB 序列埠 & XDR-GTK TCP）**
+**專為 TEF6686 / TEF668x 與 XDR-GTK / FMDX 協定打造的跨平台精密無線電主控台（USB 序列埠、XDR TCP & 擴充 XDR 協定）**
 
 [English](README.md) | [简体中文](README_zh.md) | **繁體中文** | [日本語](README_ja.md) | [한국어](README_ko.md)
 

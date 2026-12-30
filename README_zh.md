@@ -2,7 +2,7 @@
 
 # TEF Deck
 
-**面向 TEF6686 / TEF668x + ESP32 DSP 无线电调谐器的跨平台精密控制台（USB 串口 & XDR-GTK TCP）**
+**面向 TEF6686 / TEF668x 与 XDR-GTK / FMDX 协议的跨平台精密无线电控制台（USB 串口、XDR TCP & 扩展 XDR 协议）**
 
 [English](README.md) | **简体中文** | [繁體中文](README_zh-Hant.md) | [日本語](README_ja.md) | [한국어](README_ko.md)
 

@@ -97,6 +97,7 @@ jobs:
           set -euo pipefail
           bash scripts/package_macos.sh --no-build --build-dir build --dist dist \
             --version "$VER"
+          test -f "dist/TEF668X Console.app/Contents/Resources/tefdeck.icns"
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent \
             "dist/TEF668X Console.app" \

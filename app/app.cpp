@@ -1,4 +1,5 @@
 #include "app.h"
+#include "app_icon_data.h"
 
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/engine/callsign_lookup.h"
@@ -768,6 +769,12 @@ bool DesktopApp::init(const char* title, int width, int height)
     if (window_ == nullptr) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
+    }
+    if (SDL_Surface* icon_surface = SDL_CreateRGBSurfaceWithFormatFrom(
+            const_cast<uint8_t*>(kAppIconRgba), kAppIconWidth, kAppIconHeight, 32,
+            kAppIconWidth * 4, SDL_PIXELFORMAT_RGBA32)) {
+        SDL_SetWindowIcon(window_, icon_surface);
+        SDL_FreeSurface(icon_surface);
     }
     gl_context_ = SDL_GL_CreateContext(window_);
     if (gl_context_ == nullptr) {

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/tefdeck-256.png" width="96" alt="TEFDeck Icon" />
+
 # TEF Deck
 
 **TEF6686 / TEF668x・XDR-GTK / FMDX プロトコル対応 クロスプラットフォーム精密ラジオコンソール（USB シリアル・XDR TCP・拡張 XDR プロトコル）**

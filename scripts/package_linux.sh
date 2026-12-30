@@ -64,21 +64,34 @@ arch="$(uname -m)"
 appdir="$dist_dir/tef-console-linux-$arch"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
+         "$appdir/usr/share/icons/hicolor/128x128/apps" \
          "$appdir/usr/share/icons/hicolor/256x256/apps" \
+         "$appdir/usr/share/icons/hicolor/512x512/apps" \
          "$appdir/usr/share/doc/tef-console" \
          "$appdir/usr/lib"
 
 cp "$binary" "$appdir/usr/bin/tef-console"
 chmod +x "$appdir/usr/bin/tef-console"
-python3 "$script_dir/make_icon.py" \
-    "$appdir/usr/share/icons/hicolor/256x256/apps/tef-console.png" 256 >/dev/null
+if [[ -f "$repo_root/assets/icons/tefdeck-256.png" ]]; then
+    cp "$repo_root/assets/icons/tefdeck-256.png" \
+        "$appdir/usr/share/icons/hicolor/256x256/apps/tef-console.png"
+    [[ -f "$repo_root/assets/icons/tefdeck-128.png" ]] && \
+        cp "$repo_root/assets/icons/tefdeck-128.png" \
+            "$appdir/usr/share/icons/hicolor/128x128/apps/tef-console.png"
+    [[ -f "$repo_root/assets/icons/tefdeck-512.png" ]] && \
+        cp "$repo_root/assets/icons/tefdeck-512.png" \
+            "$appdir/usr/share/icons/hicolor/512x512/apps/tef-console.png"
+else
+    python3 "$script_dir/make_icon.py" \
+        "$appdir/usr/share/icons/hicolor/256x256/apps/tef-console.png" 256 >/dev/null
+fi
 cp "$repo_root/README.md" "$appdir/usr/share/doc/tef-console/README.md"
 
 cat > "$appdir/usr/share/applications/tef-console.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=TEF668X Console
-Comment=TEF668X FMDX/XDR tuner console
+Name=TEF Deck
+Comment=Precision cross-platform console for TEF6686/TEF668x & XDR-GTK/FMDX tuners
 Exec=tef-console
 Icon=tef-console
 Terminal=false

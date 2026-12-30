@@ -114,11 +114,22 @@ if(TEF_CONSOLE_BUILD_DESKTOP)
         target_compile_options(tef_console_imgui PRIVATE -w)
     endif()
 
-    add_executable(tef_console
+    set(TEF_DESKTOP_SOURCES
         app/main.cpp
         app/app.cpp
         app/cli.cpp
     )
+    if(WIN32)
+        list(APPEND TEF_DESKTOP_SOURCES app/tefdeck.rc)
+    elseif(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/tefdeck.icns")
+        set(TEF_MACOS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/tefdeck.icns")
+        set_source_files_properties("${TEF_MACOS_ICON}" PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources"
+        )
+        list(APPEND TEF_DESKTOP_SOURCES "${TEF_MACOS_ICON}")
+    endif()
+
+    add_executable(tef_console ${TEF_DESKTOP_SOURCES})
     target_include_directories(tef_console PRIVATE app)
     target_link_libraries(tef_console PRIVATE tef_console_core tef_console_imgui ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -127,6 +138,9 @@ if(TEF_CONSOLE_BUILD_DESKTOP)
     if(APPLE)
         # SDL2 uses Cocoa; pkg-config normally adds these, keep explicit for static builds.
         target_link_libraries(tef_console PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+        set_target_properties(tef_console PROPERTIES
+            MACOSX_BUNDLE_ICON_FILE "tefdeck.icns"
+        )
     endif()
 endif()
 

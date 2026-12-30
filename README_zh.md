@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/tefdeck-256.png" width="96" alt="TEFDeck Icon" />
+
 # TEF Deck
 
 **面向 TEF6686 / TEF668x 与 XDR-GTK / FMDX 协议的跨平台精密无线电控制台（USB 串口、XDR TCP & 扩展 XDR 协议）**

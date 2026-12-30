@@ -73,30 +73,34 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$binary" "$contents/MacOS/tef-console"
 chmod +x "$contents/MacOS/tef-console"
 
-# Generate icon PNG and convert to .icns when macOS tooling is available.
-icon_png="$contents/Resources/AppIcon.png"
-python3 "$script_dir/make_icon.py" "$icon_png" 512 >/dev/null
-if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    iconset="$dist_dir/AppIcon.iconset"
-    rm -rf "$iconset"
-    mkdir -p "$iconset"
-    for spec in "16 icon_16x16.png" "32 icon_16x16@2x.png icon_32x32.png" \
-                "64 icon_32x32@2x.png" "128 icon_128x128.png" \
-                "256 icon_128x128@2x.png icon_256x256.png" \
-                "512 icon_256x256@2x.png icon_512x512.png" "1024 icon_512x512@2x.png"; do
-        sets=($spec)
-        px="${sets[0]}"
-        tmp="$iconset/$px.png"
-        sips -z "$px" "$px" "$icon_png" --out "$tmp" >/dev/null
-        for i in $(seq 1 $((${#sets[@]} - 1))); do
-            cp "$tmp" "$iconset/${sets[$i]}"
+# Copy prebuilt macOS .icns icon (fall back to iconutil generation if absent).
+if [[ -f "$repo_root/assets/icons/tefdeck.icns" ]]; then
+    cp "$repo_root/assets/icons/tefdeck.icns" "$contents/Resources/tefdeck.icns"
+else
+    icon_png="$contents/Resources/tefdeck.png"
+    python3 "$script_dir/make_icon.py" "$icon_png" 512 >/dev/null
+    if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+        iconset="$dist_dir/tefdeck.iconset"
+        rm -rf "$iconset"
+        mkdir -p "$iconset"
+        for spec in "16 icon_16x16.png" "32 icon_16x16@2x.png icon_32x32.png" \
+                    "64 icon_32x32@2x.png" "128 icon_128x128.png" \
+                    "256 icon_128x128@2x.png icon_256x256.png" \
+                    "512 icon_256x256@2x.png icon_512x512.png" "1024 icon_512x512@2x.png"; do
+            sets=($spec)
+            px="${sets[0]}"
+            tmp="$iconset/$px.png"
+            sips -z "$px" "$px" "$icon_png" --out "$tmp" >/dev/null
+            for i in $(seq 1 $((${#sets[@]} - 1))); do
+                cp "$tmp" "$iconset/${sets[$i]}"
+            done
+            rm -f "$tmp"
         done
-        rm -f "$tmp"
-    done
-    if iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns" 2>/dev/null; then
-        rm -f "$icon_png"
+        if iconutil -c icns "$iconset" -o "$contents/Resources/tefdeck.icns" 2>/dev/null; then
+            rm -f "$icon_png"
+        fi
+        rm -rf "$iconset"
     fi
-    rm -rf "$iconset"
 fi
 
 cat > "$contents/Info.plist" <<PLIST
@@ -120,7 +124,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key>
   <string>${app_version}</string>
   <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
+  <string>tefdeck.icns</string>
   <key>LSMinimumSystemVersion</key>
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>

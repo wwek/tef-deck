@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/tefdeck-256.png" width="96" alt="TEFDeck Icon" />
+
 # TEF Deck
 
 **Precision Cross-Platform Console for TEF6686 / TEF668x & XDR-GTK / FMDX Radio Tuners (USB Serial, XDR TCP & Extended XDR Protocol)**

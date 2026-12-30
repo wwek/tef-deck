@@ -267,7 +267,16 @@
   4-frame Mode B transmitter test (pilots + FAC encoding/CRC) that decodes
   all FAC fields; ctest 2/2 pass (308 checks). Verified Android debug/
   release builds + APK smoke.
-- Next: DRM30 SDC/MSC channel decoding + AAC/HE-AAC audio decode on the
-  Mode B OFDM/FAC front-end (needs ETSI ES 201 980 tables and a permissive
-  AAC/HE-AAC decoder or vendoring Dream/drmm); Phase 6 hardware validation
-  still requires human device testing.
+- 2026-12-30 slot 35: DRM30 Mode B SDC decode (4-QAM SDC mode 1, rate 1/2,
+  10 kHz): collect SDC cells from symbols 0/1 of super-frame first FAC blocks,
+  pilot-interpolated equalization, 4-QAM demap, SDC bit deinterleaver
+  (xin=644), rate-1/2 K=7 Viterbi, energy-dispersal descramble, CRC-16
+  verification, AFS index + 37-byte data field + data-entity parser (header
+  length/version/type, body bits, type-1 label extraction) exposed via
+  `DrmSdcInfo`/`sdcValid()`/`sdcInfo()` and status `SDC ok`. Extended
+  synthetic Mode B transmitter test to 2 super frames with per-frame FAC
+  identities + SDC block (multiplex description + label entity) and verified
+  FAC/SDC fields; desktop ctest 2/2 pass, Android debug/release builds + APK
+  smoke pass. Next: DRM30 16-QAM SDC mode 0, MSC channel decoding + AAC/
+  HE-AAC audio decode; Phase 6 hardware validation still requires human
+  device testing.

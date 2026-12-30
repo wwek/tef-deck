@@ -85,11 +85,20 @@ Work rules for each nightly slot:
       energy-dispersal descrambling, CRC-8 verification, FAC channel/service
       field parsing (`DrmFacInfo`, status text); synthetic 4-frame Mode B
       transmitter test with pilots + encoded FAC decodes all fields.
-- [ ] TODO: DRM30 full decoder — SDC/MSC channel decoding (cell
-      demapping/interleaving/time interleaver) and AAC/HE-AAC audio decode on
-      the Mode B OFDM/FAC front-end (needs ETSI ES 201 980 tables and a
-      permissive AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays
-      external-SDR only).
+- [x] DRM30 Mode B SDC decode (4-QAM SDC mode 1, code rate 1/2, 10 kHz):
+      SDC cell extraction from symbols 0/1 on super-frame first FAC blocks,
+      pilot-interpolated equalization, 4-QAM soft demap, SDC bit
+      deinterleaver (xin=644), rate-1/2 K=7 Viterbi, energy-dispersal
+      descrambling, CRC-16 verification, AFS index + 37-byte data field and
+      data-entity parsing (header/length/version/type/body bits, type-1 UTF-8
+      labels); `DrmSdcInfo`/`sdcValid()`/`sdcInfo()` and status `SDC ok`;
+      synthetic super-frame test with FAC + SDC decodes AFS/entities/label.
+- [ ] TODO: DRM30 full decoder — 16-QAM SDC mode 0, MSC channel decoding
+      (MSC symbol cell demapping, time/cell deinterleaving, multilevel
+      Viterbi for 16/64-QAM) and AAC/HE-AAC audio decode on the Mode B
+      OFDM/FAC/SDC front-end (needs ETSI ES 201 980 tables and a permissive
+      AAC/HE-AAC decoder or vendoring Dream/drmm; DRM+ stays external-SDR
+      only).
 
 ## Phase 2 — Audio & recording parity
 - [x] Recording parity: WAV recorder mute-pause gate (150 ms smoothed level,

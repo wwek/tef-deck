@@ -4279,18 +4279,94 @@ bool drmViterbiFac(const std::vector<float>& llr, uint8_t out_bits[72])
     return true;
 }
 
-std::vector<int> drmFacInterleaver()
+std::vector<int> drmBitInterleaver(int xin)
 {
-    std::vector<int> perm(130, 0);
-    perm[0] = 0;
-    for (int i = 1; i < 130; ++i) {
-        int value = (21 * perm[static_cast<size_t>(i - 1)] + 63) % 256;
-        while (value >= 130) {
-            value = (21 * value + 63) % 256;
+    int s = 1;
+    while (s < xin) {
+        s <<= 1;
+    }
+    const int q = s / 4 - 1;
+    const int t = 21; // 4-QAM
+    std::vector<int> perm(static_cast<size_t>(xin), 0);
+    for (int i = 1; i < xin; ++i) {
+        int value = (t * perm[static_cast<size_t>(i - 1)] + q) % s;
+        while (value >= xin) {
+            value = (t * value + q) % s;
         }
         perm[static_cast<size_t>(i)] = value;
     }
     return perm;
+}
+
+bool drmViterbiRateHalf(const std::vector<float>& llr, int data_bits, uint8_t* out_bits)
+{
+    const int steps = data_bits + 6;
+    if (static_cast<int>(llr.size()) != steps * 2) {
+        return false;
+    }
+    constexpr int states = 64;
+    const float neg_inf = -1e30f;
+    float metric[states];
+    float next_metric[states];
+    std::vector<int> prev_state(static_cast<size_t>(steps * states), 0);
+    std::vector<uint8_t> dec_bit(static_cast<size_t>(steps * states), 0);
+    for (int s = 0; s < states; ++s) {
+        metric[s] = neg_inf;
+    }
+    metric[0] = 0.0f;
+    auto bit_at = [](int state, int bit) { return (state >> bit) & 1; };
+    for (int i = 0; i < steps; ++i) {
+        for (int s = 0; s < states; ++s) {
+            next_metric[s] = neg_inf;
+            prev_state[static_cast<size_t>(i * states + s)] = 0;
+            dec_bit[static_cast<size_t>(i * states + s)] = 0;
+        }
+        const float l0 = llr[static_cast<size_t>(i * 2)];
+        const float l1 = llr[static_cast<size_t>(i * 2 + 1)];
+        for (int s = 0; s < states; ++s) {
+            if (metric[s] <= neg_inf * 0.5f) {
+                continue;
+            }
+            const int max_a = i >= data_bits ? 0 : 1;
+            for (int a = 0; a <= max_a; ++a) {
+                const int b0 = a ^ bit_at(s, 1) ^ bit_at(s, 2) ^ bit_at(s, 4) ^ bit_at(s, 5);
+                const int b1 = a ^ bit_at(s, 0) ^ bit_at(s, 1) ^ bit_at(s, 2) ^ bit_at(s, 5);
+                const float score = metric[s] + (b0 == 0 ? l0 : -l0) + (b1 == 0 ? l1 : -l1);
+                const int ns = ((s << 1) & 0x3F) | a;
+                if (score > next_metric[ns]) {
+                    next_metric[ns] = score;
+                    prev_state[static_cast<size_t>(i * states + ns)] = s;
+                    dec_bit[static_cast<size_t>(i * states + ns)] = static_cast<uint8_t>(a);
+                }
+            }
+        }
+        for (int s = 0; s < states; ++s) {
+            metric[s] = next_metric[s];
+        }
+    }
+    int state = 0;
+    std::vector<uint8_t> decoded(static_cast<size_t>(steps), 0);
+    for (int i = steps - 1; i >= 0; --i) {
+        decoded[static_cast<size_t>(i)] = dec_bit[static_cast<size_t>(i * states + state)];
+        state = prev_state[static_cast<size_t>(i * states + state)];
+    }
+    for (int i = 0; i < data_bits; ++i) {
+        out_bits[i] = decoded[static_cast<size_t>(i)];
+    }
+    return true;
+}
+
+uint16_t drmCrc16(const uint8_t* bits, size_t count)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t top = static_cast<uint16_t>(((crc >> 15) & 1u) ^ (bits[i] ? 1u : 0u));
+        crc = static_cast<uint16_t>(crc << 1);
+        if (top) {
+            crc ^= 0x1021u; // x^12 + x^5 + 1
+        }
+    }
+    return static_cast<uint16_t>(~crc);
 }
 
 } // namespace
@@ -4376,7 +4452,9 @@ void DrmDecoder::initOfdm()
     frame_synced_ = false;
     frame_symbol_ = 0;
     fac_cells_.clear();
+    sdc_cells_.clear();
     fac_info_ = DrmFacInfo {};
+    sdc_info_ = DrmSdcInfo {};
 }
 
 std::complex<float> DrmDecoder::ofdmAtAge(size_t age) const
@@ -4555,55 +4633,79 @@ void DrmDecoder::handleOfdmSymbol()
     const int s = frame_symbol_;
     if (s == 0) {
         fac_cells_.clear();
+        sdc_cells_.clear();
     }
-    if (s >= 2 && s <= 13) {
-        // Channel estimate from pilots in this symbol (linear interpolation).
-        std::vector<std::pair<int, std::complex<double>>> pilots;
-        pilots.reserve(64);
+    if (s == 0 || s == 1) {
+        std::vector<int> carriers;
+        carriers.reserve(170);
         for (int k = -103; k <= 103; ++k) {
-            std::complex<double> pilot;
-            if (!drmModeBPilot(s, k, &pilot)) {
+            std::complex<double> dummy;
+            if (k == 0 || drmModeBPilot(s, k, &dummy)) {
                 continue;
             }
-            const std::complex<double> y(ofdm_fft_[binOf(k)].real(),
-                                         ofdm_fft_[binOf(k)].imag());
-            pilots.emplace_back(k, y / pilot);
+            carriers.push_back(k);
         }
+        extractEqualizedCells(s, carriers.data(), carriers.size(), &sdc_cells_);
+    }
+    if (s >= 2 && s <= 13) {
         const int* carriers = nullptr;
         const size_t count = drmModeBFacCarriers(s, &carriers);
-        for (size_t i = 0; i < count; ++i) {
-            const int k = carriers[i];
-            std::complex<double> h_est(1.0, 0.0);
-            if (!pilots.empty()) {
-                const auto upper = std::lower_bound(
-                    pilots.begin(), pilots.end(), k,
-                    [](const std::pair<int, std::complex<double>>& p, int value) {
-                        return p.first < value;
-                    });
-                if (upper == pilots.begin()) {
-                    h_est = upper->second;
-                } else if (upper == pilots.end()) {
-                    h_est = pilots.back().second;
-                } else if (upper->first == k) {
-                    h_est = upper->second;
-                } else {
-                    const auto lower = upper - 1;
-                    const double t = static_cast<double>(k - lower->first) /
-                                     static_cast<double>(upper->first - lower->first);
-                    h_est = lower->second * (1.0 - t) + upper->second * t;
-                }
-            }
-            const std::complex<double> z =
-                std::complex<double>(ofdm_fft_[binOf(k)].real(), ofdm_fft_[binOf(k)].imag()) /
-                h_est;
-            fac_cells_.emplace_back(static_cast<float>(z.real()),
-                                    static_cast<float>(z.imag()));
-        }
+        extractEqualizedCells(s, carriers, count, &fac_cells_);
     }
     if (s == 13) {
         decodeFacFrame();
+        if (fac_info_.valid && (fac_info_.identity == 0 || fac_info_.identity == 3) &&
+            fac_info_.sdc_mode == 1 && fac_info_.spectrum_occupancy == 3) {
+            decodeSdcFrame();
+        }
     }
     frame_symbol_ = (s + 1) % 15;
+}
+
+void DrmDecoder::extractEqualizedCells(int symbol, const int* carriers, size_t count,
+                                       std::vector<std::complex<float>>* out)
+{
+    constexpr size_t tu = ofdmModeBFftSize();
+    auto binOf = [](int k) {
+        return static_cast<size_t>((k + static_cast<int>(tu)) % static_cast<int>(tu));
+    };
+    std::vector<std::pair<int, std::complex<double>>> pilots;
+    pilots.reserve(64);
+    for (int k = -103; k <= 103; ++k) {
+        std::complex<double> pilot;
+        if (!drmModeBPilot(symbol, k, &pilot)) {
+            continue;
+        }
+        const std::complex<double> y(ofdm_fft_[binOf(k)].real(),
+                                     ofdm_fft_[binOf(k)].imag());
+        pilots.emplace_back(k, y / pilot);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const int k = carriers[i];
+        std::complex<double> h_est(1.0, 0.0);
+        if (!pilots.empty()) {
+            const auto upper = std::lower_bound(
+                pilots.begin(), pilots.end(), k,
+                [](const std::pair<int, std::complex<double>>& p, int value) {
+                    return p.first < value;
+                });
+            if (upper == pilots.begin()) {
+                h_est = upper->second;
+            } else if (upper == pilots.end()) {
+                h_est = pilots.back().second;
+            } else if (upper->first == k) {
+                h_est = upper->second;
+            } else {
+                const auto lower = upper - 1;
+                const double t = static_cast<double>(k - lower->first) /
+                                 static_cast<double>(upper->first - lower->first);
+                h_est = lower->second * (1.0 - t) + upper->second * t;
+            }
+        }
+        const std::complex<double> z =
+            std::complex<double>(ofdm_fft_[binOf(k)].real(), ofdm_fft_[binOf(k)].imag()) / h_est;
+        out->emplace_back(static_cast<float>(z.real()), static_cast<float>(z.imag()));
+    }
 }
 
 void DrmDecoder::decodeFacFrame()
@@ -4618,7 +4720,7 @@ void DrmDecoder::decodeFacFrame()
         llr[i * 2] = fac_cells_[i].real();
         llr[i * 2 + 1] = fac_cells_[i].imag();
     }
-    const std::vector<int> perm = drmFacInterleaver();
+    const std::vector<int> perm = drmBitInterleaver(130);
     std::vector<float> v(130, 0.0f);
     for (size_t i = 0; i < 130; ++i) {
         v[static_cast<size_t>(perm[i])] = llr[i];
@@ -4680,6 +4782,132 @@ void DrmDecoder::decodeFacFrame()
     info.frames_decoded = fac_info_.frames_decoded + 1;
     info.crc_errors = fac_info_.crc_errors;
     fac_info_ = info;
+}
+
+void DrmDecoder::decodeSdcFrame()
+{
+    if (sdc_cells_.size() != 322) {
+        ++sdc_info_.crc_errors;
+        return;
+    }
+    std::vector<float> llr(644, 0.0f);
+    for (size_t i = 0; i < 322; ++i) {
+        llr[i * 2] = sdc_cells_[i].real();
+        llr[i * 2 + 1] = sdc_cells_[i].imag();
+    }
+    const std::vector<int> perm = drmBitInterleaver(644);
+    std::vector<float> v(644, 0.0f);
+    for (size_t i = 0; i < 644; ++i) {
+        v[static_cast<size_t>(perm[i])] = llr[i];
+    }
+    uint8_t decoded[316] = {};
+    if (!drmViterbiRateHalf(v, 316, decoded)) {
+        ++sdc_info_.crc_errors;
+        return;
+    }
+    uint16_t prbs = 0x1FF;
+    uint8_t bits[316] = {};
+    for (size_t i = 0; i < 316; ++i) {
+        const uint8_t p = drmNextPrbsBit(prbs);
+        bits[i] = static_cast<uint8_t>(decoded[i] ^ p);
+    }
+    int afs_index = 0;
+    for (int i = 0; i < 4; ++i) {
+        afs_index = (afs_index << 1) | (bits[i] ? 1 : 0);
+    }
+    uint16_t received_crc = 0;
+    for (int i = 0; i < 16; ++i) {
+        received_crc = static_cast<uint16_t>((received_crc << 1) | (bits[300 + i] ? 1u : 0u));
+    }
+    std::vector<uint8_t> crc_input;
+    crc_input.reserve(304);
+    crc_input.push_back(0);
+    crc_input.push_back(0);
+    crc_input.push_back(0);
+    crc_input.push_back(0);
+    for (int i = 0; i < 4; ++i) {
+        crc_input.push_back(bits[i]);
+    }
+    for (int i = 4; i < 300; ++i) {
+        crc_input.push_back(bits[i]);
+    }
+    const uint16_t expected_crc = drmCrc16(crc_input.data(), crc_input.size());
+    if (received_crc != expected_crc) {
+        ++sdc_info_.crc_errors;
+        return;
+    }
+    DrmSdcInfo info;
+    info.valid = true;
+    info.afs_index = afs_index;
+    info.data.resize(37);
+    for (size_t i = 0; i < 37; ++i) {
+        uint8_t byte = 0;
+        for (int b = 0; b < 8; ++b) {
+            byte = static_cast<uint8_t>((byte << 1) | (bits[4 + i * 8 + static_cast<size_t>(b)] ? 1u : 0u));
+        }
+        info.data[i] = byte;
+    }
+    // Data entities are byte aligned: 12-bit header + 4-bit first field + length bytes.
+    const uint8_t* data_bits = bits + 4;
+    constexpr int data_bit_count = 37 * 8;
+    int bitpos = 0;
+    while (bitpos + 16 <= data_bit_count) {
+        bool any_one = false;
+        for (int i = bitpos; i < data_bit_count; ++i) {
+            if (data_bits[i]) {
+                any_one = true;
+                break;
+            }
+        }
+        if (!any_one) {
+            break;
+        }
+        int length = 0;
+        for (int i = 0; i < 7; ++i) {
+            length = (length << 1) | (data_bits[bitpos + i] ? 1 : 0);
+        }
+        const bool version = data_bits[bitpos + 7] != 0;
+        int type = 0;
+        for (int i = 0; i < 4; ++i) {
+            type = (type << 1) | (data_bits[bitpos + 8 + i] ? 1 : 0);
+        }
+        bitpos += 12;
+        const int body_bits_count = 4 + length * 8;
+        if (bitpos + body_bits_count > data_bit_count) {
+            break;
+        }
+        DrmSdcEntity entity;
+        entity.type = type;
+        entity.version = version;
+        entity.length = length;
+        entity.body_bits.reserve(static_cast<size_t>(body_bits_count));
+        for (int i = 0; i < body_bits_count; ++i) {
+            entity.body_bits.push_back(data_bits[bitpos + i] ? 1 : 0);
+        }
+        if (type == 1 && length > 0) {
+            std::string label;
+            for (int i = 0; i < length; ++i) {
+                int ch = 0;
+                for (int b = 0; b < 8; ++b) {
+                    ch = (ch << 1) | (data_bits[bitpos + 4 + i * 8 + b] ? 1 : 0);
+                }
+                if (ch != 0) {
+                    label.push_back(static_cast<char>(ch));
+                }
+            }
+            while (!label.empty() && (label.back() == ' ' || label.back() == '\0')) {
+                label.pop_back();
+            }
+            if (!label.empty()) {
+                info.labels.push_back(label);
+            }
+        }
+        info.entities.push_back(std::move(entity));
+        bitpos += body_bits_count;
+    }
+    info.blocks_decoded = sdc_info_.blocks_decoded + 1;
+    info.crc_errors = sdc_info_.crc_errors;
+    sdc_info_ = info;
 }
 
 void DrmDecoder::setSourceMode(DrmSourceMode mode)
@@ -4847,11 +5075,20 @@ DecoderStatus DrmDecoder::status() const
         if (fac_info_.valid) {
             const char* layer = fac_info_.base_layer ? "base" : "enh";
             const char* svc = fac_info_.audio_data ? "data" : "audio";
-            std::snprintf(buf, sizeof(buf),
-                          "%s: 10 kHz OFDM detected, OFDM sync Mode B "
-                          "(%llu symbols, FAC ok occ=%d %s svc=%s lang=%d)",
-                          source, static_cast<unsigned long long>(ofdm_symbols_),
-                          fac_info_.spectrum_occupancy, layer, svc, fac_info_.language);
+            if (sdc_info_.valid) {
+                std::snprintf(buf, sizeof(buf),
+                              "%s: 10 kHz OFDM detected, OFDM sync Mode B "
+                              "(%llu symbols, FAC ok occ=%d %s svc=%s, SDC ok afs=%d ent=%zu)",
+                              source, static_cast<unsigned long long>(ofdm_symbols_),
+                              fac_info_.spectrum_occupancy, layer, svc, sdc_info_.afs_index,
+                              sdc_info_.entities.size());
+            } else {
+                std::snprintf(buf, sizeof(buf),
+                              "%s: 10 kHz OFDM detected, OFDM sync Mode B "
+                              "(%llu symbols, FAC ok occ=%d %s svc=%s lang=%d)",
+                              source, static_cast<unsigned long long>(ofdm_symbols_),
+                              fac_info_.spectrum_occupancy, layer, svc, fac_info_.language);
+            }
         } else {
             std::snprintf(buf, sizeof(buf),
                           "%s: 10 kHz OFDM detected, SNR~%.1f dB, OFDM sync Mode B "

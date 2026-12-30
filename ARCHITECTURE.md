@@ -94,8 +94,10 @@ Rules:
   partial wake lock and ongoing notification (Stop action). `MainActivity`
   binds for control/snapshots and unbinds on destroy without stopping active
   sessions.
-- Android `UsbSerialSession`: dedicated reader and writer threads; reader
-  feeds JNI `nativeFeedRx`, writer drains `nativeTakeTx` via bulk OUT.
+- Android `UsbSerialSession`: claims CDC comm/data interfaces, sends
+  SET_LINE_CODING 115200 8N1 + SET_CONTROL_LINE_STATE before bulk I/O, then
+  runs dedicated reader/writer threads; reader feeds JNI `nativeFeedRx`,
+  writer drains `nativeTakeTx` via bulk OUT.
 - Android `AudioCapture`: dedicated AudioRecord reader thread captures
   interleaved stereo PCM16 and calls `nativeFeedAudio`; JNI processes
   spectrum/stereo decoders/recorder synchronously.

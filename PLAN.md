@@ -149,7 +149,10 @@ Work rules for each nightly slot:
       `TefSessionService` (bound + started FGS, `connectedDevice|microphone`
       types, ongoing notification with Stop action, partial wake lock,
       native handle ownership) so sessions survive activity destruction.
-- [ ] USB CDC control transfers (SET_LINE_CODING 115200 8N1) before bulk I/O.
+- [x] USB CDC control transfers (SET_LINE_CODING 115200 8N1) before bulk I/O:
+      detect/claim CDC comm + data interfaces, send SET_LINE_CODING (0x20)
+      and SET_CONTROL_LINE_STATE DTR|RTS (0x22) before starting reader/writer
+      threads; release interfaces on stop; log/continue on control failure.
 - [ ] AudioTrack monitor playback mirroring desktop monitor gain/mute.
 - [ ] Recording to app external files + share/save; Android permissions flow.
 - [ ] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/

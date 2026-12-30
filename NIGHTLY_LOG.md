@@ -182,6 +182,12 @@
   stopping active sessions; manifest permissions/service declaration,
   notification permission request, status icon drawable. Verified Android
   `assembleDebug`.
-- Next: Phase 5 Android parity (USB CDC SET_LINE_CODING control transfer,
-  AudioTrack monitor, recording share/save + permissions flow, Compose
+- 2026-12-30 slot 27: Android USB CDC control transfers (Phase 5 item 2):
+  `UsbSerialSession` now discovers CDC comm (0x02) + data (0x0A) interfaces,
+  claims both, sends SET_LINE_CODING (0x20, 115200 8N1) and
+  SET_CONTROL_LINE_STATE DTR|RTS (0x22) before bulk threads, logs control
+  failures and continues, releases interfaces on stop; added
+  `lineCoding115200()` helper. Verified Android `assembleDebug`.
+- Next: Phase 5 Android parity (AudioTrack monitor playback mirroring
+  desktop gain/mute, recording share/save + permissions flow, Compose
   parity, release APK); then Phase 6 hardware validation.

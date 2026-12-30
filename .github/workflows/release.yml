@@ -242,16 +242,32 @@ jobs:
             echo "::error::Stable release tags require TEF_RELEASE_KEYSTORE_B64 signing secret to avoid publishing disposable debug-signed APKs."
             exit 1
           else
-            echo "::warning::TEF_RELEASE_KEYSTORE_B64 not configured; packaging dry-run/prerelease APK explicitly marked -debug-signed.apk"
+            echo "::warning::TEF_RELEASE_KEYSTORE_B64 not configured; generating ephemeral preview keystore for prerelease/dry-run APK (-debug-signed.apk)"
+            PREVIEW_KS="$RUNNER_TEMP/preview-debug.jks"
+            rm -f "$PREVIEW_KS"
+            keytool -genkeypair -noprompt \
+              -keystore "$PREVIEW_KS" \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=TEFDeck Preview,O=TEFDeck,C=US"
+            echo "TEF_RELEASE_KEYSTORE=$PREVIEW_KS" >> "$GITHUB_ENV"
+            echo "TEF_PREVIEW_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "TEF_PREVIEW_KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "TEF_PREVIEW_KEY_PASSWORD=android" >> "$GITHUB_ENV"
             echo "APK_SIGNED=false" >> "$GITHUB_ENV"
           fi
       - name: Test, Lint & Build APK
         env:
           VER: ${{ needs.meta.outputs.ver }}
           RUN_NUMBER: ${{ github.run_number }}
-          TEF_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.TEF_RELEASE_KEYSTORE_PASSWORD }}
-          TEF_RELEASE_KEY_ALIAS: ${{ secrets.TEF_RELEASE_KEY_ALIAS }}
-          TEF_RELEASE_KEY_PASSWORD: ${{ secrets.TEF_RELEASE_KEY_PASSWORD }}
+          TEF_RELEASE_KEYSTORE_PASSWORD: ${{ env.APK_SIGNED == 'true' && secrets.TEF_RELEASE_KEYSTORE_PASSWORD || env.TEF_PREVIEW_KEYSTORE_PASSWORD }}
+          TEF_RELEASE_KEY_ALIAS: ${{ env.APK_SIGNED == 'true' && secrets.TEF_RELEASE_KEY_ALIAS || env.TEF_PREVIEW_KEY_ALIAS }}
+          TEF_RELEASE_KEY_PASSWORD: ${{ env.APK_SIGNED == 'true' && secrets.TEF_RELEASE_KEY_PASSWORD || env.TEF_PREVIEW_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           cd android

@@ -510,10 +510,16 @@ static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl)
 // Compute unnormalized log likelihood log(p(1) / p(0)) of bits corresponding to several FSK symbols at once
 static void ft8_decode_multi_symbols(const WF_ELEM_T* wf, int num_bins, int n_syms, int bit_idx, float* log174)
 {
+    // Fixed upper bound for n_syms <= 3 (9 bits -> 512 tone combinations) to avoid C99 VLAs on MSVC.
+    enum { kMaxMultiSymbolTones = 512 };
     const int n_bits = 3 * n_syms;
     const int n_tones = (1 << n_bits);
+    if (n_syms < 1 || n_syms > 3 || n_tones > kMaxMultiSymbolTones)
+    {
+        return;
+    }
 
-    float s2[n_tones];
+    float s2[kMaxMultiSymbolTones];
 
     for (int j = 0; j < n_tones; ++j)
     {

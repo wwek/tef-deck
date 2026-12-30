@@ -632,6 +632,15 @@ Java_cn_tefconsole_app_NativeBridge_nativeStartNetAudio(JNIEnv* env, jobject, jl
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeRequestStopNetAudio(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->net_audio.requestStop();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeStopNetAudio(JNIEnv*, jobject, jlong handle)
 {
     AndroidSession* session = sessionFrom(handle);

@@ -31,6 +31,7 @@ object NativeBridge {
     external fun nativeSetDecoder(handle: Long, mode: Int): Boolean
     external fun nativeFeedAudio(handle: Long, pcm: ShortArray, frames: Int)
     external fun nativeStartNetAudio(handle: Long, mode: Int, httpUrl: String, rtpPort: Int): Boolean
+    external fun nativeRequestStopNetAudio(handle: Long)
     external fun nativeStopNetAudio(handle: Long)
     external fun nativePumpNetAudio(handle: Long): Int
     external fun nativeReadMonitor(handle: Long, out: ShortArray, frames: Int): Int

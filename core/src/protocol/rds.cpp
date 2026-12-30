@@ -47,7 +47,7 @@ bool mjdToYmd(int mjd, int* year, int* month, int* day)
     const int k = (m_prime == 14 || m_prime == 15) ? 1 : 0;
     const int y = y_prime + k + 1900;
     const int m = m_prime - 1 - k * 12;
-    if (y < 1970 || y > 2150 || m < 1 || m > 12 || d < 1 || d > 31) {
+    if (y < 1969 || y > 2150 || m < 1 || m > 12 || d < 1 || d > 31) {
         return false;
     }
     *year = y;

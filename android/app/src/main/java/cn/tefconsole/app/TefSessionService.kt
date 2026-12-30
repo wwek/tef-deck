@@ -545,7 +545,8 @@ class TefSessionService : Service() {
         refreshForegroundState()
     }
 
-    // Non-blocking stop signal safe on main thread: never joins threads or blocks on DNS/socket teardown.
+    // Non-blocking stop signal safe on main thread: wakes only net_audio without touching
+    // the active USB / XDR TCP RadioController session.
     private fun signalStopNetAudioNonBlocking() {
         netAudioGen.incrementAndGet()
         netAudioRunning = false
@@ -554,7 +555,7 @@ class TefSessionService : Service() {
         val h = handleRwLock.read { handle }
         if (h != 0L) {
             try {
-                NativeBridge.nativeRequestStop(h)
+                NativeBridge.nativeRequestStopNetAudio(h)
             } catch (_: Throwable) {
             }
         }

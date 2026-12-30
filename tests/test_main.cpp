@@ -6,6 +6,7 @@
 #include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/callsign_lookup.h"
+#include "tefconsole/engine/console_engine.h"
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/decode_log_exporter.h"
 #include "tefconsole/engine/favorites.h"
@@ -14,6 +15,7 @@
 #include "tefconsole/engine/server_profiles.h"
 #include "tefconsole/engine/update_checker.h"
 #include "tefconsole/engine/wefax_scheduler.h"
+#include "tefconsole/io/queue_transport.h"
 #include "tefconsole/io/tcp_transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
@@ -5127,6 +5129,34 @@ void testNetAudioReceiverAndProfiles()
         t2.join();
         check(!rx.isRunning(), "Concurrent NetAudioReceiver start/stop stress completes cleanly");
     }
+
+    // 8. Isolation check: requestStopNetAudio() / stopNetAudio() must never drop an active RadioController.
+    {
+        engine::ConsoleEngine eng;
+        auto q = std::make_shared<io::QueueTransport>();
+        eng.radio().setSharedTransport(q);
+        check(eng.radio().connect("loopback-usb", 115200),
+              "ConsoleEngine connects loopback RadioController");
+        const char kHandshake[] = "OK\nM0\nT99900\n";
+        q->pushRx(reinterpret_cast<const uint8_t*>(kHandshake), sizeof(kHandshake) - 1);
+        for (int i = 0; i < 30 && !eng.radio().snapshot().session_ready; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(eng.radio().snapshot().connected && eng.radio().snapshot().session_ready,
+              "RadioController reaches session_ready before net_audio toggle");
+
+        audio::NetAudioConfig rtp_cfg;
+        rtp_cfg.mode = audio::NetAudioMode::RtpPush;
+        rtp_cfg.rtp_port = 0;
+        check(eng.netAudio().start(rtp_cfg), "Starts companion RTP audio while radio is connected");
+        eng.requestStopNetAudio();
+        eng.stopNetAudio();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const auto rs = eng.radio().snapshot();
+        check(rs.connected && rs.session_ready,
+              "requestStopNetAudio/stopNetAudio leaves active RadioController connected and ready");
+        eng.radio().disconnect();
+    }
 #endif
 }
 
@@ -5225,6 +5255,16 @@ void testSignalUnitsAndAdvancedRds()
     const auto ch_bad = rds.group(bad4a);
     check(!ch_bad.ct && rds.ctUtc() == "2026-04-12 22:30 UTC",
           "Malformed RDS Group 4A CT (hour=27) is safely rejected");
+
+    // 1970-01-01 01:00 UTC with -05:00 offset wraps cleanly to 1969-12-31 20:00 -05:00.
+    constexpr int kMjd1970 = 40587;
+    protocol::RdsGroup g4a_wrap {};
+    g4a_wrap.b = static_cast<uint16_t>((4U << 12) | ((kMjd1970 >> 15) & 0x03));
+    g4a_wrap.c = static_cast<uint16_t>(((kMjd1970 & 0x7FFF) << 1) | 0U);
+    g4a_wrap.d = static_cast<uint16_t>((1U << 12) | (0U << 6) | (1U << 5) | 10U); // -05:00
+    const auto ch_wrap = rds.group(g4a_wrap);
+    check(ch_wrap.ct && rds.ctLocal() == "1969-12-31 20:00 -05:00",
+          "RDS Group 4A CT handles 1970-01-01 negative timezone wrap to 1969-12-31");
 }
 
 } // namespace

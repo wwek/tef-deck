@@ -23,6 +23,7 @@ ConsoleEngine::ConsoleEngine()
 ConsoleEngine::~ConsoleEngine()
 {
     stopRecording();
+    stopNetAudio();
     stopAudio();
     radio_.disconnect();
 }
@@ -111,6 +112,13 @@ void ConsoleEngine::poll()
     const dsp::IqDemodConfig iq_cfg = iq_demod_.config();
     audio_.setMonitorBypassCapture(iq_cfg.enabled);
 
+    if (net_audio_.isRunning()) {
+        std::vector<float> net_frames = net_audio_.takeFrames();
+        if (net_frames.size() >= 2) {
+            audio_.pushExternalCapturedFrames(net_frames.data(), net_frames.size() / 2U);
+        }
+    }
+
     std::vector<float> frames = audio_.takeCapturedFrames();
     if (frames.size() >= 2) {
         const size_t frame_count = frames.size() / 2;
@@ -152,13 +160,42 @@ void ConsoleEngine::poll()
 
 bool ConsoleEngine::startAudio(const std::string& input_id, const std::string& output_id)
 {
+    stopNetAudio();
+    audio_monitor_only_ = false;
     return audio_.start(input_id, output_id);
 }
 
 void ConsoleEngine::stopAudio()
 {
+    audio_monitor_only_ = false;
     audio_.stop();
     audio_level_dbfs_.store(-120.0f);
+}
+
+bool ConsoleEngine::startNetAudio(const audio::NetAudioConfig& cfg, const std::string& output_id)
+{
+    stopNetAudio();
+    if (cfg.mode == audio::NetAudioMode::None) {
+        return true;
+    }
+    if (!net_audio_.start(cfg)) {
+        return false;
+    }
+    if (!audio_.isRunning() || !audio_monitor_only_) {
+        audio_.stop();
+        audio_monitor_only_ = audio_.startMonitorOnly(output_id);
+    }
+    return true;
+}
+
+void ConsoleEngine::stopNetAudio()
+{
+    net_audio_.stop();
+    if (audio_monitor_only_) {
+        audio_monitor_only_ = false;
+        audio_.stop();
+        audio_level_dbfs_.store(-120.0f);
+    }
 }
 
 bool ConsoleEngine::startRecording(const std::string& path, audio::RecordingFormat format)

@@ -30,6 +30,9 @@ object NativeBridge {
     external fun nativeSetMode(handle: Long, mode: Int): Boolean
     external fun nativeSetDecoder(handle: Long, mode: Int): Boolean
     external fun nativeFeedAudio(handle: Long, pcm: ShortArray, frames: Int)
+    external fun nativeStartNetAudio(handle: Long, mode: Int, httpUrl: String, rtpPort: Int): Boolean
+    external fun nativeStopNetAudio(handle: Long)
+    external fun nativePumpNetAudio(handle: Long): Int
     external fun nativeReadMonitor(handle: Long, out: ShortArray, frames: Int): Int
     external fun nativeSetMonitorEnabled(handle: Long, enabled: Boolean): Boolean
     external fun nativeSetMonitorVolume(handle: Long, volume: Float): Boolean
@@ -90,6 +93,9 @@ object NativeBridge {
         guestOnly: Boolean,
         autoReconnect: Boolean,
         note: String,
+        audioMode: String,
+        audioUrl: String,
+        rtpPort: Int,
     ): String
     external fun nativeRemoveServerProfile(handle: Long, id: String): Boolean
     external fun nativeTouchServerProfile(handle: Long, id: String, rttMs: Int): Boolean

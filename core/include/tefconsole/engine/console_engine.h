@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tefconsole/audio/audio_engine.h"
+#include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/iq_demodulator.h"
@@ -33,6 +34,8 @@ public:
     const RadioController& radio() const { return radio_; }
     audio::AudioEngine& audio() { return audio_; }
     const audio::AudioEngine& audio() const { return audio_; }
+    audio::NetAudioReceiver& netAudio() { return net_audio_; }
+    const audio::NetAudioReceiver& netAudio() const { return net_audio_; }
     dsp::SpectrumAnalyzer& spectrum() { return spectrum_; }
     const dsp::SpectrumAnalyzer& spectrum() const { return spectrum_; }
     dsp::IqDemodulator& iqDemodulator() { return iq_demod_; }
@@ -52,6 +55,9 @@ public:
 
     bool startAudio(const std::string& input_id = "", const std::string& output_id = "");
     void stopAudio();
+    bool startNetAudio(const audio::NetAudioConfig& cfg, const std::string& output_id = "");
+    void stopNetAudio();
+    bool isNetAudioRunning() const { return net_audio_.isRunning(); }
     bool startRecording(const std::string& path,
                         audio::RecordingFormat format = audio::RecordingFormat::Wav);
     bool stopRecording();
@@ -65,6 +71,8 @@ private:
 
     RadioController radio_;
     audio::AudioEngine audio_;
+    audio::NetAudioReceiver net_audio_;
+    bool audio_monitor_only_ = false;
     dsp::SpectrumAnalyzer spectrum_;
     dsp::IqDemodulator iq_demod_;
     decode::DecoderEngine decoders_;

@@ -1,5 +1,6 @@
 #include "tefconsole/audio/audio_pipeline.h"
 #include "tefconsole/audio/audio_prefs.h"
+#include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/iq_demodulator.h"
@@ -26,6 +27,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -4777,6 +4779,240 @@ void testComplexIqEngine()
     check(all_finite, "IQ demodulator outputs 0 NaN/Inf on malformed inputs");
 }
 
+void testNetAudioReceiverAndProfiles()
+{
+    // 1. Safe HTTP URL validation (CRLF injection, bad scheme, port bounds).
+    audio::ParsedAudioUrl parsed;
+    std::string err;
+    check(audio::parseSafeHttpAudioUrl("http://192.168.1.50:8080/audio?fmt=pcm", &parsed, &err) &&
+              parsed.host == "192.168.1.50" && parsed.port == 8080 &&
+              parsed.path == "/audio?fmt=pcm",
+          "Valid HTTP audio URL parses host, port, and query path");
+    check(audio::parseSafeHttpAudioUrl("http://[::1]:8000/stream", &parsed, &err) &&
+              parsed.host == "::1" && parsed.port == 8000 && parsed.path == "/stream",
+          "IPv6 HTTP audio URL parses cleanly");
+    check(!audio::parseSafeHttpAudioUrl("http://127.0.0.1/audio\r\nX-Injected: 1", &parsed, &err),
+          "HTTP audio URL rejects CRLF header injection");
+    check(!audio::parseSafeHttpAudioUrl("https://example.com/audio", &parsed, &err),
+          "HTTP audio URL rejects unsupported scheme");
+    check(!audio::parseSafeHttpAudioUrl("http://127.0.0.1:99999/audio", &parsed, &err),
+          "HTTP audio URL rejects out-of-range port");
+    check(audio::defaultHttpAudioUrlForHost("10.0.0.8") == "http://10.0.0.8/audio",
+          "Default HTTP audio URL derives from host");
+
+    // 2. ServerProfileStore backward compatibility (legacy JSON without audio_mode/rtp_port)
+    //    and round-trip persistence of new fields.
+    {
+        const std::string legacy_path = "/tmp/tef_console_legacy_servers.json";
+        {
+            std::ofstream out(legacy_path, std::ios::trunc);
+            out << "{\"version\":1,\"profiles\":[{\"id\":\"legacy_1\",\"name\":\"Old\","
+                   "\"host\":\"10.1.2.3\",\"port\":7373,\"password\":\"\"}]}\n";
+        }
+        engine::ServerProfileStore store;
+        check(store.load(legacy_path) && store.profiles().size() == 1 &&
+                  store.profiles()[0].audio_mode == "none" &&
+                  store.profiles()[0].rtp_port == 5004,
+              "Legacy server profile JSON loads safely with default audio_mode=none and rtp_port=5004");
+        std::remove(legacy_path.c_str());
+
+        const std::string new_path = "/tmp/tef_console_net_audio_servers.json";
+        engine::ServerProfile p;
+        p.name = "Roof TEF";
+        p.host = "192.168.50.10";
+        p.port = 7373;
+        p.audio_mode = "rtp_push";
+        p.audio_stream_url = "http://192.168.50.10/audio";
+        p.rtp_port = 5012;
+        std::string pid;
+        check(store.addProfile(p, &pid) && store.save(new_path, false),
+              "Saves server profile with companion audio fields");
+        engine::ServerProfileStore reloaded;
+        check(reloaded.load(new_path) && reloaded.findProfile(pid) != nullptr &&
+                  reloaded.findProfile(pid)->audio_mode == "rtp_push" &&
+                  reloaded.findProfile(pid)->rtp_port == 5012 &&
+                  reloaded.findProfile(pid)->audio_stream_url == "http://192.168.50.10/audio",
+              "Reloads server profile audio_mode, audio_stream_url, and rtp_port");
+        std::remove(new_path.c_str());
+    }
+
+#ifndef _WIN32
+    // 3. Loopback Mock HTTP Pull server with chunked WAV 48kHz stereo stream + clean disconnect exit.
+    {
+        int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        check(listen_fd >= 0, "Mock HTTP audio server socket creates");
+        int reuse = 1;
+        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        struct sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        check(::bind(listen_fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0 &&
+                  ::listen(listen_fd, 4) == 0,
+              "Mock HTTP audio server binds and listens on loopback");
+        socklen_t alen = sizeof(addr);
+        ::getsockname(listen_fd, reinterpret_cast<struct sockaddr*>(&addr), &alen);
+        const uint16_t port = ntohs(addr.sin_port);
+
+        std::atomic<bool> server_stop {false};
+        std::thread srv([&]() {
+            struct pollfd pfd {};
+            pfd.fd = listen_fd;
+            pfd.events = POLLIN;
+            while (!server_stop.load()) {
+                if (::poll(&pfd, 1, 50) <= 0) continue;
+                int cfd = ::accept(listen_fd, nullptr, nullptr);
+                if (cfd < 0) continue;
+                char req_buf[1024];
+                (void)::recv(cfd, req_buf, sizeof(req_buf), 0);
+
+                // Build a 44-byte RIFF/WAVE header + 480 frames of known stereo PCM16.
+                std::vector<uint8_t> body(44 + 480 * 4, 0);
+                std::memcpy(body.data(), "RIFF", 4);
+                const uint32_t riff_sz = static_cast<uint32_t>(body.size() - 8);
+                std::memcpy(body.data() + 4, &riff_sz, 4);
+                std::memcpy(body.data() + 8, "WAVEfmt ", 8);
+                const uint32_t fmt_sz = 16;
+                const uint16_t pcm_fmt = 1, ch = 2, align = 4, bits = 16;
+                const uint32_t sr = 48000, byte_rate = 48000 * 4;
+                std::memcpy(body.data() + 16, &fmt_sz, 4);
+                std::memcpy(body.data() + 20, &pcm_fmt, 2);
+                std::memcpy(body.data() + 22, &ch, 2);
+                std::memcpy(body.data() + 24, &sr, 4);
+                std::memcpy(body.data() + 28, &byte_rate, 4);
+                std::memcpy(body.data() + 32, &align, 2);
+                std::memcpy(body.data() + 34, &bits, 2);
+                std::memcpy(body.data() + 36, "data", 4);
+                const uint32_t data_sz = 480 * 4;
+                std::memcpy(body.data() + 40, &data_sz, 4);
+                for (int i = 0; i < 480; ++i) {
+                    const int16_t l = 16384;  // +0.5
+                    const int16_t r = -8192;  // -0.25
+                    std::memcpy(body.data() + 44 + i * 4, &l, 2);
+                    std::memcpy(body.data() + 44 + i * 4 + 2, &r, 2);
+                }
+
+                // Send chunked HTTP response split across two chunks.
+                const std::string hdr =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: audio/wav\r\n"
+                    "Transfer-Encoding: chunked\r\n\r\n";
+                (void)::send(cfd, hdr.data(), hdr.size(), 0);
+                const size_t split = 100;
+                char csz1[32], csz2[32];
+                std::snprintf(csz1, sizeof(csz1), "%zx\r\n", split);
+                std::snprintf(csz2, sizeof(csz2), "%zx\r\n", body.size() - split);
+                (void)::send(cfd, csz1, std::strlen(csz1), 0);
+                (void)::send(cfd, body.data(), split, 0);
+                (void)::send(cfd, "\r\n", 2, 0);
+                (void)::send(cfd, csz2, std::strlen(csz2), 0);
+                (void)::send(cfd, body.data() + split, body.size() - split, 0);
+                (void)::send(cfd, "\r\n0\r\n\r\n", 7, 0);
+                ::close(cfd);
+                break;
+            }
+        });
+
+        audio::NetAudioReceiver rx;
+        audio::NetAudioConfig cfg;
+        cfg.mode = audio::NetAudioMode::HttpPull;
+        cfg.http_url = "http://127.0.0.1:" + std::to_string(port) + "/audio";
+        check(rx.start(cfg), "HTTP Pull receiver starts against loopback mock server");
+
+        std::vector<float> got;
+        for (int attempt = 0; attempt < 40 && got.size() < 480 * 2; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            auto chunk = rx.takeFrames();
+            got.insert(got.end(), chunk.begin(), chunk.end());
+        }
+        rx.stop();
+        server_stop.store(true);
+        srv.join();
+        ::close(listen_fd);
+
+        check(got.size() >= 480 * 2, "HTTP Pull decodes all 480 stereo frames across chunked WAV");
+        if (got.size() >= 20) {
+            check(std::fabs(got[0] - 0.5f) < 0.002f && std::fabs(got[1] - (-0.25f)) < 0.002f,
+                  "HTTP Pull preserves exact L/R PCM16 channel samples");
+        }
+        check(!rx.isRunning(), "HTTP Pull stops cleanly without hanging after EOF/disconnect");
+    }
+
+    // 4. Loopback Mock RTP/UDP Push sender (firmware PT=96 big-endian L16, loss & reorder).
+    {
+        audio::NetAudioReceiver rx;
+        audio::NetAudioConfig cfg;
+        cfg.mode = audio::NetAudioMode::RtpPush;
+        cfg.rtp_port = 0; // ephemeral loopback port
+        check(rx.start(cfg), "RTP Push receiver starts on ephemeral UDP port");
+
+        uint16_t bound_port = 0;
+        for (int i = 0; i < 30 && bound_port == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            bound_port = rx.status().bound_rtp_port;
+        }
+        check(bound_port > 0, "RTP Push receiver binds UDP port");
+
+        int tx_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in dst {};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        dst.sin_port = htons(bound_port);
+
+        auto sendRtpPacket = [&](uint16_t seq, uint32_t ts, int16_t left_val, int16_t right_val) {
+            constexpr size_t kFrames = 240;
+            std::vector<uint8_t> pkt(12 + kFrames * 4, 0);
+            pkt[0] = 0x80; // V=2
+            pkt[1] = 96;   // firmware dynamic PT=96 stereo L16 48kHz
+            pkt[2] = static_cast<uint8_t>((seq >> 8) & 0xFF);
+            pkt[3] = static_cast<uint8_t>(seq & 0xFF);
+            pkt[4] = static_cast<uint8_t>((ts >> 24) & 0xFF);
+            pkt[5] = static_cast<uint8_t>((ts >> 16) & 0xFF);
+            pkt[6] = static_cast<uint8_t>((ts >> 8) & 0xFF);
+            pkt[7] = static_cast<uint8_t>(ts & 0xFF);
+            pkt[8] = 0x12; pkt[9] = 0x34; pkt[10] = 0x56; pkt[11] = 0x78; // SSRC
+            const uint16_t lbe = static_cast<uint16_t>(left_val);
+            const uint16_t rbe = static_cast<uint16_t>(right_val);
+            for (size_t i = 0; i < kFrames; ++i) {
+                pkt[12 + i * 4 + 0] = static_cast<uint8_t>((lbe >> 8) & 0xFF);
+                pkt[12 + i * 4 + 1] = static_cast<uint8_t>(lbe & 0xFF);
+                pkt[12 + i * 4 + 2] = static_cast<uint8_t>((rbe >> 8) & 0xFF);
+                pkt[12 + i * 4 + 3] = static_cast<uint8_t>(rbe & 0xFF);
+            }
+            (void)::sendto(tx_fd, pkt.data(), pkt.size(), 0,
+                           reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        };
+
+        // Send seq 10, then skip seq 11 (simulate 1 lost packet), then send 12, 13, 14.
+        sendRtpPacket(10, 0, 16384, -16384);
+        sendRtpPacket(12, 480, 8192, -8192);
+        sendRtpPacket(13, 720, 8192, -8192);
+        sendRtpPacket(14, 960, 8192, -8192);
+
+        std::vector<float> got;
+        audio::NetAudioStatus st;
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            auto chunk = rx.takeFrames();
+            got.insert(got.end(), chunk.begin(), chunk.end());
+            st = rx.status();
+            if (st.packets_received >= 4 && got.size() >= 240 * 5 * 2) break;
+        }
+        ::close(tx_fd);
+        rx.stop();
+
+        check(st.packets_received == 4 && st.packets_lost == 1,
+              "RTP Push receives 4 packets and detects 1 missing sequence loss");
+        check(got.size() >= 240 * 5 * 2,
+              "RTP Push conceals lost packet gap and delivers continuous stereo audio");
+        if (got.size() >= 2) {
+            check(std::fabs(got[0] - 0.5f) < 0.002f && std::fabs(got[1] - (-0.5f)) < 0.002f,
+                  "RTP Push converts big-endian L16 stereo samples accurately");
+        }
+    }
+#endif
+}
+
 } // namespace
 
 int main()
@@ -4790,6 +5026,7 @@ int main()
     testDecodeLogExporterAndAlerts();
     testMp3RecordingAndTranscode();
     testWefaxSlantAndScheduler();
+    testNetAudioReceiverAndProfiles();
     testServerProfileStore();
 #ifndef _WIN32
     testXdrTcpMockServerScenarios();

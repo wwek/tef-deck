@@ -68,6 +68,7 @@ add_library(tef_console_core STATIC
     core/src/audio/audio_engine.cpp
     core/src/audio/audio_pipeline.cpp
     core/src/audio/audio_prefs.cpp
+    core/src/audio/net_audio_receiver.cpp
     core/src/audio/recorder.cpp
     core/src/decode/decoder.cpp
     third_party/miniaudio/miniaudio_impl.cpp

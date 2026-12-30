@@ -140,7 +140,9 @@ private:
     bool srv_edit_guest_ = false;
     bool srv_edit_auto_reconnect_ = true;
     char srv_edit_note_[160] = {};
+    int srv_edit_audio_mode_ = 0; // 0=None, 1=HTTP Pull, 2=RTP Push
     char srv_edit_audio_url_[256] = {};
+    int srv_edit_rtp_port_ = 5004;
     std::string active_tcp_profile_id_;
     std::string active_tcp_host_;
     uint16_t active_tcp_port_ = 7373;
@@ -222,6 +224,9 @@ private:
     int rec_gate_threshold_db_ = -40;
     float rec_gate_hold_sec_ = 0.5f;
     std::string audio_error_;
+    int net_audio_mode_idx_ = 0; // 0=Local, 1=HTTP Pull, 2=RTP Push
+    char net_audio_url_buf_[256] = "http://127.0.0.1/audio";
+    int net_audio_rtp_port_ = 5004;
 
     // UI preferences & workspace state.
     char call_query_[64] = {};

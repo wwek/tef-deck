@@ -71,6 +71,17 @@ void ServerProfileStore::normalizeProfile(ServerProfile* profile)
     }
     profile->note = trimText(profile->note);
     profile->audio_stream_url = trimText(profile->audio_stream_url);
+    {
+        std::string m = trimText(profile->audio_mode);
+        for (char& c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (m != "http_pull" && m != "rtp_push") {
+            m = "none";
+        }
+        profile->audio_mode = m;
+    }
+    if (profile->rtp_port == 0) {
+        profile->rtp_port = 5004;
+    }
     if (profile->last_rtt_ms < -1) {
         profile->last_rtt_ms = -1;
     }
@@ -192,7 +203,10 @@ bool ServerProfileStore::load(const std::string& path)
             profile.guest_only = entry.value("guest_only", false);
             profile.auto_reconnect = entry.value("auto_reconnect", true);
             profile.note = entry.value("note", std::string());
+            profile.audio_mode = entry.value("audio_mode", std::string("none"));
             profile.audio_stream_url = entry.value("audio_stream_url", std::string());
+            const int rtp_raw = entry.value("rtp_port", 5004);
+            profile.rtp_port = static_cast<uint16_t>(std::clamp(rtp_raw, 1, 65535));
             const long long last_ms = entry.value("last_connected_ms", 0LL);
             profile.last_connected_ms = last_ms > 0 ? static_cast<uint64_t>(last_ms) : 0;
             profile.last_rtt_ms = entry.value("last_rtt_ms", -1);
@@ -227,7 +241,9 @@ bool ServerProfileStore::save(const std::string& path, bool include_passwords) c
             {"guest_only", p.guest_only},
             {"auto_reconnect", p.auto_reconnect},
             {"note", p.note},
+            {"audio_mode", p.audio_mode},
             {"audio_stream_url", p.audio_stream_url},
+            {"rtp_port", p.rtp_port},
             {"last_connected_ms", p.last_connected_ms},
             {"last_rtt_ms", p.last_rtt_ms},
         });

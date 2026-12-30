@@ -1,4 +1,5 @@
 #include "tefconsole/audio/audio_pipeline.h"
+#include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
 #include "tefconsole/dsp/iq_demodulator.h"
@@ -41,6 +42,7 @@ struct AndroidSession {
     tefconsole::engine::DecodeLogStore decode_logs;
     tefconsole::engine::WefaxScheduler wefax_scheduler;
     tefconsole::audio::AudioPipeline pipeline {48000, 2, 4};
+    tefconsole::audio::NetAudioReceiver net_audio;
     std::shared_ptr<tefconsole::io::QueueTransport> transport;
     std::mutex transport_mutex;
     tefconsole::engine::FavoritesStore favorites;
@@ -466,46 +468,15 @@ Java_cn_tefconsole_app_NativeBridge_nativeConfigureWefaxLpm(JNIEnv*, jobject, jl
     return JNI_TRUE;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong handle,
-                                                     jshortArray pcm, jint frames)
+void processAudioFramesLocked(AndroidSession* session, const float* stereo_interleaved,
+                              size_t frame_count)
 {
-    AndroidSession* session = sessionFrom(handle);
-    if (session == nullptr || pcm == nullptr || frames <= 0) {
+    if (session == nullptr || stereo_interleaved == nullptr || frame_count == 0) {
         return;
     }
-    std::lock_guard<std::mutex> lock(session->audio_mutex);
-    const jsize array_len = env->GetArrayLength(pcm);
-    int frame_count = frames;
-    if (array_len < frame_count * 2) {
-        frame_count = array_len / 2;
-    }
-    if (frame_count <= 0) {
-        return;
-    }
-    jshort* samples = env->GetShortArrayElements(pcm, nullptr);
-    if (samples == nullptr) {
-        return;
-    }
-    // Interleaved stereo PCM16 (L,R,L,R...): keep both channels for IQ/DRM,
-    // derive mono for spectrum/level display.
-    session->stereo.resize(static_cast<size_t>(frame_count) * 2U);
-    session->mono.resize(static_cast<size_t>(frame_count));
-    for (int i = 0; i < frame_count; ++i) {
-        const float l = static_cast<float>(samples[i * 2]) / 32768.0f;
-        const float r = static_cast<float>(samples[i * 2 + 1]) / 32768.0f;
-        session->stereo[static_cast<size_t>(i) * 2] = l;
-        session->stereo[static_cast<size_t>(i) * 2 + 1] = r;
-        session->mono[static_cast<size_t>(i)] = 0.5f * (l + r);
-    }
-    env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
-
     const auto iq_cfg = session->iq_demod.config();
     session->pipeline.setMonitorBypassCapture(iq_cfg.enabled);
-    // Capture always flows through the pipeline so monitor mute/gain and the
-    // AudioTrack drain rate cannot stall spectrum/decoder/recorder processing.
-    session->pipeline.pushCaptured(session->stereo.data(),
-                                   static_cast<size_t>(frame_count));
+    session->pipeline.pushCaptured(stereo_interleaved, frame_count);
     std::vector<float> captured = session->pipeline.takeCapturedFrames();
     const size_t captured_frames = captured.size() / 2U;
     if (captured_frames == 0) {
@@ -605,6 +576,83 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     }
     (void)session->decode_logs.pollAutoSave(now_ms / 1000ULL);
     session->audio_frames.fetch_add(static_cast<uint64_t>(captured_frames));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong handle,
+                                                     jshortArray pcm, jint frames)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || pcm == nullptr || frames <= 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    const jsize array_len = env->GetArrayLength(pcm);
+    int frame_count = frames;
+    if (array_len < frame_count * 2) {
+        frame_count = array_len / 2;
+    }
+    if (frame_count <= 0) {
+        return;
+    }
+    jshort* samples = env->GetShortArrayElements(pcm, nullptr);
+    if (samples == nullptr) {
+        return;
+    }
+    // Interleaved stereo PCM16 (L,R,L,R...): keep both channels for IQ/DRM,
+    // derive mono for spectrum/level display.
+    session->stereo.resize(static_cast<size_t>(frame_count) * 2U);
+    for (int i = 0; i < frame_count; ++i) {
+        const float l = static_cast<float>(samples[i * 2]) / 32768.0f;
+        const float r = static_cast<float>(samples[i * 2 + 1]) / 32768.0f;
+        session->stereo[static_cast<size_t>(i) * 2] = l;
+        session->stereo[static_cast<size_t>(i) * 2 + 1] = r;
+    }
+    env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
+
+    processAudioFramesLocked(session, session->stereo.data(), static_cast<size_t>(frame_count));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStartNetAudio(JNIEnv* env, jobject, jlong handle,
+                                                        jint mode, jstring http_url, jint rtp_port)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    tefconsole::audio::NetAudioConfig cfg;
+    cfg.mode = static_cast<tefconsole::audio::NetAudioMode>(
+        std::clamp<int>(static_cast<int>(mode), 0, 2));
+    cfg.http_url = jstringToUtf8(env, http_url);
+    cfg.rtp_port = static_cast<uint16_t>(std::clamp<int>(rtp_port > 0 ? rtp_port : 5004, 1, 65535));
+    return session->net_audio.start(cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeStopNetAudio(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session != nullptr) {
+        session->net_audio.stop();
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativePumpNetAudio(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr || !session->net_audio.isRunning()) {
+        return 0;
+    }
+    std::vector<float> net_frames = session->net_audio.takeFrames();
+    if (net_frames.size() < 2) {
+        return 0;
+    }
+    const size_t frame_count = net_frames.size() / 2U;
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    processAudioFramesLocked(session, net_frames.data(), frame_count);
+    return static_cast<jint>(frame_count);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1130,6 +1178,17 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     for (size_t i = start; i < entries.size(); ++i) {
         logs.push_back({{"kind", static_cast<int>(entries[i].kind)}, {"text", entries[i].text}});
     }
+    const auto na = session->net_audio.status();
+    root["net_audio"] = {
+        {"mode", tefconsole::audio::netAudioModeName(na.mode)},
+        {"running", na.running},
+        {"connected", na.connected},
+        {"packets_received", na.packets_received},
+        {"packets_lost", na.packets_lost},
+        {"buffered_frames", na.buffered_frames},
+        {"endpoint", na.endpoint},
+        {"last_error", na.last_error},
+    };
     root["logs"] = logs;
     root["recording"] = recording;
     root["recorded_frames"] = recorded_frames;
@@ -1173,6 +1232,9 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
                 {"guest_only", srv.guest_only},
                 {"auto_reconnect", srv.auto_reconnect},
                 {"note", srv.note},
+                {"audio_mode", srv.audio_mode},
+                {"audio_stream_url", srv.audio_stream_url},
+                {"rtp_port", srv.rtp_port},
                 {"last_rtt_ms", srv.last_rtt_ms},
                 {"last_connected_ms", srv.last_connected_ms},
             });
@@ -1293,7 +1355,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeRemoveFavorite(JNIEnv* env, jobject, j
 extern "C" JNIEXPORT jstring JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeSaveServerProfile(
     JNIEnv* env, jobject, jlong handle, jstring id, jstring name, jstring host, jint port,
-    jboolean guest_only, jboolean auto_reconnect, jstring note)
+    jboolean guest_only, jboolean auto_reconnect, jstring note, jstring audio_mode,
+    jstring audio_url, jint rtp_port)
 {
     AndroidSession* session = sessionFrom(handle);
     if (session == nullptr) {
@@ -1309,6 +1372,9 @@ Java_cn_tefconsole_app_NativeBridge_nativeSaveServerProfile(
     p.guest_only = (guest_only == JNI_TRUE);
     p.auto_reconnect = (auto_reconnect == JNI_TRUE);
     p.note = jstringToUtf8(env, note);
+    p.audio_mode = jstringToUtf8(env, audio_mode);
+    p.audio_stream_url = jstringToUtf8(env, audio_url);
+    p.rtp_port = static_cast<uint16_t>(std::clamp<int>(rtp_port > 0 ? rtp_port : 5004, 1, 65535));
 
     std::lock_guard<std::mutex> lock(session->store_mutex);
     std::string out_id = p.id;

@@ -452,6 +452,25 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun applyCompanionAudio(host: String, audioMode: String, audioUrl: String, rtpPort: Int) {
+        val service = sessionService ?: return
+        val modeIdx = when (audioMode.lowercase(Locale.US)) {
+            "http_pull" -> 1
+            "rtp_push" -> 2
+            else -> 0
+        }
+        if (modeIdx == 0) {
+            if (service.isNetAudioRunning) service.stopNetAudio()
+            return
+        }
+        val cleanHost = host.trim()
+        val effectiveUrl = audioUrl.trim().ifEmpty {
+            if (cleanHost.contains(':') && !cleanHost.startsWith("[")) "http://[$cleanHost]/audio"
+            else "http://$cleanHost/audio"
+        }
+        service.startNetAudio(modeIdx, effectiveUrl, rtpPort.coerceIn(1, 65535))
+    }
+
     private fun connectSavedServer(
         id: String,
         host: String,
@@ -459,6 +478,9 @@ class MainActivity : ComponentActivity() {
         guestOnly: Boolean,
         autoReconnect: Boolean,
         displayName: String,
+        audioMode: String = "none",
+        audioUrl: String = "",
+        rtpPort: Int = 5004,
     ) {
         val service = sessionService
         if (service == null) {
@@ -472,6 +494,7 @@ class MainActivity : ComponentActivity() {
                 showFeedback(msg, isError = true)
             }
         }
+        applyCompanionAudio(host, audioMode, audioUrl, rtpPort)
     }
 
     private fun stopTuner() {
@@ -1648,7 +1671,17 @@ class MainActivity : ComponentActivity() {
         val snap = ui.snapshot
         val decoder = snap.optJSONObject("decoder")
         val spectrum = snap.optJSONObject("spectrum")
-        val audioRunning = sessionService?.isAudioRunning == true
+        val netAudio = snap.optJSONObject("net_audio")
+        val netAudioRunning = netAudio?.optBoolean("running", false) == true || sessionService?.isNetAudioRunning == true
+        val netAudioConnected = netAudio?.optBoolean("connected", false) == true
+        val netAudioMode = netAudio?.optString("mode", "none").orEmpty()
+        val netAudioPkts = netAudio?.optLong("packets_received", 0L) ?: 0L
+        val netAudioLost = netAudio?.optLong("packets_lost", 0L) ?: 0L
+        val netAudioBuf = netAudio?.optInt("buffered_frames", 0) ?: 0
+        val netAudioErr = netAudio?.optString("last_error", "").orEmpty()
+        val audioRunning = sessionService?.isAudioRunning == true || netAudioRunning
+        var quickHttpUrl by remember { mutableStateOf("http://127.0.0.1/audio") }
+        var quickRtpPort by remember { mutableStateOf("5004") }
         val decoderNames = listOf(
             stringResource(R.string.decoder_off),
             "CW", "RTTY", "PSK31", "NAVTEX", "WSPR", "FT8",
@@ -1657,12 +1690,56 @@ class MainActivity : ComponentActivity() {
         ConsoleCard {
             CardTitle(stringResource(R.string.audio_title)) {
                 Text(
-                    stringResource(if (audioRunning) R.string.audio_status_running else R.string.audio_status_idle),
+                    when {
+                        netAudioRunning -> "${netAudioMode.uppercase(Locale.US)} · ${if (netAudioConnected) "RX" else "WAIT"}"
+                        audioRunning -> stringResource(R.string.audio_status_running)
+                        else -> stringResource(R.string.audio_status_idle)
+                    },
                     color = if (audioRunning) ConsoleColors.Success else ConsoleColors.TextSecondary,
                     fontSize = 12.sp,
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Chip(
+                    label = if (netAudioRunning && netAudioMode == "http_pull") "HTTP Pull: ON" else "HTTP Pull",
+                    selected = netAudioRunning && netAudioMode == "http_pull",
+                    onClick = {
+                        if (netAudioRunning && netAudioMode == "http_pull") {
+                            sessionService?.stopNetAudio()
+                        } else {
+                            sessionService?.startNetAudio(1, quickHttpUrl, quickRtpPort.toIntOrNull() ?: 5004)
+                        }
+                    },
+                )
+                Chip(
+                    label = if (netAudioRunning && netAudioMode == "rtp_push") "RTP Push: ON" else "RTP Push (${quickRtpPort})",
+                    selected = netAudioRunning && netAudioMode == "rtp_push",
+                    onClick = {
+                        if (netAudioRunning && netAudioMode == "rtp_push") {
+                            sessionService?.stopNetAudio()
+                        } else {
+                            sessionService?.startNetAudio(2, quickHttpUrl, quickRtpPort.toIntOrNull() ?: 5004)
+                        }
+                    },
+                )
+            }
+            if (netAudioRunning || netAudioErr.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (netAudioErr.isNotEmpty()) "NetAudio: $netAudioErr"
+                    else "pkts:$netAudioPkts · lost:$netAudioLost · buf:$netAudioBuf",
+                    color = if (netAudioErr.isNotEmpty()) ConsoleColors.Danger else ConsoleColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             if (!audioRunning) {
                 Text(
                     stringResource(R.string.audio_idle_body),
@@ -1695,7 +1772,10 @@ class MainActivity : ComponentActivity() {
                     )
                     SecondaryButton(
                         text = stringResource(R.string.action_stop_audio),
-                        onClick = { stopAudioCapture() },
+                        onClick = {
+                            if (netAudioRunning) sessionService?.stopNetAudio()
+                            stopAudioCapture()
+                        },
                         height = 36.dp,
                     )
                 }
@@ -2219,6 +2299,9 @@ class MainActivity : ComponentActivity() {
         var srvPassword by remember { mutableStateOf("") }
         var srvGuest by remember { mutableStateOf(false) }
         var srvAutoReconnect by remember { mutableStateOf(true) }
+        var srvAudioMode by remember { mutableStateOf("none") }
+        var srvAudioUrl by remember { mutableStateOf("") }
+        var srvRtpPort by remember { mutableStateOf("5004") }
 
         DialogFrame(title = stringResource(R.string.conn_sheet_title), onDismiss = onDismiss) {
             Column(
@@ -2274,6 +2357,9 @@ class MainActivity : ComponentActivity() {
                             val sport = srv.optInt("port", 7373)
                             val sguest = srv.optBoolean("guest_only", false)
                             val sauto = srv.optBoolean("auto_reconnect", true)
+                            val saudioMode = srv.optString("audio_mode", "none")
+                            val saudioUrl = srv.optString("audio_stream_url", "")
+                            val srtpPort = srv.optInt("rtp_port", 5004)
                             val srtt = srv.optInt("last_rtt_ms", -1)
                             val hasPw = sessionService?.hasServerPassword(sid) == true
                             Row(
@@ -2312,6 +2398,9 @@ class MainActivity : ComponentActivity() {
                                         srvPassword = ""
                                         srvGuest = sguest
                                         srvAutoReconnect = sauto
+                                        srvAudioMode = saudioMode
+                                        srvAudioUrl = saudioUrl
+                                        srvRtpPort = srtpPort.toString()
                                     },
                                 )
                                 SubtleButton(
@@ -2327,7 +2416,10 @@ class MainActivity : ComponentActivity() {
                                     selected = true,
                                     height = 34.dp,
                                     onClick = {
-                                        connectSavedServer(sid, shost, sport, sguest, sauto, sname)
+                                        connectSavedServer(
+                                            sid, shost, sport, sguest, sauto, sname,
+                                            saudioMode, saudioUrl, srtpPort,
+                                        )
                                         onDismiss()
                                     },
                                 )
@@ -2360,6 +2452,9 @@ class MainActivity : ComponentActivity() {
                                     srvPassword = ""
                                     srvGuest = false
                                     srvAutoReconnect = true
+                                    srvAudioMode = "none"
+                                    srvAudioUrl = ""
+                                    srvRtpPort = "5004"
                                 },
                             )
                         }
@@ -2419,6 +2514,45 @@ class MainActivity : ComponentActivity() {
                             onClick = { srvAutoReconnect = !srvAutoReconnect },
                         )
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Companion Audio",
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChipFlow {
+                        listOf("none" to "None", "http_pull" to "HTTP Pull", "rtp_push" to "RTP Push").forEach { (key, lbl) ->
+                            Chip(
+                                label = lbl,
+                                selected = srvAudioMode == key,
+                                onClick = { srvAudioMode = key },
+                            )
+                        }
+                    }
+                    if (srvAudioMode == "http_pull") {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = srvAudioUrl,
+                            onValueChange = { srvAudioUrl = it },
+                            label = { Text("HTTP Audio URL (blank -> http://<host>/audio)") },
+                            colors = consoleTextFieldColors(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else if (srvAudioMode == "rtp_push") {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = srvRtpPort,
+                            onValueChange = { srvRtpPort = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("RTP UDP Port (default 5004)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = consoleTextFieldColors(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SecondaryButton(
@@ -2427,11 +2561,13 @@ class MainActivity : ComponentActivity() {
                             height = 44.dp,
                             onClick = {
                                 val portInt = (srvPort.toIntOrNull() ?: 7373).coerceIn(1, 65535)
+                                val rtpInt = (srvRtpPort.toIntOrNull() ?: 5004).coerceIn(1, 65535)
                                 if (startConnectTcpDirect(
                                         srvHost, portInt, srvPassword, srvGuest, srvAutoReconnect,
                                         profileName = srvName,
                                     )
                                 ) {
+                                    applyCompanionAudio(srvHost, srvAudioMode, srvAudioUrl, rtpInt)
                                     onDismiss()
                                 }
                             },
@@ -2442,6 +2578,7 @@ class MainActivity : ComponentActivity() {
                             height = 44.dp,
                             onClick = {
                                 val portInt = (srvPort.toIntOrNull() ?: 7373).coerceIn(1, 65535)
+                                val rtpInt = (srvRtpPort.toIntOrNull() ?: 5004).coerceIn(1, 65535)
                                 if (srvHost.isBlank()) {
                                     showFeedback(getString(R.string.msg_invalid_host), isError = true)
                                     return@AccentButton
@@ -2450,11 +2587,13 @@ class MainActivity : ComponentActivity() {
                                 val savedId = sessionService?.saveServerProfile(
                                     editId, srvName, srvHost, portInt, srvPassword,
                                     keepExisting, srvGuest, srvAutoReconnect, "",
+                                    srvAudioMode, srvAudioUrl, rtpInt,
                                 ).orEmpty()
                                 if (savedId.isNotEmpty()) {
                                     connectSavedServer(
                                         savedId, srvHost.trim(), portInt, srvGuest, srvAutoReconnect,
                                         srvName.ifBlank { "${srvHost.trim()}:$portInt" },
+                                        srvAudioMode, srvAudioUrl, rtpInt,
                                     )
                                     onDismiss()
                                 } else {

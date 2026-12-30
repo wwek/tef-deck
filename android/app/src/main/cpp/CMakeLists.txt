@@ -61,6 +61,7 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/dsp/spectrum.cpp
     ${CORE_ROOT}/src/audio/audio_pipeline.cpp
     ${CORE_ROOT}/src/audio/audio_prefs.cpp
+    ${CORE_ROOT}/src/audio/net_audio_receiver.cpp
     ${CORE_ROOT}/src/audio/recorder.cpp
     ${CORE_ROOT}/src/decode/decoder.cpp
     ${FT8_LIB_SOURCES}

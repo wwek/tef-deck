@@ -83,6 +83,12 @@ class TefSessionService : Service() {
     @Volatile
     private var audioMonitor: AudioMonitor? = null
 
+    @Volatile
+    private var netAudioRunning: Boolean = false
+
+    @Volatile
+    private var netAudioPumpThread: Thread? = null
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var inForeground = false
 
@@ -102,7 +108,13 @@ class TefSessionService : Service() {
         get() = recordingFile != null
 
     val isAudioRunning: Boolean
+        get() = audioCapture != null || netAudioRunning
+
+    val isLocalAudioRunning: Boolean
         get() = audioCapture != null
+
+    val isNetAudioRunning: Boolean
+        get() = netAudioRunning
 
     val isMonitorRunning: Boolean
         get() = audioMonitor != null
@@ -447,6 +459,76 @@ class TefSessionService : Service() {
         return withHandle(false) { h -> NativeBridge.nativeTouchServerProfile(h, id, rttMs) }
     }
 
+    fun startNetAudio(mode: Int, httpUrl: String, rtpPort: Int): Boolean {
+        val h = handleRwLock.read { handle }
+        if (h == 0L || destroying.get()) {
+            statusMessage = getString(R.string.status_native_unavailable)
+            return false
+        }
+        stopNetAudioInternal()
+        if (mode <= 0) {
+            refreshForegroundState()
+            return true
+        }
+        // Stop local mic capture when switching to companion network audio stream.
+        audioCapture?.stop()
+        audioCapture = null
+        val ok = withHandle(false) { hh ->
+            NativeBridge.nativeStartNetAudio(hh, mode, httpUrl, rtpPort.coerceIn(1, 65535))
+        }
+        if (!ok) {
+            statusMessage = "Network audio start failed"
+            refreshForegroundState()
+            return false
+        }
+        netAudioRunning = true
+        if (audioMonitor == null) {
+            val monitor = AudioMonitor(h)
+            if (monitor.start()) {
+                audioMonitor = monitor
+            }
+        }
+        val pump = Thread({
+            while (netAudioRunning && !destroying.get()) {
+                val frames = withHandle(0) { hh -> NativeBridge.nativePumpNetAudio(hh) }
+                if (frames <= 0) {
+                    try {
+                        Thread.sleep(10L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        }, "TefNetAudioPump").apply { isDaemon = true }
+        netAudioPumpThread = pump
+        pump.start()
+        refreshForegroundState()
+        return true
+    }
+
+    fun stopNetAudio() {
+        stopNetAudioInternal()
+        refreshForegroundState()
+    }
+
+    private fun stopNetAudioInternal() {
+        netAudioRunning = false
+        netAudioPumpThread?.interrupt()
+        try {
+            netAudioPumpThread?.join(400L)
+        } catch (_: InterruptedException) {
+        }
+        netAudioPumpThread = null
+        withHandle(Unit) { hh -> NativeBridge.nativeStopNetAudio(hh) }
+        if (audioCapture == null) {
+            if (recordingFile != null) {
+                stopRecording()
+            }
+            audioMonitor?.stop()
+            audioMonitor = null
+        }
+    }
+
     fun startAudio(): Boolean {
         val h = handleRwLock.read { handle }
         if (h == 0L || destroying.get()) {
@@ -496,7 +578,7 @@ class TefSessionService : Service() {
         withHandle(false) { h -> NativeBridge.nativeSetMonitorVolume(h, volume) }
 
     fun startRecording(format: Int = 0): Boolean {
-        if (audioCapture == null) {
+        if (audioCapture == null && !netAudioRunning) {
             statusMessage = getString(R.string.status_need_audio_for_recording)
             return false
         }
@@ -645,10 +727,14 @@ class TefSessionService : Service() {
         guestOnly: Boolean,
         autoReconnect: Boolean,
         note: String,
+        audioMode: String = "none",
+        audioUrl: String = "",
+        rtpPort: Int = 5004,
     ): String {
         val savedId = withHandle("") { h ->
             NativeBridge.nativeSaveServerProfile(
                 h, id, name, host, port, guestOnly, autoReconnect, note,
+                audioMode, audioUrl, rtpPort.coerceIn(1, 65535),
             )
         }
         if (savedId.isNotEmpty()) {
@@ -767,7 +853,7 @@ class TefSessionService : Service() {
     }
 
     private fun hasActiveSession(): Boolean =
-        usbSession != null || tcpActive || audioCapture != null
+        usbSession != null || tcpActive || audioCapture != null || netAudioRunning
 
     private fun stopTunerInternalLocked(h: Long) {
         usbSession?.stop()
@@ -827,6 +913,7 @@ class TefSessionService : Service() {
     }
 
     private fun stopAudioInternal() {
+        stopNetAudioInternal()
         if (recordingFile != null) {
             stopRecording()
         }

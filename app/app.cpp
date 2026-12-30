@@ -1169,6 +1169,32 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
     enqueueConnTask([this, opts]() {
         (void)engine_.radio().connectTcp(opts);
     });
+
+    // Apply companion network audio mode from the server profile.
+    audio::NetAudioMode amode = audio::NetAudioMode::None;
+    (void)audio::parseNetAudioMode(profile.audio_mode, &amode);
+    const std::string effective_url =
+        profile.audio_stream_url.empty()
+            ? audio::defaultHttpAudioUrlForHost(profile.host)
+            : profile.audio_stream_url;
+    std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s", effective_url.c_str());
+    net_audio_rtp_port_ = profile.rtp_port > 0 ? profile.rtp_port : 5004;
+    net_audio_mode_idx_ = static_cast<int>(amode);
+    if (amode != audio::NetAudioMode::None) {
+        audio::NetAudioConfig acfg;
+        acfg.mode = amode;
+        acfg.http_url = effective_url;
+        acfg.rtp_port = static_cast<uint16_t>(std::clamp(net_audio_rtp_port_, 1, 65535));
+        const std::string out_id =
+            outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+        if (!engine_.startNetAudio(acfg, out_id)) {
+            audio_error_ = engine_.netAudio().status().last_error;
+        } else {
+            audio_error_.clear();
+        }
+    } else if (engine_.isNetAudioRunning()) {
+        engine_.stopNetAudio();
+    }
 }
 
 void DesktopApp::connectSelectedServer()
@@ -2777,12 +2803,62 @@ void DesktopApp::drawSpectrumTab()
         ImGui::TextColored(pal.danger, "%s: %s", tr("Audio error", "音频错误"),
                            audio_error_.c_str());
     }
-    if (radio_.transport_kind == engine::TransportKind::XdrTcp && radio_.session_ready) {
-        if (font_label_ != nullptr) ImGui::PushFont(font_label_);
-        ImGui::TextColored(pal.text_secondary, "%s",
-                           tr("XDR TCP controls remote tuner; local audio input feeds spectrum & host decoders.",
-                              "当前为 XDR TCP 远程控台，音频频谱与主机解码使用本机选定音频输入。"));
-        if (font_label_ != nullptr) ImGui::PopFont();
+
+    // Companion XDR TCP Network Audio bar (HTTP Pull / RTP Push).
+    {
+        const auto na_stat = engine_.netAudio().status();
+        static const char* const kNetAudioLabels[] = {"Local Audio", "HTTP Pull", "RTP Push"};
+        ImGui::SetNextItemWidth(104.0f);
+        const bool mode_changed = ImGui::Combo("##net_audio_mode", &net_audio_mode_idx_, kNetAudioLabels, 3);
+        if (net_audio_mode_idx_ == 1) {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::InputTextWithHint("##net_audio_url", "http://host/audio",
+                                     net_audio_url_buf_, sizeof(net_audio_url_buf_));
+        } else if (net_audio_mode_idx_ == 2) {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(76.0f);
+            ImGui::InputInt("##net_rtp_port", &net_audio_rtp_port_, 0, 0);
+            net_audio_rtp_port_ = std::clamp(net_audio_rtp_port_, 1, 65535);
+        }
+        if (net_audio_mode_idx_ > 0) {
+            ImGui::SameLine(0, 6);
+            if (!na_stat.running) {
+                if (primaryButton(tr("Start Net Audio", "启动网络音频"), pal)) {
+                    audio::NetAudioConfig cfg;
+                    cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
+                    cfg.http_url = net_audio_url_buf_;
+                    cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
+                    const std::string out_id =
+                        outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
+                    if (!engine_.startNetAudio(cfg, out_id)) {
+                        audio_error_ = engine_.netAudio().status().last_error;
+                    } else {
+                        audio_error_.clear();
+                    }
+                }
+            } else {
+                if (ImGui::Button(tr("Stop Net Audio", "停止网络音频"))) {
+                    engine_.stopNetAudio();
+                }
+            }
+        } else if (mode_changed && na_stat.running) {
+            engine_.stopNetAudio();
+        }
+        if (na_stat.running || !na_stat.last_error.empty()) {
+            ImGui::SameLine(0, 8);
+            if (!na_stat.last_error.empty()) {
+                ImGui::TextColored(pal.danger, "NetAudio: %s", na_stat.last_error.c_str());
+            } else {
+                ImGui::TextColored(na_stat.connected ? pal.good : pal.warn,
+                                   "%s %s | pkts:%llu lost:%llu buf:%zu",
+                                   audio::netAudioModeName(na_stat.mode),
+                                   na_stat.connected ? "RX" : "WAIT",
+                                   static_cast<unsigned long long>(na_stat.packets_received),
+                                   static_cast<unsigned long long>(na_stat.packets_lost),
+                                   na_stat.buffered_frames);
+            }
+        }
     }
 
     ImGui::Separator();
@@ -4291,7 +4367,9 @@ void DesktopApp::drawServerManagerModal()
             srv_edit_guest_ = false;
             srv_edit_auto_reconnect_ = true;
             srv_edit_note_[0] = '\0';
+            srv_edit_audio_mode_ = 0;
             srv_edit_audio_url_[0] = '\0';
+            srv_edit_rtp_port_ = 5004;
         }
         ImGui::BeginChild("srv_list", ImVec2(0, 310.0f * ui_scale_), ImGuiChildFlags_Border);
         const auto& profiles = server_profiles_.profiles();
@@ -4310,8 +4388,12 @@ void DesktopApp::drawServerManagerModal()
                 srv_edit_guest_ = p.guest_only;
                 srv_edit_auto_reconnect_ = p.auto_reconnect;
                 std::snprintf(srv_edit_note_, sizeof(srv_edit_note_), "%s", p.note.c_str());
+                audio::NetAudioMode parsed_mode = audio::NetAudioMode::None;
+                (void)audio::parseNetAudioMode(p.audio_mode, &parsed_mode);
+                srv_edit_audio_mode_ = static_cast<int>(parsed_mode);
                 std::snprintf(srv_edit_audio_url_, sizeof(srv_edit_audio_url_), "%s",
                               p.audio_stream_url.c_str());
+                srv_edit_rtp_port_ = p.rtp_port > 0 ? p.rtp_port : 5004;
             }
             if (font_label_ != nullptr) ImGui::PushFont(font_label_);
             ImGui::TextColored(pal.text_secondary, "  %s:%u %s%s", p.host.c_str(),
@@ -4389,10 +4471,22 @@ void DesktopApp::drawServerManagerModal()
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##srv_note", tr("Note / Antenna location (optional)", "备注 / 天线位置（可选）"),
                                  srv_edit_note_, sizeof(srv_edit_note_));
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##srv_audio",
-                                 tr("Companion audio URL (optional, reserved)", "伴随音频流 URL（可选预留）"),
-                                 srv_edit_audio_url_, sizeof(srv_edit_audio_url_));
+        static const char* const kSrvAudioModes[] = {"Audio: None", "Audio: HTTP Pull", "Audio: RTP Push"};
+        srv_edit_audio_mode_ = std::clamp(srv_edit_audio_mode_, 0, 2);
+        ImGui::SetNextItemWidth(155.0f);
+        ImGui::Combo("##srv_audio_mode", &srv_edit_audio_mode_, kSrvAudioModes, 3);
+        if (srv_edit_audio_mode_ == 1) {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##srv_audio",
+                                     tr("HTTP audio URL (blank -> http://<host>/audio)", "HTTP 音频流 URL（留空默认 http://<host>/audio）"),
+                                     srv_edit_audio_url_, sizeof(srv_edit_audio_url_));
+        } else if (srv_edit_audio_mode_ == 2) {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(92.0f);
+            ImGui::InputInt("RTP UDP##srv_rtp", &srv_edit_rtp_port_, 0, 0);
+            srv_edit_rtp_port_ = std::clamp(srv_edit_rtp_port_, 1, 65535);
+        }
 
         ImGui::Spacing();
         auto buildProfile = [&]() -> engine::ServerProfile {
@@ -4405,7 +4499,10 @@ void DesktopApp::drawServerManagerModal()
             p.guest_only = srv_edit_guest_;
             p.auto_reconnect = srv_edit_auto_reconnect_;
             p.note = srv_edit_note_;
+            p.audio_mode = audio::netAudioModeName(
+                static_cast<audio::NetAudioMode>(std::clamp(srv_edit_audio_mode_, 0, 2)));
             p.audio_stream_url = srv_edit_audio_url_;
+            p.rtp_port = static_cast<uint16_t>(std::clamp(srv_edit_rtp_port_, 1, 65535));
             return p;
         };
 

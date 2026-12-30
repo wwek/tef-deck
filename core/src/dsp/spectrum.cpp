@@ -76,22 +76,48 @@ void SpectrumAnalyzer::configure(const SpectrumConfig& config)
     config_.max_db = std::max(config_.max_db, config_.min_db + 1.0f);
     rebuildWindow();
     input_ring_.assign(static_cast<size_t>(config_.fft_size), 0.0f);
+    iq_ring_.assign(static_cast<size_t>(config_.fft_size), {});
     work_.assign(static_cast<size_t>(config_.fft_size), {});
     ring_fill_ = 0;
     ring_write_ = 0;
     hop_counter_ = 0;
-    frequencies_.resize(static_cast<size_t>(config_.fft_size / 2 + 1));
-    for (int i = 0; i <= config_.fft_size / 2; ++i) {
-        frequencies_[static_cast<size_t>(i)] =
-            static_cast<float>(i) * config_.sample_rate / static_cast<float>(config_.fft_size);
-    }
-    latest_bins_.assign(static_cast<size_t>(config_.fft_size / 2 + 1), config_.min_db);
+    iq_mode_ = false;
+    rebuildFrequenciesLocked();
+    latest_bins_.assign(frequencies_.size(), config_.min_db);
     waterfall_.clear();
     waterfall_times_ms_.clear();
     frames_analyzed_ = 0;
     has_frame_ = false;
     peak_db_ = 0.0f;
     peak_freq_hz_ = 0.0f;
+}
+
+void SpectrumAnalyzer::rebuildFrequenciesLocked()
+{
+    const int n = config_.fft_size;
+    if (!iq_mode_) {
+        frequencies_.resize(static_cast<size_t>(n / 2 + 1));
+        for (int i = 0; i <= n / 2; ++i) {
+            frequencies_[static_cast<size_t>(i)] =
+                static_cast<float>(i) * config_.sample_rate / static_cast<float>(n);
+        }
+        min_freq_hz_ = 0.0f;
+        max_freq_hz_ = config_.sample_rate * 0.5f;
+        return;
+    }
+
+    // Complex FFTShift spanning +/-20 kHz (or +/-Nyquist if sample_rate < 40 kHz).
+    const float span_half = std::min(20000.0f, config_.sample_rate * 0.5f);
+    const float df = config_.sample_rate / static_cast<float>(n);
+    frequencies_.clear();
+    for (int k = -n / 2; k < n / 2; ++k) {
+        const float f = static_cast<float>(k) * df;
+        if (f >= -span_half - 1e-3f && f <= span_half + 1e-3f) {
+            frequencies_.push_back(f);
+        }
+    }
+    min_freq_hz_ = frequencies_.empty() ? -span_half : frequencies_.front();
+    max_freq_hz_ = frequencies_.empty() ? span_half : frequencies_.back();
 }
 
 void SpectrumAnalyzer::rebuildWindow()
@@ -114,9 +140,12 @@ void SpectrumAnalyzer::setSampleRate(float sample_rate)
         return;
     }
     config_.sample_rate = sample_rate;
-    for (int i = 0; i <= config_.fft_size / 2; ++i) {
-        frequencies_[static_cast<size_t>(i)] =
-            static_cast<float>(i) * config_.sample_rate / static_cast<float>(config_.fft_size);
+    const size_t prev_bins = frequencies_.size();
+    rebuildFrequenciesLocked();
+    if (frequencies_.size() != prev_bins) {
+        latest_bins_.assign(frequencies_.size(), config_.min_db);
+        waterfall_.clear();
+        waterfall_times_ms_.clear();
     }
 }
 
@@ -124,6 +153,7 @@ void SpectrumAnalyzer::clear()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     std::fill(input_ring_.begin(), input_ring_.end(), 0.0f);
+    std::fill(iq_ring_.begin(), iq_ring_.end(), std::complex<float>(0.0f, 0.0f));
     ring_fill_ = 0;
     ring_write_ = 0;
     hop_counter_ = 0;
@@ -142,6 +172,16 @@ void SpectrumAnalyzer::process(const float* mono, size_t count)
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    if (iq_mode_) {
+        iq_mode_ = false;
+        ring_fill_ = 0;
+        ring_write_ = 0;
+        hop_counter_ = 0;
+        rebuildFrequenciesLocked();
+        latest_bins_.assign(frequencies_.size(), config_.min_db);
+        waterfall_.clear();
+        waterfall_times_ms_.clear();
+    }
     const size_t n = static_cast<size_t>(config_.fft_size);
     const size_t hop = std::max<size_t>(1, n / 2);
     for (size_t i = 0; i < count; ++i) {
@@ -156,6 +196,106 @@ void SpectrumAnalyzer::process(const float* mono, size_t count)
             analyzeCurrentWindow();
         }
     }
+}
+
+void SpectrumAnalyzer::processComplexIq(const float* stereo_interleaved, size_t frames,
+                                        bool swap_iq, bool dc_remove)
+{
+    if (stereo_interleaved == nullptr || frames == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!iq_mode_) {
+        iq_mode_ = true;
+        ring_fill_ = 0;
+        ring_write_ = 0;
+        hop_counter_ = 0;
+        rebuildFrequenciesLocked();
+        latest_bins_.assign(frequencies_.size(), config_.min_db);
+        waterfall_.clear();
+        waterfall_times_ms_.clear();
+    }
+    const size_t n = static_cast<size_t>(config_.fft_size);
+    const size_t hop = std::max<size_t>(1, n / 2);
+    for (size_t i = 0; i < frames; ++i) {
+        float re = stereo_interleaved[i * 2U];
+        float im = stereo_interleaved[i * 2U + 1U];
+        if (!std::isfinite(re)) re = 0.0f;
+        if (!std::isfinite(im)) im = 0.0f;
+        if (swap_iq) {
+            std::swap(re, im);
+        }
+        iq_ring_[ring_write_] = std::complex<float>(re, im);
+        ring_write_ = (ring_write_ + 1) % n;
+        if (ring_fill_ < n) {
+            ++ring_fill_;
+        }
+        ++hop_counter_;
+        if (ring_fill_ >= n && hop_counter_ >= hop) {
+            hop_counter_ = 0;
+            analyzeCurrentIqWindow(dc_remove);
+        }
+    }
+}
+
+void SpectrumAnalyzer::analyzeCurrentIqWindow(bool dc_remove)
+{
+    const size_t n = static_cast<size_t>(config_.fft_size);
+    std::complex<float> mean(0.0f, 0.0f);
+    if (dc_remove) {
+        for (size_t i = 0; i < n; ++i) {
+            mean += iq_ring_[i];
+        }
+        mean /= static_cast<float>(n);
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const size_t idx = (ring_write_ + i) % n;
+        work_[i] = (iq_ring_[idx] - mean) * window_[i];
+    }
+    fft(work_, false);
+
+    // Hann coherent gain = 0.5 -> normalize complex FFT by 2 / N.
+    const float norm = 2.0f / static_cast<float>(n);
+    const int half = config_.fft_size / 2;
+    const float span_half = std::min(20000.0f, config_.sample_rate * 0.5f);
+    const float df = config_.sample_rate / static_cast<float>(n);
+
+    latest_bins_.clear();
+    latest_bins_.reserve(frequencies_.size());
+    float max_db = config_.min_db;
+    float max_freq = 0.0f;
+    for (int k = -half; k < half; ++k) {
+        const float f = static_cast<float>(k) * df;
+        if (f < -span_half - 1e-3f || f > span_half + 1e-3f) {
+            continue;
+        }
+        const size_t fft_idx = static_cast<size_t>((k + config_.fft_size) % config_.fft_size);
+        const float mag = std::abs(work_[fft_idx]) * norm;
+        const float db = 20.0f * std::log10(std::max(mag, 1e-7f));
+        const float clamped = std::clamp(db, config_.min_db, config_.max_db);
+        latest_bins_.push_back(clamped);
+        if (db > max_db) {
+            max_db = db;
+            max_freq = f;
+        }
+    }
+    peak_db_ = max_db;
+    peak_freq_hz_ = max_freq;
+
+    waterfall_.push_back(latest_bins_);
+    while (static_cast<int>(waterfall_.size()) > config_.waterfall_rows) {
+        waterfall_.pop_front();
+    }
+    const uint64_t now_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    waterfall_times_ms_.push_back(now_ms);
+    while (static_cast<int>(waterfall_times_ms_.size()) > config_.waterfall_rows) {
+        waterfall_times_ms_.pop_front();
+    }
+    ++frames_analyzed_;
+    has_frame_ = true;
 }
 
 void SpectrumAnalyzer::analyzeCurrentWindow()
@@ -209,6 +349,9 @@ SpectrumSnapshot SpectrumAnalyzer::snapshot() const
     SpectrumSnapshot out;
     out.fft_size = config_.fft_size;
     out.sample_rate = config_.sample_rate;
+    out.iq_mode = iq_mode_;
+    out.min_freq_hz = min_freq_hz_;
+    out.max_freq_hz = max_freq_hz_;
     out.frequencies_hz = frequencies_;
     out.bins_db = latest_bins_;
     out.waterfall_rows = static_cast<int>(waterfall_.size());

@@ -732,6 +732,17 @@ class TefSessionService : Service() {
     fun configureWefaxLpm(lpm: Int): Boolean =
         withHandle(false) { h -> NativeBridge.nativeConfigureWefaxLpm(h, lpm) }
 
+    fun configureIq(
+        enabled: Boolean,
+        mode: Int,
+        offsetHz: Double,
+        bandwidthHz: Double,
+        swapIq: Boolean,
+        dcRemove: Boolean,
+    ): Boolean = withHandle(false) { h ->
+        NativeBridge.nativeConfigureIq(h, enabled, mode, offsetHz, bandwidthHz, swapIq, dcRemove)
+    }
+
     fun exportLogFile(): File? {
         val text = withHandle<String?>(null) { h -> NativeBridge.nativeLogsText(h) } ?: return null
         val dir = File(

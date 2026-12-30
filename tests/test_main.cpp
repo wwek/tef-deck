@@ -2,6 +2,7 @@
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/callsign_lookup.h"
 #include "tefconsole/engine/controller.h"
@@ -4595,6 +4596,187 @@ void testWefaxSlantAndScheduler()
           "Scheduler emits Stop at window exit");
 }
 
+void testComplexIqEngine()
+{
+    constexpr double kFs = 48000.0;
+    constexpr double kTwoPi = 6.28318530717958647692;
+    constexpr size_t kFrames = 8192;
+
+    // 1. Complex FFT +/-20 kHz spectrum & FFTShift verification at -12 kHz and +15 kHz.
+    dsp::SpectrumConfig scfg;
+    scfg.fft_size = 2048;
+    scfg.sample_rate = static_cast<float>(kFs);
+    dsp::SpectrumAnalyzer spec(scfg);
+
+    std::vector<float> iq_neg12(kFrames * 2U, 0.0f);
+    for (size_t n = 0; n < kFrames; ++n) {
+        const double ph = kTwoPi * (-12000.0) * static_cast<double>(n) / kFs;
+        iq_neg12[n * 2U] = static_cast<float>(0.6 * std::cos(ph));
+        iq_neg12[n * 2U + 1U] = static_cast<float>(0.6 * std::sin(ph));
+    }
+    spec.processComplexIq(iq_neg12.data(), kFrames, false, true);
+    const auto s1 = spec.snapshot();
+    check(s1.iq_mode && s1.min_freq_hz <= -19900.0f && s1.max_freq_hz >= 19900.0f,
+          "Complex IQ FFT spans +/-20 kHz (40 kHz bandwidth)");
+    check(std::fabs(s1.peak_freq_hz - (-12000.0f)) < 60.0f,
+          "Complex IQ FFT detects -12 kHz negative frequency peak accurately");
+
+    // 2. USB vs LSB image rejection > 45 dB using +5 kHz desired tone vs -5 kHz image tone.
+    // Tune carrier offset to +4 kHz (USB passband covers +4.15..+6.95 kHz, so +5 kHz -> 1 kHz audio).
+    auto makeToneIq = [&](double freq_hz, size_t count) {
+        std::vector<float> buf(count * 2U, 0.0f);
+        for (size_t n = 0; n < count; ++n) {
+            const double ph = kTwoPi * freq_hz * static_cast<double>(n) / kFs;
+            buf[n * 2U] = static_cast<float>(0.5 * std::cos(ph));
+            buf[n * 2U + 1U] = static_cast<float>(0.5 * std::sin(ph));
+        }
+        return buf;
+    };
+    auto rmsTail = [](const std::vector<float>& x) {
+        double sum = 0.0;
+        const size_t start = x.size() / 2;
+        for (size_t i = start; i < x.size(); ++i) {
+            sum += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+        }
+        return std::sqrt(sum / static_cast<double>(x.size() - start));
+    };
+    auto dominantAudioFreq = [&](const std::vector<float>& x) {
+        const size_t n = 2048;
+        std::vector<std::complex<float>> fft_buf(n);
+        const size_t start = x.size() - n;
+        for (size_t i = 0; i < n; ++i) {
+            const float win = 0.5f * (1.0f - std::cos(static_cast<float>(kTwoPi) * i / (n - 1)));
+            fft_buf[i] = std::complex<float>(x[start + i] * win, 0.0f);
+        }
+        dsp::fft(fft_buf, false);
+        size_t best_k = 1;
+        float best_mag = -1.0f;
+        for (size_t k = 1; k < n / 2; ++k) {
+            const float m = std::abs(fft_buf[k]);
+            if (m > best_mag) {
+                best_mag = m;
+                best_k = k;
+            }
+        }
+        return static_cast<double>(best_k) * kFs / static_cast<double>(n);
+    };
+
+    dsp::IqDemodConfig cfg;
+    cfg.enabled = true;
+    cfg.mode = dsp::IqDemodMode::USB;
+    cfg.offset_hz = 4000.0;
+    cfg.bandwidth_hz = 2800.0;
+    cfg.sample_rate = kFs;
+
+    dsp::IqDemodulator demod(cfg);
+    const auto iq_plus5k = makeToneIq(+5000.0, kFrames);
+    const auto iq_minus5k = makeToneIq(-5000.0, kFrames);
+    const auto iq_img_usb = makeToneIq(+3000.0, kFrames); // -1 kHz below +4 kHz carrier (adjacent LSB image)
+    std::vector<float> out_sig(kFrames), out_img_far(kFrames), out_img_adj(kFrames);
+
+    demod.processStereoIq(iq_plus5k.data(), out_sig.data(), kFrames);
+    demod.reset();
+    demod.processStereoIq(iq_minus5k.data(), out_img_far.data(), kFrames);
+    demod.reset();
+    demod.processStereoIq(iq_img_usb.data(), out_img_adj.data(), kFrames);
+
+    const double rms_sig = rmsTail(out_sig);
+    const double rms_far = rmsTail(out_img_far);
+    const double rms_adj = rmsTail(out_img_adj);
+    const double irr_far_db = 20.0 * std::log10(rms_sig / std::max(rms_far, 1e-12));
+    const double irr_adj_db = 20.0 * std::log10(rms_sig / std::max(rms_adj, 1e-12));
+    check(rms_sig > 0.15, "USB demodulator outputs strong desired +5 kHz tone");
+    check(std::fabs(dominantAudioFreq(out_sig) - 1000.0) < 40.0,
+          "USB demodulator maps +5 kHz tone at +4 kHz offset to 1000 Hz audio");
+    check(irr_far_db > 45.0 && irr_adj_db > 45.0,
+          "USB demodulator achieves > 45 dB image rejection (both -5 kHz and adjacent LSB)");
+
+    // LSB verification at -4 kHz offset: -5 kHz desired -> 1000 Hz, -3 kHz & +5 kHz rejected > 45 dB.
+    cfg.mode = dsp::IqDemodMode::LSB;
+    cfg.offset_hz = -4000.0;
+    demod.configure(cfg);
+    demod.reset();
+    std::vector<float> out_lsb(kFrames), out_lsb_img(kFrames);
+    demod.processStereoIq(iq_minus5k.data(), out_lsb.data(), kFrames);
+    demod.reset();
+    demod.processStereoIq(iq_plus5k.data(), out_lsb_img.data(), kFrames);
+    const double lsb_irr_db = 20.0 * std::log10(rmsTail(out_lsb) / std::max(rmsTail(out_lsb_img), 1e-12));
+    check(std::fabs(dominantAudioFreq(out_lsb) - 1000.0) < 40.0 && lsb_irr_db > 45.0,
+          "LSB demodulator maps -5 kHz tone cleanly and rejects +5 kHz image > 45 dB");
+
+    // 3. +/-15 kHz NCO soft-tuning verification.
+    cfg.mode = dsp::IqDemodMode::USB;
+    cfg.offset_hz = 15000.0;
+    demod.configure(cfg);
+    demod.reset();
+    const auto iq_plus16k = makeToneIq(+16000.0, kFrames);
+    std::vector<float> out_15k(kFrames);
+    demod.processStereoIq(iq_plus16k.data(), out_15k.data(), kFrames);
+    check(std::fabs(dominantAudioFreq(out_15k) - 1000.0) < 40.0 && rmsTail(out_15k) > 0.15,
+          "+15 kHz NCO shift recovers +16 kHz USB tone at 1000 Hz");
+
+    cfg.mode = dsp::IqDemodMode::LSB;
+    cfg.offset_hz = -15000.0;
+    demod.configure(cfg);
+    demod.reset();
+    const auto iq_minus16k = makeToneIq(-16000.0, kFrames);
+    std::vector<float> out_m15k(kFrames);
+    demod.processStereoIq(iq_minus16k.data(), out_m15k.data(), kFrames);
+    check(std::fabs(dominantAudioFreq(out_m15k) - 1000.0) < 40.0 && rmsTail(out_m15k) > 0.15,
+          "-15 kHz NCO shift recovers -16 kHz LSB tone at 1000 Hz");
+
+    // 4. CW (700 Hz BFO, 500 Hz narrow filter) verification.
+    cfg.mode = dsp::IqDemodMode::CW;
+    cfg.offset_hz = 8000.0;
+    cfg.bandwidth_hz = 500.0;
+    cfg.cw_bfo_hz = 700.0;
+    demod.configure(cfg);
+    demod.reset();
+    const auto iq_cw = makeToneIq(8000.0, kFrames);
+    std::vector<float> out_cw(kFrames);
+    demod.processStereoIq(iq_cw.data(), out_cw.data(), kFrames);
+    check(std::fabs(dominantAudioFreq(out_cw) - 700.0) < 40.0 && rmsTail(out_cw) > 0.15,
+          "CW demodulator shifts +8 kHz carrier to 700 Hz BFO tone");
+
+    // 5. AM & SAM demodulation of 50% 1 kHz modulated carrier at -10 kHz offset.
+    std::vector<float> iq_am(kFrames * 2U, 0.0f);
+    for (size_t n = 0; n < kFrames; ++n) {
+        const double t = static_cast<double>(n) / kFs;
+        const double env = 0.4 * (1.0 + 0.5 * std::cos(kTwoPi * 1000.0 * t));
+        const double cph = kTwoPi * (-10000.0) * t + 0.35; // arbitrary carrier phase
+        iq_am[n * 2U] = static_cast<float>(env * std::cos(cph));
+        iq_am[n * 2U + 1U] = static_cast<float>(env * std::sin(cph));
+    }
+    cfg.mode = dsp::IqDemodMode::AM;
+    cfg.offset_hz = -10000.0;
+    cfg.bandwidth_hz = 6000.0;
+    demod.configure(cfg);
+    demod.reset();
+    std::vector<float> out_am(kFrames);
+    demod.processStereoIq(iq_am.data(), out_am.data(), kFrames);
+    check(std::fabs(dominantAudioFreq(out_am) - 1000.0) < 40.0 && rmsTail(out_am) > 0.08,
+          "AM demodulator recovers 1000 Hz modulation envelope at -10 kHz offset");
+
+    cfg.mode = dsp::IqDemodMode::SAM;
+    demod.configure(cfg);
+    demod.reset();
+    std::vector<float> out_sam(kFrames);
+    demod.processStereoIq(iq_am.data(), out_sam.data(), kFrames);
+    check(std::fabs(dominantAudioFreq(out_sam) - 1000.0) < 40.0 && rmsTail(out_sam) > 0.08,
+          "SAM synchronous PLL demodulator locks carrier and recovers 1000 Hz audio");
+
+    // 6. NaN / Inf safety guard.
+    demod.setOffsetHz(std::numeric_limits<double>::quiet_NaN());
+    std::vector<float> bad_iq(256 * 2U, std::numeric_limits<float>::quiet_NaN());
+    std::vector<float> out_bad(256, 1.0f);
+    demod.processStereoIq(bad_iq.data(), out_bad.data(), 256);
+    bool all_finite = true;
+    for (float v : out_bad) {
+        if (!std::isfinite(v)) all_finite = false;
+    }
+    check(all_finite, "IQ demodulator outputs 0 NaN/Inf on malformed inputs");
+}
+
 } // namespace
 
 int main()
@@ -4614,6 +4796,7 @@ int main()
 #endif
     testRdsDecoder();
     testSpectrum();
+    testComplexIqEngine();
     testCwDecoder();
     testRttyDecoder();
     testPsk31Decoder();

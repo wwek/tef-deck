@@ -2787,22 +2787,81 @@ void DesktopApp::drawSpectrumTab()
 
     ImGui::Separator();
 
+    // 40 kHz Complex IQ SDR Controls (software quadrature demodulation + +/-20 kHz waterfall).
+    auto syncIqConfig = [&]() {
+        dsp::IqDemodConfig cfg;
+        cfg.enabled = iq_sdr_enabled_;
+        cfg.mode = static_cast<dsp::IqDemodMode>(std::clamp(iq_sdr_mode_index_, 0, 4));
+        cfg.offset_hz = static_cast<double>(std::clamp(iq_sdr_offset_hz_, -20000.0f, 20000.0f));
+        cfg.bandwidth_hz = static_cast<double>(std::clamp(iq_sdr_bw_hz_, 200, 12000));
+        cfg.swap_iq = iq_sdr_swap_;
+        cfg.dc_remove = iq_sdr_dc_remove_;
+        engine_.iqDemodulator().configure(cfg);
+    };
+
+    bool iq_changed = false;
+    if (segmentButton(iq_sdr_enabled_ ? tr("IQ 40k SDR: ON", "IQ 40k 软解: 开")
+                                      : tr("IQ 40k SDR", "IQ 40k 软解"),
+                      iq_sdr_enabled_, pal)) {
+        iq_sdr_enabled_ = !iq_sdr_enabled_;
+        iq_changed = true;
+    }
+    if (iq_sdr_enabled_) {
+        static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
+        ImGui::SameLine(0, 6);
+        ImGui::SetNextItemWidth(72.0f);
+        if (ImGui::Combo("##iq_sdr_mode", &iq_sdr_mode_index_, kIqModes, 5)) {
+            if (iq_sdr_mode_index_ == 2) iq_sdr_bw_hz_ = 500;
+            else if (iq_sdr_mode_index_ >= 3) iq_sdr_bw_hz_ = 6000;
+            else iq_sdr_bw_hz_ = 2800;
+            iq_changed = true;
+        }
+        ImGui::SameLine(0, 6);
+        ImGui::SetNextItemWidth(115.0f);
+        if (ImGui::SliderInt("##iq_sdr_bw", &iq_sdr_bw_hz_, 200, 12000, "BW %d Hz")) {
+            iq_changed = true;
+        }
+        ImGui::SameLine(0, 6);
+        if (ImGui::Checkbox(tr("Swap I/Q", "交换I/Q"), &iq_sdr_swap_)) {
+            iq_changed = true;
+        }
+        ImGui::SameLine(0, 6);
+        if (ImGui::Checkbox("DC", &iq_sdr_dc_remove_)) {
+            iq_changed = true;
+        }
+        ImGui::SameLine(0, 8);
+        ImGui::TextColored(pal.accent, "%+.0f Hz", static_cast<double>(iq_sdr_offset_hz_));
+        if (std::fabs(iq_sdr_offset_hz_) > 1.0f) {
+            ImGui::SameLine(0, 6);
+            if (ImGui::SmallButton("0 Hz")) {
+                iq_sdr_offset_hz_ = 0.0f;
+                iq_changed = true;
+            }
+        }
+    }
+    if (iq_changed) {
+        syncIqConfig();
+    }
+
     // Spectrum & Waterfall Controls.
     auto spec = engine_.spectrum().snapshot();
+    const bool complex_iq_view = iq_sdr_enabled_ && spec.iq_mode;
     static const int kRangeValues[] = {2000, 4000, 6000, 12000, 24000};
     static const char* const kRangeNames[] = {"0-2 kHz", "0-4 kHz", "0-6 kHz", "0-12 kHz",
                                               "0-24 kHz"};
     wf_range_index_ = std::clamp(wf_range_index_, 0, 4);
-    ImGui::SetNextItemWidth(98.0f);
-    ImGui::Combo("##wf_range", &wf_range_index_, kRangeNames, 5);
-    ImGui::SameLine(0, 6);
+    if (!iq_sdr_enabled_) {
+        ImGui::SetNextItemWidth(98.0f);
+        ImGui::Combo("##wf_range", &wf_range_index_, kRangeNames, 5);
+        ImGui::SameLine(0, 6);
+    }
     ImGui::SetNextItemWidth(110.0f);
     ImGui::SliderInt("##wf_gain", &wf_gain_db_, -20, 40, "Gain %+d dB");
     ImGui::SameLine(0, 8);
     ImGui::Checkbox("FT8", &wf_mark_ft8_);
     ImGui::SameLine(0, 6);
     ImGui::Checkbox("WSPR", &wf_mark_wspr_);
-    if (wf_marker_hz_ > 0) {
+    if (!iq_sdr_enabled_ && wf_marker_hz_ > 0) {
         ImGui::SameLine(0, 6);
         if (ImGui::SmallButton(tr("Clear marker", "清除标尺"))) {
             wf_marker_hz_ = 0;
@@ -2810,7 +2869,7 @@ void DesktopApp::drawSpectrumTab()
     }
     ImGui::SameLine(0, 10);
     if (font_label_ != nullptr) ImGui::PushFont(font_label_);
-    ImGui::TextColored(pal.text_secondary, "Peak %.1f dB @ %.0f Hz", spec.peak_db,
+    ImGui::TextColored(pal.text_secondary, "Peak %.1f dB @ %+.0f Hz", spec.peak_db,
                        spec.peak_freq_hz);
     if (font_label_ != nullptr) ImGui::PopFont();
 
@@ -2824,24 +2883,35 @@ void DesktopApp::drawSpectrumTab()
 
     const float max_freq = static_cast<float>(kRangeValues[wf_range_index_]);
     int visible_cols = spec.waterfall_cols;
-    if (spec.frequencies_hz.size() == static_cast<size_t>(spec.waterfall_cols) &&
-        spec.waterfall_cols > 0) {
+    float min_view_freq = 0.0f;
+    float max_view_freq = max_freq;
+    if (complex_iq_view) {
+        min_view_freq = spec.min_freq_hz;
+        max_view_freq = spec.max_freq_hz;
+        visible_cols = spec.waterfall_cols;
+    } else if (spec.frequencies_hz.size() == static_cast<size_t>(spec.waterfall_cols) &&
+               spec.waterfall_cols > 0) {
         visible_cols = 0;
         for (float f : spec.frequencies_hz) {
             if (f <= max_freq) ++visible_cols;
         }
         visible_cols = std::max(2, std::min(visible_cols, spec.waterfall_cols));
+        max_view_freq =
+            visible_cols > 1 && spec.frequencies_hz.size() >= static_cast<size_t>(visible_cols)
+                ? spec.frequencies_hz[static_cast<size_t>(visible_cols - 1)]
+                : max_freq;
     }
-    const float max_bin_freq =
-        visible_cols > 1 && spec.frequencies_hz.size() >= static_cast<size_t>(visible_cols)
-            ? spec.frequencies_hz[static_cast<size_t>(visible_cols - 1)]
-            : max_freq;
-    const float freq_scale = max_bin_freq > 1.0f ? max_bin_freq : max_freq;
+    const float freq_span = std::max(1.0f, max_view_freq - min_view_freq);
+    auto freqToNormX = [&](float hz) {
+        return std::clamp((hz - min_view_freq) / freq_span, 0.0f, 1.0f);
+    };
 
     // FFT Spectrum Plot.
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 spec_size(avail.x, spec_h);
-    ImGui::Dummy(spec_size);
+    ImGui::InvisibleButton("spectrum_interact", spec_size);
+    const bool spec_hovered = ImGui::IsItemHovered();
+    const bool spec_active = ImGui::IsItemActive();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_inset, 6.0f);
     dl->AddRect(p0, ImVec2(p0.x + spec_size.x, p0.y + spec_size.y), pal.u32_border, 6.0f);
@@ -2859,10 +2929,10 @@ void DesktopApp::drawSpectrumTab()
         const size_t bins = std::min(spec.bins_db.size(), spec.frequencies_hz.size());
         bool first = true;
         ImVec2 prev;
-        for (size_t i = 1; i < bins; ++i) {
+        for (size_t i = (complex_iq_view ? 0 : 1); i < bins; ++i) {
             const float f = spec.frequencies_hz[i];
-            if (f > freq_scale) break;
-            const float x = p0.x + spec_size.x * (f / freq_scale);
+            if (!complex_iq_view && f > max_view_freq) break;
+            const float x = p0.x + spec_size.x * freqToNormX(f);
             const float y = p0.y + spec_size.y - 16.0f -
                             (spec_size.y - 24.0f) * levelToNorm(spec.bins_db[i], min_db, max_db);
             ImVec2 cur(x, y);
@@ -2883,8 +2953,18 @@ void DesktopApp::drawSpectrumTab()
     if (font_label_ != nullptr) ImGui::PushFont(font_label_);
     for (int i = 0; i <= 4; ++i) {
         char flbl[24];
-        const float fk = freq_scale * static_cast<float>(i) / 4000.0f;
-        std::snprintf(flbl, sizeof(flbl), i == 0 ? "0 Hz" : "%.1f kHz", static_cast<double>(fk));
+        const float f_hz = min_view_freq + freq_span * static_cast<float>(i) / 4.0f;
+        if (complex_iq_view || iq_sdr_enabled_) {
+            const float fk = f_hz / 1000.0f;
+            if (std::fabs(fk) < 0.05f) {
+                std::snprintf(flbl, sizeof(flbl), "0 Hz");
+            } else {
+                std::snprintf(flbl, sizeof(flbl), "%+.0f kHz", static_cast<double>(fk));
+            }
+        } else {
+            const float fk = f_hz / 1000.0f;
+            std::snprintf(flbl, sizeof(flbl), i == 0 ? "0 Hz" : "%.1f kHz", static_cast<double>(fk));
+        }
         const ImVec2 ts = ImGui::CalcTextSize(flbl);
         const float lx = std::clamp(p0.x + spec_size.x * static_cast<float>(i) / 4.0f - ts.x * 0.5f,
                                     p0.x + 5.0f, p0.x + spec_size.x - ts.x - 5.0f);
@@ -2995,13 +3075,21 @@ void DesktopApp::drawSpectrumTab()
                     pal.u32_axis, hint);
     }
 
-    wf_hover_hz_ = -1.0f;
-    if (hovered && wf_size.x > 0.0f) {
+    wf_hover_hz_ = -1e9f;
+    const bool wf_active = ImGui::IsItemActive();
+    const bool any_hovered = hovered || spec_hovered;
+    const bool any_drag = (wf_active || spec_active) && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (any_hovered && wf_size.x > 0.0f) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         const float frac = std::clamp((mouse.x - w0.x) / wf_size.x, 0.0f, 1.0f);
-        const float hz = frac * freq_scale;
+        const float hz = min_view_freq + frac * freq_span;
         wf_hover_hz_ = hz;
-        if (clicked) {
+        if (iq_sdr_enabled_) {
+            if (clicked || any_drag) {
+                iq_sdr_offset_hz_ = std::clamp(std::round(hz / 10.0f) * 10.0f, -20000.0f, 20000.0f);
+                engine_.iqDemodulator().setOffsetHz(static_cast<double>(iq_sdr_offset_hz_));
+            }
+        } else if (clicked) {
             const int marker = std::clamp(static_cast<int>(std::lround(hz)), 0, 24000);
             wf_marker_hz_ = marker;
             const decode::DecoderMode mode = engine_.decoders().activeMode();
@@ -3032,18 +3120,38 @@ void DesktopApp::drawSpectrumTab()
     }
     const ImVec2 total_min(p0.x, p0.y);
     const ImVec2 total_max(w0.x + wf_size.x, w0.y + wf_size.y);
-    if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= freq_scale) {
-        const float x = p0.x + spec_size.x * (static_cast<float>(wf_marker_hz_) / freq_scale);
+    if (iq_sdr_enabled_) {
+        const float bw = static_cast<float>(iq_sdr_bw_hz_);
+        float lo_hz = iq_sdr_offset_hz_ - bw * 0.5f;
+        float hi_hz = iq_sdr_offset_hz_ + bw * 0.5f;
+        if (iq_sdr_mode_index_ == 0) { // USB
+            lo_hz = iq_sdr_offset_hz_ + 150.0f;
+            hi_hz = iq_sdr_offset_hz_ + 150.0f + bw;
+        } else if (iq_sdr_mode_index_ == 1) { // LSB
+            lo_hz = iq_sdr_offset_hz_ - 150.0f - bw;
+            hi_hz = iq_sdr_offset_hz_ - 150.0f;
+        }
+        const float x_lo = p0.x + spec_size.x * freqToNormX(lo_hz);
+        const float x_hi = p0.x + spec_size.x * freqToNormX(hi_hz);
+        const float x_car = p0.x + spec_size.x * freqToNormX(iq_sdr_offset_hz_);
+        dl->AddRectFilled(ImVec2(std::min(x_lo, x_hi), total_min.y + 1),
+                          ImVec2(std::max(x_lo, x_hi), total_max.y - 1),
+                          IM_COL32(56, 189, 248, 42));
+        dl->AddLine(ImVec2(x_car, total_min.y + 1), ImVec2(x_car, total_max.y - 1),
+                    pal.u32_warn, 2.0f);
+    } else if (wf_marker_hz_ > 0 && static_cast<float>(wf_marker_hz_) <= max_view_freq) {
+        const float x = p0.x + spec_size.x * freqToNormX(static_cast<float>(wf_marker_hz_));
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
                        pal.u32_warn, 4.0f, 3.0f);
     }
-    if (wf_hover_hz_ >= 0.0f) {
-        const float x = p0.x + spec_size.x * (wf_hover_hz_ / freq_scale);
+    if (wf_hover_hz_ > -1e8f) {
+        const float x = p0.x + spec_size.x * freqToNormX(wf_hover_hz_);
         drawDashedLine(dl, ImVec2(x, total_min.y + 1), ImVec2(x, total_max.y - 1),
                        pal.u32_accent, 3.0f, 3.0f);
         char label[32];
-        std::snprintf(label, sizeof(label), "%.0f Hz", static_cast<double>(wf_hover_hz_));
-        dl->AddText(ImVec2(std::min(x + 5.0f, total_max.x - 60.0f), total_max.y - 18),
+        std::snprintf(label, sizeof(label), iq_sdr_enabled_ ? "%+.0f Hz" : "%.0f Hz",
+                      static_cast<double>(wf_hover_hz_));
+        dl->AddText(ImVec2(std::min(x + 5.0f, total_max.x - 68.0f), total_max.y - 18),
                     pal.u32_accent, label);
     }
 }

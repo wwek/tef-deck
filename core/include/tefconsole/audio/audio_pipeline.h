@@ -25,6 +25,12 @@ public:
                   size_t max_queue_seconds = 4);
 
     void pushCaptured(const float* interleaved, size_t frames);
+    // Push processed audio (e.g. IQ-demodulated audio) directly to the monitor queue.
+    void pushMonitor(const float* interleaved, size_t frames);
+    // When true, pushCaptured() does not forward raw input to monitor_queue_ so a
+    // downstream DSP stage (such as IQ demodulation) can supply monitor audio via pushMonitor().
+    void setMonitorBypassCapture(bool bypass);
+    bool monitorBypassCapture() const;
     std::vector<float> takeCapturedFrames();
     void clear();
 
@@ -41,6 +47,7 @@ private:
     size_t max_frames_;
     mutable std::mutex mutex_;
     bool monitor_enabled_ = true;
+    bool monitor_bypass_capture_ = false;
     float monitor_volume_ = 1.0f;
     uint64_t captured_frames_ = 0;
     uint64_t dropped_frames_ = 0;

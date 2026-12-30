@@ -319,6 +319,14 @@ private:
     float wf_hover_hz_ = -1.0f;
     std::vector<uint8_t> wf_rgba_scratch_;
 
+    // 40 kHz Complex IQ SDR UI state.
+    bool iq_sdr_enabled_ = false;
+    int iq_sdr_mode_index_ = 0; // 0=USB, 1=LSB, 2=CW, 3=AM, 4=SAM
+    float iq_sdr_offset_hz_ = 0.0f;
+    int iq_sdr_bw_hz_ = 2800;
+    bool iq_sdr_swap_ = false;
+    bool iq_sdr_dc_remove_ = true;
+
     std::deque<float> signal_history_;
     std::deque<float> audio_history_;
     std::string status_message_;

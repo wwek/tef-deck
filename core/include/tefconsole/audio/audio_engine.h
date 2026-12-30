@@ -45,12 +45,17 @@ public:
     std::vector<AudioDeviceInfo> listOutputDevices();
 
     bool start(const std::string& input_id = "", const std::string& output_id = "");
+    // Start playback-only monitor output (used when audio arrives over network instead of local soundcard).
+    bool startMonitorOnly(const std::string& output_id = "");
     void stop();
     bool isRunning() const;
 
     void setMonitorEnabled(bool enabled);
     void setMonitorVolume(float volume);
     void setMonitorOutput(const std::string& output_id);
+    void setMonitorBypassCapture(bool bypass);
+    void pushMonitorFrames(const float* interleaved, size_t frames);
+    void pushExternalCapturedFrames(const float* interleaved, size_t frames);
 
     // Swap out queued interleaved stereo float frames (L,R,L,R...).
     std::vector<float> takeCapturedFrames();

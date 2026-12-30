@@ -108,22 +108,38 @@ void ConsoleEngine::syncDecodedTelemetry()
 
 void ConsoleEngine::poll()
 {
+    const dsp::IqDemodConfig iq_cfg = iq_demod_.config();
+    audio_.setMonitorBypassCapture(iq_cfg.enabled);
+
     std::vector<float> frames = audio_.takeCapturedFrames();
     if (frames.size() >= 2) {
         const size_t frame_count = frames.size() / 2;
         const uint32_t sample_rate = audio_.snapshot().sample_rate;
-        audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
-
-        mono_scratch_.resize(frame_count);
-        for (size_t i = 0; i < frame_count; ++i) {
-            mono_scratch_[i] = 0.5f * (frames[i * 2] + frames[i * 2 + 1]);
-        }
         spectrum_.setSampleRate(static_cast<float>(sample_rate));
-        spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
-        decoders_.processStereo(frames.data(), frame_count, sample_rate);
+
+        const float* downstream_stereo = frames.data();
+        if (iq_cfg.enabled) {
+            spectrum_.processComplexIq(frames.data(), frame_count, iq_cfg.swap_iq, iq_cfg.dc_remove);
+            iq_demod_.setSampleRate(static_cast<double>(sample_rate));
+            iq_audio_scratch_.resize(frame_count * 2U);
+            iq_demod_.processStereoIqToStereo(frames.data(), iq_audio_scratch_.data(), frame_count);
+            audio_.pushMonitorFrames(iq_audio_scratch_.data(), frame_count);
+            downstream_stereo = iq_audio_scratch_.data();
+            audio_level_dbfs_.store(
+                dsp::SpectrumAnalyzer::rmsDbfs(downstream_stereo, frame_count));
+        } else {
+            audio_level_dbfs_.store(dsp::SpectrumAnalyzer::rmsDbfs(frames.data(), frame_count));
+            mono_scratch_.resize(frame_count);
+            for (size_t i = 0; i < frame_count; ++i) {
+                mono_scratch_[i] = 0.5f * (frames[i * 2] + frames[i * 2 + 1]);
+            }
+            spectrum_.process(mono_scratch_.data(), mono_scratch_.size());
+        }
+
+        decoders_.processStereo(downstream_stereo, frame_count, sample_rate);
 
         if (recorder_.isRecording()) {
-            if (!recorder_.writeFrames(frames.data(), frame_count)) {
+            if (!recorder_.writeFrames(downstream_stereo, frame_count)) {
                 // Stop cleanly so WAV header / MP3 tail is finalized on write error.
                 (void)recorder_.stop();
             }

@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1698,10 +1699,98 @@ class MainActivity : ComponentActivity() {
                         height = 36.dp,
                     )
                 }
+                val iqSdr = snap.optJSONObject("iq_sdr")
+                val iqEnabled = iqSdr?.optBoolean("enabled", false) == true
+                val iqMode = iqSdr?.optInt("mode", 0) ?: 0
+                val iqOffsetHz = iqSdr?.optDouble("offset_hz", 0.0) ?: 0.0
+                val iqBwHz = iqSdr?.optDouble("bandwidth_hz", 2800.0) ?: 2800.0
+                val iqSwap = iqSdr?.optBoolean("swap_iq", false) == true
+                val iqDc = iqSdr?.optBoolean("dc_remove", true) != false
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Chip(
+                        label = if (iqEnabled) "IQ 40k SDR: ON" else "IQ 40k SDR",
+                        selected = iqEnabled,
+                        onClick = {
+                            sessionService?.configureIq(!iqEnabled, iqMode, iqOffsetHz, iqBwHz, iqSwap, iqDc)
+                        },
+                    )
+                    if (iqEnabled) {
+                        val iqModes = listOf("USB", "LSB", "CW", "AM", "SAM")
+                        iqModes.forEachIndexed { idx, label ->
+                            Chip(
+                                label = label,
+                                selected = iqMode == idx,
+                                onClick = {
+                                    val defaultBw = when (idx) {
+                                        2 -> 500.0
+                                        3, 4 -> 6000.0
+                                        else -> 2800.0
+                                    }
+                                    sessionService?.configureIq(true, idx, iqOffsetHz, defaultBw, iqSwap, iqDc)
+                                },
+                            )
+                        }
+                        Chip(
+                            label = if (iqSwap) "Swap I/Q: ON" else "Swap I/Q",
+                            selected = iqSwap,
+                            onClick = {
+                                sessionService?.configureIq(true, iqMode, iqOffsetHz, iqBwHz, !iqSwap, iqDc)
+                            },
+                        )
+                        if (kotlin.math.abs(iqOffsetHz) > 1.0) {
+                            Chip(
+                                label = String.format(Locale.US, "%+.0f Hz (0)", iqOffsetHz),
+                                selected = false,
+                                onClick = {
+                                    sessionService?.configureIq(true, iqMode, 0.0, iqBwHz, iqSwap, iqDc)
+                                },
+                            )
+                        }
+                    }
+                }
+                if (iqEnabled) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            String.format(Locale.US, "BW %.0f Hz · %+.0f Hz", iqBwHz, iqOffsetHz),
+                            color = ConsoleColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        listOf(500.0, 2400.0, 2800.0, 6000.0, 10000.0).forEach { bw ->
+                            Chip(
+                                label = if (bw >= 1000.0) String.format(Locale.US, "%.1fk", bw / 1000.0) else "${bw.toInt()}",
+                                selected = kotlin.math.abs(iqBwHz - bw) < 100.0,
+                                onClick = {
+                                    sessionService?.configureIq(true, iqMode, iqOffsetHz, bw, iqSwap, iqDc)
+                                },
+                            )
+                        }
+                    }
+                }
+
                 val bins = spectrum?.optJSONArray("bins")
+                val specIqMode = spectrum?.optBoolean("iq_mode", false) == true && iqEnabled
+                val minFreqHz = if (specIqMode) spectrum?.optDouble("min_freq_hz", -20000.0)?.toFloat() ?: -20000f else 0f
+                val maxFreqHz = if (specIqMode) spectrum?.optDouble("max_freq_hz", 20000.0)?.toFloat() ?: 20000f else 6000f
+                val freqSpan = (maxFreqHz - minFreqHz).coerceAtLeast(1f)
                 if (bins != null && bins.length() >= 2) {
                     Spacer(Modifier.height(10.dp))
-                    // Spectrum canvas with dB horizontal grid and 0 / 2 / 4 / 6 kHz scale.
+                    // Spectrum canvas: 0..6 kHz audio or +/-20 kHz complex IQ with tap-to-tune.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1710,16 +1799,63 @@ class MainActivity : ComponentActivity() {
                             .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
                             .padding(8.dp),
                     ) {
+                        val curIqEnabled by rememberUpdatedState(iqEnabled)
+                        val curIqMode by rememberUpdatedState(iqMode)
+                        val curIqBw by rememberUpdatedState(iqBwHz)
+                        val curIqSwap by rememberUpdatedState(iqSwap)
+                        val curIqDc by rememberUpdatedState(iqDc)
+                        val curMinF by rememberUpdatedState(minFreqHz)
+                        val curSpan by rememberUpdatedState(freqSpan)
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(88.dp),
+                                .height(if (specIqMode) 112.dp else 88.dp)
+                                .pointerInput(specIqMode) {
+                                    if (!specIqMode) return@pointerInput
+                                    detectTapGestures { offset ->
+                                        if (curIqEnabled && size.width > 0) {
+                                            val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                            val targetHz = ((curMinF + frac * curSpan) / 10f).toInt() * 10.0
+                                            sessionService?.configureIq(
+                                                true,
+                                                curIqMode,
+                                                targetHz.coerceIn(-20000.0, 20000.0),
+                                                curIqBw,
+                                                curIqSwap,
+                                                curIqDc,
+                                            )
+                                        }
+                                    }
+                                },
                         ) {
                             for (i in 1..3) {
                                 val gy = size.height * i / 4f
                                 val gx = size.width * i / 4f
                                 drawLine(ConsoleColors.Outline.copy(alpha = 0.55f), Offset(0f, gy), Offset(size.width, gy), 1f)
                                 drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                            }
+                            if (specIqMode) {
+                                val off = iqOffsetHz.toFloat()
+                                val bw = iqBwHz.toFloat()
+                                val loHz = when (iqMode) {
+                                    0 -> off + 150f
+                                    1 -> off - 150f - bw
+                                    else -> off - bw * 0.5f
+                                }
+                                val hiHz = when (iqMode) {
+                                    0 -> off + 150f + bw
+                                    1 -> off - 150f
+                                    else -> off + bw * 0.5f
+                                }
+                                val xLo = ((loHz - minFreqHz) / freqSpan).coerceIn(0f, 1f) * size.width
+                                val xHi = ((hiHz - minFreqHz) / freqSpan).coerceIn(0f, 1f) * size.width
+                                val xCar = ((off - minFreqHz) / freqSpan).coerceIn(0f, 1f) * size.width
+                                drawRect(
+                                    color = ConsoleColors.Accent.copy(alpha = 0.20f),
+                                    topLeft = Offset(minOf(xLo, xHi), 0f),
+                                    size = Size(kotlin.math.abs(xHi - xLo).coerceAtLeast(2f), size.height),
+                                )
+                                drawLine(ConsoleColors.Warning, Offset(xCar, 0f), Offset(xCar, size.height), 2.2f)
                             }
                             val path = Path()
                             val n = bins.length()
@@ -1737,7 +1873,12 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz").forEach { lbl ->
+                            val labels = if (specIqMode) {
+                                listOf("-20k", "-10k", "0 Hz", "+10k", "+20k")
+                            } else {
+                                listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz")
+                            }
+                            labels.forEach { lbl ->
                                 Text(lbl, color = ConsoleColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                         }

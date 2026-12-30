@@ -1,6 +1,7 @@
 #include "tefconsole/audio/audio_pipeline.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/decode_log_exporter.h"
@@ -33,6 +34,7 @@ using json = nlohmann::json;
 struct AndroidSession {
     tefconsole::engine::RadioController controller;
     tefconsole::dsp::SpectrumAnalyzer spectrum;
+    tefconsole::dsp::IqDemodulator iq_demod;
     tefconsole::decode::DecoderEngine decoders;
     tefconsole::audio::WavRecorder recorder;
     tefconsole::engine::RadioMapStore radio_map;
@@ -72,6 +74,7 @@ struct AndroidSession {
     std::atomic<uint64_t> audio_frames {0};
     std::vector<float> mono;
     std::vector<float> stereo;
+    std::vector<float> iq_audio;
     std::mutex audio_mutex;
 
     AndroidSession()
@@ -497,6 +500,8 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     }
     env->ReleaseShortArrayElements(pcm, samples, JNI_ABORT);
 
+    const auto iq_cfg = session->iq_demod.config();
+    session->pipeline.setMonitorBypassCapture(iq_cfg.enabled);
     // Capture always flows through the pipeline so monitor mute/gain and the
     // AudioTrack drain rate cannot stall spectrum/decoder/recorder processing.
     session->pipeline.pushCaptured(session->stereo.data(),
@@ -506,19 +511,33 @@ Java_cn_tefconsole_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong 
     if (captured_frames == 0) {
         return;
     }
-    session->mono.resize(captured_frames);
-    for (size_t i = 0; i < captured_frames; ++i) {
-        const float l = captured[i * 2U];
-        const float r = captured[i * 2U + 1U];
-        session->mono[i] = 0.5f * (l + r);
-    }
-    session->audio_level_dbfs.store(
-        tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(captured.data(), captured_frames * 2U));
     session->spectrum.setSampleRate(48000.0f);
-    session->spectrum.process(session->mono.data(), session->mono.size());
-    session->decoders.processStereo(captured.data(), captured_frames, 48000);
+    const float* downstream_stereo = captured.data();
+    if (iq_cfg.enabled) {
+        session->spectrum.processComplexIq(captured.data(), captured_frames,
+                                           iq_cfg.swap_iq, iq_cfg.dc_remove);
+        session->iq_demod.setSampleRate(48000.0);
+        session->iq_audio.resize(captured_frames * 2U);
+        session->iq_demod.processStereoIqToStereo(captured.data(), session->iq_audio.data(),
+                                                  captured_frames);
+        session->pipeline.pushMonitor(session->iq_audio.data(), captured_frames);
+        downstream_stereo = session->iq_audio.data();
+        session->audio_level_dbfs.store(
+            tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(downstream_stereo, captured_frames));
+    } else {
+        session->mono.resize(captured_frames);
+        for (size_t i = 0; i < captured_frames; ++i) {
+            const float l = captured[i * 2U];
+            const float r = captured[i * 2U + 1U];
+            session->mono[i] = 0.5f * (l + r);
+        }
+        session->audio_level_dbfs.store(
+            tefconsole::dsp::SpectrumAnalyzer::rmsDbfs(captured.data(), captured_frames));
+        session->spectrum.process(session->mono.data(), session->mono.size());
+    }
+    session->decoders.processStereo(downstream_stereo, captured_frames, 48000);
     if (session->recorder.isRecording() &&
-        !session->recorder.writeFrames(captured.data(), captured_frames)) {
+        !session->recorder.writeFrames(downstream_stereo, captured_frames)) {
         (void)session->recorder.stop();
     }
 
@@ -679,6 +698,28 @@ Java_cn_tefconsole_app_NativeBridge_nativeStartRecordingFormat(JNIEnv* env, jobj
         std::clamp<int>(static_cast<int>(format), 0, 2));
     std::lock_guard<std::mutex> lock(session->audio_mutex);
     return session->recorder.start(file_path, 48000, 2, fmt) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_cn_tefconsole_app_NativeBridge_nativeConfigureIq(
+    JNIEnv*, jobject, jlong handle, jboolean enabled, jint mode, jdouble offset_hz,
+    jdouble bandwidth_hz, jboolean swap_iq, jboolean dc_remove)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    tefconsole::dsp::IqDemodConfig cfg;
+    cfg.enabled = (enabled == JNI_TRUE);
+    cfg.mode = static_cast<tefconsole::dsp::IqDemodMode>(
+        std::clamp<int>(static_cast<int>(mode), 0, 4));
+    cfg.offset_hz = static_cast<double>(offset_hz);
+    cfg.bandwidth_hz = static_cast<double>(bandwidth_hz);
+    cfg.swap_iq = (swap_iq == JNI_TRUE);
+    cfg.dc_remove = (dc_remove == JNI_TRUE);
+    session->iq_demod.configure(cfg);
+    session->pipeline.setMonitorBypassCapture(cfg.enabled);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1065,9 +1106,22 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["spectrum"] = {
         {"fft_size", spec.fft_size},
         {"sample_rate", spec.sample_rate},
+        {"iq_mode", spec.iq_mode},
+        {"min_freq_hz", spec.min_freq_hz},
+        {"max_freq_hz", spec.max_freq_hz},
         {"peak_db", spec.peak_db},
         {"peak_freq_hz", spec.peak_freq_hz},
         {"bins", bins},
+    };
+    const auto iq_cfg_snap = session->iq_demod.config();
+    root["iq_sdr"] = {
+        {"enabled", iq_cfg_snap.enabled},
+        {"mode", static_cast<int>(iq_cfg_snap.mode)},
+        {"mode_name", tefconsole::dsp::iqDemodModeName(iq_cfg_snap.mode)},
+        {"offset_hz", iq_cfg_snap.offset_hz},
+        {"bandwidth_hz", iq_cfg_snap.bandwidth_hz},
+        {"swap_iq", iq_cfg_snap.swap_iq},
+        {"dc_remove", iq_cfg_snap.dc_remove},
     };
 
     json logs = json::array();

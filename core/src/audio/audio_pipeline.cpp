@@ -31,6 +31,9 @@ void AudioPipeline::pushCaptured(const float* interleaved, size_t frames)
         dropped_frames_ += drop_samples / static_cast<size_t>(channels_);
     }
 
+    if (monitor_bypass_capture_) {
+        return;
+    }
     if (!monitor_enabled_) {
         monitor_muted_frames_ += frames;
         return;
@@ -42,6 +45,42 @@ void AudioPipeline::pushCaptured(const float* interleaved, size_t frames)
                              monitor_queue_.begin() + static_cast<long>(drop_samples));
         monitor_dropped_frames_ += drop_samples / static_cast<size_t>(channels_);
     }
+}
+
+void AudioPipeline::pushMonitor(const float* interleaved, size_t frames)
+{
+    if (interleaved == nullptr || frames == 0) {
+        return;
+    }
+    const size_t samples = frames * static_cast<size_t>(channels_);
+    const size_t max_samples = max_frames_ * static_cast<size_t>(channels_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!monitor_enabled_) {
+        monitor_muted_frames_ += frames;
+        return;
+    }
+    monitor_queue_.insert(monitor_queue_.end(), interleaved, interleaved + samples);
+    if (monitor_queue_.size() > max_samples) {
+        const size_t drop_samples = monitor_queue_.size() - max_samples;
+        monitor_queue_.erase(monitor_queue_.begin(),
+                             monitor_queue_.begin() + static_cast<long>(drop_samples));
+        monitor_dropped_frames_ += drop_samples / static_cast<size_t>(channels_);
+    }
+}
+
+void AudioPipeline::setMonitorBypassCapture(bool bypass)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (monitor_bypass_capture_ != bypass) {
+        monitor_bypass_capture_ = bypass;
+        monitor_queue_.clear();
+    }
+}
+
+bool AudioPipeline::monitorBypassCapture() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return monitor_bypass_capture_;
 }
 
 std::vector<float> AudioPipeline::takeCapturedFrames()

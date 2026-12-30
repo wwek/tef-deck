@@ -38,6 +38,15 @@ object NativeBridge {
     external fun nativeStartRecordingFormat(handle: Long, path: String, format: Int): Boolean
     external fun nativeStopRecording(handle: Long): Boolean
     external fun nativeConfigureWefaxSlant(handle: Long, autoSlant: Boolean, manualSlantPpm: Double): Boolean
+    external fun nativeConfigureIq(
+        handle: Long,
+        enabled: Boolean,
+        mode: Int,
+        offsetHz: Double,
+        bandwidthHz: Double,
+        swapIq: Boolean,
+        dcRemove: Boolean,
+    ): Boolean
     external fun nativeSetHomeGrid(handle: Long, grid: String): Boolean
     external fun nativeClearRadioMap(handle: Long)
     external fun nativeMapCoastlinesJson(): String

@@ -262,6 +262,51 @@ bool AudioEngine::start(const std::string& input_id, const std::string& output_i
     return true;
 }
 
+bool AudioEngine::startMonitorOnly(const std::string& output_id)
+{
+    stop();
+    if (!impl_->ensureContext()) {
+        return false;
+    }
+    auto outputs = enumeratePlayback(&impl_->context);
+    ma_device_id output_device {};
+    bool have_output_device = false;
+    std::string output_name;
+    for (const auto& entry : outputs) {
+        if (output_id.empty() || entry.name == output_id) {
+            output_device = entry.id;
+            output_name = entry.name;
+            have_output_device = true;
+            break;
+        }
+    }
+    ma_device_config playback_config = ma_device_config_init(ma_device_type_playback);
+    playback_config.playback.format = ma_format_f32;
+    playback_config.playback.channels = kChannels;
+    playback_config.sampleRate = kSampleRate;
+    if (have_output_device) {
+        playback_config.playback.pDeviceID = &output_device;
+    }
+    playback_config.dataCallback = &Impl::playbackCallback;
+    playback_config.pUserData = impl_.get();
+    if (ma_device_init(&impl_->context, &playback_config, &impl_->playback_device) == MA_SUCCESS) {
+        if (ma_device_start(&impl_->playback_device) == MA_SUCCESS) {
+            impl_->have_playback = true;
+        } else {
+            ma_device_uninit(&impl_->playback_device);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->running = true;
+        impl_->monitor_available = impl_->have_playback;
+        impl_->input_name = "Network Audio";
+        impl_->output_name = output_name;
+        impl_->last_error.clear();
+    }
+    return true;
+}
+
 void AudioEngine::stop()
 {
     impl_->teardown();
@@ -290,6 +335,21 @@ void AudioEngine::setMonitorOutput(const std::string& output_id)
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->output_name = output_id;
+}
+
+void AudioEngine::setMonitorBypassCapture(bool bypass)
+{
+    impl_->pipeline.setMonitorBypassCapture(bypass);
+}
+
+void AudioEngine::pushMonitorFrames(const float* interleaved, size_t frames)
+{
+    impl_->pipeline.pushMonitor(interleaved, frames);
+}
+
+void AudioEngine::pushExternalCapturedFrames(const float* interleaved, size_t frames)
+{
+    impl_->pipeline.pushCaptured(interleaved, frames);
 }
 
 std::vector<float> AudioEngine::takeCapturedFrames()

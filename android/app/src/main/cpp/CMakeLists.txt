@@ -57,6 +57,7 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/engine/radio_map.cpp
     ${CORE_ROOT}/src/engine/decode_log_exporter.cpp
     ${CORE_ROOT}/src/engine/wefax_scheduler.cpp
+    ${CORE_ROOT}/src/dsp/iq_demodulator.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
     ${CORE_ROOT}/src/audio/audio_pipeline.cpp
     ${CORE_ROOT}/src/audio/audio_prefs.cpp

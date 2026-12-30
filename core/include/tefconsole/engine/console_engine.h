@@ -3,6 +3,7 @@
 #include "tefconsole/audio/audio_engine.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
 #include "tefconsole/engine/decode_log_exporter.h"
@@ -34,6 +35,8 @@ public:
     const audio::AudioEngine& audio() const { return audio_; }
     dsp::SpectrumAnalyzer& spectrum() { return spectrum_; }
     const dsp::SpectrumAnalyzer& spectrum() const { return spectrum_; }
+    dsp::IqDemodulator& iqDemodulator() { return iq_demod_; }
+    const dsp::IqDemodulator& iqDemodulator() const { return iq_demod_; }
     decode::DecoderEngine& decoders() { return decoders_; }
     const decode::DecoderEngine& decoders() const { return decoders_; }
     audio::WavRecorder& recorder() { return recorder_; }
@@ -63,12 +66,14 @@ private:
     RadioController radio_;
     audio::AudioEngine audio_;
     dsp::SpectrumAnalyzer spectrum_;
+    dsp::IqDemodulator iq_demod_;
     decode::DecoderEngine decoders_;
     audio::WavRecorder recorder_;
     RadioMapStore radio_map_;
     DecodeLogStore decode_logs_;
     WefaxScheduler wefax_scheduler_;
     std::vector<float> mono_scratch_;
+    std::vector<float> iq_audio_scratch_;
     std::atomic<float> audio_level_dbfs_ {-120.0f};
     std::atomic<uint64_t> frames_processed_ {0};
 

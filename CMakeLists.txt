@@ -63,6 +63,7 @@ add_library(tef_console_core STATIC
     core/src/engine/radio_map.cpp
     core/src/engine/decode_log_exporter.cpp
     core/src/engine/wefax_scheduler.cpp
+    core/src/dsp/iq_demodulator.cpp
     core/src/dsp/spectrum.cpp
     core/src/audio/audio_engine.cpp
     core/src/audio/audio_pipeline.cpp

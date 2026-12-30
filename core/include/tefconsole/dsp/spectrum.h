@@ -15,6 +15,9 @@ void fft(std::vector<std::complex<float>>& data, bool inverse = false);
 struct SpectrumSnapshot {
     int fft_size = 0;
     float sample_rate = 48000.0f;
+    bool iq_mode = false;
+    float min_freq_hz = 0.0f;
+    float max_freq_hz = 24000.0f;
     std::vector<float> frequencies_hz;
     std::vector<float> bins_db;
     std::vector<float> waterfall_db; // rows * bins, oldest row first
@@ -43,6 +46,10 @@ public:
     void configure(const SpectrumConfig& config);
     void setSampleRate(float sample_rate);
     void process(const float* mono, size_t count);
+    // Process interleaved stereo IQ (Left=I, Right=Q) with complex FFT + Hann window + FFTShift
+    // spanning +/-20 kHz (40 kHz total bandwidth at 48 kHz sample rate).
+    void processComplexIq(const float* stereo_interleaved, size_t frames,
+                          bool swap_iq = false, bool dc_remove = true);
     void clear();
 
     SpectrumSnapshot snapshot() const;
@@ -53,7 +60,11 @@ public:
 private:
     mutable std::mutex mutex_;
     SpectrumConfig config_;
+    bool iq_mode_ = false;
+    float min_freq_hz_ = 0.0f;
+    float max_freq_hz_ = 24000.0f;
     std::vector<float> input_ring_;
+    std::vector<std::complex<float>> iq_ring_;
     size_t ring_fill_ = 0;
     size_t ring_write_ = 0;
     size_t hop_counter_ = 0;
@@ -69,7 +80,9 @@ private:
     bool has_frame_ = false;
 
     void rebuildWindow();
+    void rebuildFrequenciesLocked();
     void analyzeCurrentWindow();
+    void analyzeCurrentIqWindow(bool dc_remove);
 };
 
 } // namespace tefconsole::dsp

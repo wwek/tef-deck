@@ -1450,7 +1450,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.bandwidth = ev.value;
             state_.bandwidth_hz = ev.value;
             break;
-        case protocol::WireEvent::Type::ExtCfg: {
+        case protocol::WireEvent::Type::ExtOpt: {
             if (!ev.flag || !ev.flag2) {
                 break;
             }
@@ -2279,37 +2279,37 @@ bool RadioController::setExtBandwidth(uint32_t hz)
 
 bool RadioController::setExtStep(uint32_t hz)
 {
-    return sendExtCommand(protocol::commandExtCfg("step", std::to_string(hz)));
+    return sendExtCommand(protocol::commandExtOpt("step", std::to_string(hz)));
 }
 
 bool RadioController::setExtMuteTune(bool no_mute)
 {
-    return sendExtCommand(protocol::commandExtCfg("mute_tune", no_mute ? "1" : "0"));
+    return sendExtCommand(protocol::commandExtOpt("mute_tune", no_mute ? "1" : "0"));
 }
 
 bool RadioController::setExtSsbAgc(bool fast)
 {
-    return sendExtCommand(protocol::commandExtCfg("ssb_agc", fast ? "fast" : "slow"));
+    return sendExtCommand(protocol::commandExtOpt("ssb_agc", fast ? "fast" : "slow"));
 }
 
 bool RadioController::setExtSamSide(int side)
 {
     const char* value = side == 1 ? "usb" : (side == 2 ? "lsb" : "both");
-    return sendExtCommand(protocol::commandExtCfg("sam_side", value));
+    return sendExtCommand(protocol::commandExtOpt("sam_side", value));
 }
 
 bool RadioController::setExtPolar(int mode)
 {
     const char* value = mode == 1 ? "1" : (mode == 2 ? "mono" : "0");
-    return sendExtCommand(protocol::commandExtCfg("polar", value));
+    return sendExtCommand(protocol::commandExtOpt("polar", value));
 }
 
 bool RadioController::setExtFmsi(std::optional<bool> enabled)
 {
     if (!enabled.has_value()) {
-        return sendExtCommand(protocol::commandExtCfg("fmsi"));
+        return sendExtCommand(protocol::commandExtOpt("fmsi"));
     }
-    return sendExtCommand(protocol::commandExtCfg("fmsi", *enabled ? "1" : "0"));
+    return sendExtCommand(protocol::commandExtOpt("fmsi", *enabled ? "1" : "0"));
 }
 
 bool RadioController::setExtDecoder(const std::string& mode, int rtty_mode, bool reverse,

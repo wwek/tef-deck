@@ -713,13 +713,13 @@ std::string commandExtBandwidth(uint32_t hz)
     return "@BW," + std::to_string(hz);
 }
 
-std::string commandExtCfg(const std::string& key,
+std::string commandExtOpt(const std::string& key,
                           std::optional<std::string> value)
 {
     if (!value.has_value() || value->empty()) {
-        return "@CFG," + key;
+        return "@OPT," + key;
     }
-    return "@CFG," + key + "," + *value;
+    return "@OPT," + key + "," + *value;
 }
 
 std::string commandExtDecoder(const std::string& mode, int rtty_mode, bool reverse,
@@ -1115,9 +1115,9 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         events.push_back(std::move(ev));
         return events;
     }
-    if (cmd == "@CFG") {
-        // Unified optional parameter echo: @CFG,<key>[,<applied_val>]
-        ev.type = WireEvent::Type::ExtCfg;
+    if (cmd == "@OPT") {
+        // Unified optional runtime parameter echo: @OPT,<key>[,<applied_val>]
+        ev.type = WireEvent::Type::ExtOpt;
         if (tokens.size() >= 2) {
             ev.text = clampText(tokens[1], kMaxFieldKey);
         }

@@ -223,13 +223,13 @@ void testProtocolEncoding()
     check(commandExtBand(Band::AIR) == "@BAND,AIR", "encode @BAND AIR");
     check(commandExtTuneHz(87500000) == "@TUNE,87500000", "encode @TUNE");
     check(commandExtBandwidth(6000) == "@BW,6000", "encode @BW");
-    check(commandExtCfg("step", "1000") == "@CFG,step,1000", "encode @CFG,step");
-    check(commandExtCfg("mute_tune", "1") == "@CFG,mute_tune,1", "encode @CFG,mute_tune");
-    check(commandExtCfg("ssb_agc", "fast") == "@CFG,ssb_agc,fast", "encode @CFG,ssb_agc");
-    check(commandExtCfg("sam_side", "lsb") == "@CFG,sam_side,lsb", "encode @CFG,sam_side");
-    check(commandExtCfg("polar", "mono") == "@CFG,polar,mono", "encode @CFG,polar");
-    check(commandExtCfg("fmsi", "1") == "@CFG,fmsi,1" && commandExtCfg("fmsi") == "@CFG,fmsi",
-          "encode @CFG,fmsi");
+    check(commandExtOpt("step", "1000") == "@OPT,step,1000", "encode @OPT,step");
+    check(commandExtOpt("mute_tune", "1") == "@OPT,mute_tune,1", "encode @OPT,mute_tune");
+    check(commandExtOpt("ssb_agc", "fast") == "@OPT,ssb_agc,fast", "encode @OPT,ssb_agc");
+    check(commandExtOpt("sam_side", "lsb") == "@OPT,sam_side,lsb", "encode @OPT,sam_side");
+    check(commandExtOpt("polar", "mono") == "@OPT,polar,mono", "encode @OPT,polar");
+    check(commandExtOpt("fmsi", "1") == "@OPT,fmsi,1" && commandExtOpt("fmsi") == "@OPT,fmsi",
+          "encode @OPT,fmsi");
     check(commandExtDecoder("cw", 1, true, 800) == "@DECODER,cw,1,1,800",
           "encode @DECODER");
     check(commandExtSigOff() == "@SIG,off", "encode @SIG,off");
@@ -365,40 +365,40 @@ void testProtocolParsing()
     ev = parseLine("@BW,6000");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtBandwidth && ev[0].value == 6000,
           "parse @BW");
-    ev = parseLine("@CFG,step,1000");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+    ev = parseLine("@OPT,step,1000");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "step" && ev[0].text2 == "1000" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 1000,
-          "parse @CFG,step");
-    ev = parseLine("@CFG,mute_tune,1");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,step");
+    ev = parseLine("@OPT,mute_tune,1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "mute_tune" && ev[0].text2 == "1" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 1,
-          "parse @CFG,mute_tune");
-    ev = parseLine("@CFG,ssb_agc,fast");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,mute_tune");
+    ev = parseLine("@OPT,ssb_agc,fast");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "ssb_agc" && ev[0].text2 == "fast" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 1,
-          "parse @CFG,ssb_agc");
-    ev = parseLine("@CFG,sam_side,lsb");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,ssb_agc");
+    ev = parseLine("@OPT,sam_side,lsb");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "sam_side" && ev[0].text2 == "lsb" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 2,
-          "parse @CFG,sam_side");
-    ev = parseLine("@CFG,polar,mono");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,sam_side");
+    ev = parseLine("@OPT,polar,mono");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "polar" && ev[0].text2 == "mono" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 2,
-          "parse @CFG,polar");
-    ev = parseLine("@CFG,fmsi,1");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,polar");
+    ev = parseLine("@OPT,fmsi,1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "fmsi" && ev[0].text2 == "1" &&
               ev[0].flag && ev[0].flag2 && ev[0].value == 1,
-          "parse @CFG,fmsi");
-    ev = parseLine("@CFG,fmsi");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCfg &&
+          "parse @OPT,fmsi");
+    ev = parseLine("@OPT,fmsi");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtOpt &&
               ev[0].text == "fmsi" && !ev[0].flag && !ev[0].flag2,
-          "parse @CFG,fmsi query without value");
+          "parse @OPT,fmsi query without value");
     // Removed legacy top-level commands must stay Raw (zero aliases).
     for (const char* legacy : {"@STEP,1000", "@MUTE_TUNE,1", "@SSB_AGC,fast",
                                "@SAM_SIDE,lsb", "@POLAR,mono", "@FMSI,1"}) {
@@ -3256,17 +3256,17 @@ void testControllerLoopback()
     raw->queueRx("@BAND,MW,7000000");
     raw->queueRx("@TUNE,7000000");
     raw->queueRx("@BW,6000");
-    raw->queueRx("@CFG,step,1000");
-    raw->queueRx("@CFG,mute_tune,1");
-    raw->queueRx("@CFG,ssb_agc,fast");
-    raw->queueRx("@CFG,sam_side,lsb");
-    raw->queueRx("@CFG,polar,mono");
-    raw->queueRx("@CFG,fmsi,1");
+    raw->queueRx("@OPT,step,1000");
+    raw->queueRx("@OPT,mute_tune,1");
+    raw->queueRx("@OPT,ssb_agc,fast");
+    raw->queueRx("@OPT,sam_side,lsb");
+    raw->queueRx("@OPT,polar,mono");
+    raw->queueRx("@OPT,fmsi,1");
     // Query-only echo and mismatched/invalid values must not clobber existing state.
-    raw->queueRx("@CFG,fmsi");
-    raw->queueRx("@CFG,step,fast");
-    raw->queueRx("@CFG,mute_tune,2");
-    raw->queueRx("@CFG,polar,bogus");
+    raw->queueRx("@OPT,fmsi");
+    raw->queueRx("@OPT,step,fast");
+    raw->queueRx("@OPT,mute_tune,2");
+    raw->queueRx("@OPT,polar,bogus");
     raw->queueRx("@SIG,disc,nfm17,fmt=real_disc,fs=48000,center=0,bw=17000,draft=0");
     raw->queueRx("@SIG,if,17,fmt=real_if,fs=48000,center=12000,bw=17000,draft=0");
     raw->queueRx("@DECODER,cw,0,0,700");
@@ -5863,17 +5863,17 @@ void testExtendedXdrProtocolUpgrades()
                   ext_tx.find("@TUNE,14074000") != std::string::npos &&
                   ext_tx.find("@MODE,usb") != std::string::npos &&
                   ext_tx.find("@BW,2700") != std::string::npos &&
-                  ext_tx.find("@CFG,ssb_agc,fast") != std::string::npos &&
-                  ext_tx.find("@CFG,step,8330") != std::string::npos &&
-                  ext_tx.find("@CFG,mute_tune,1") != std::string::npos &&
-                  ext_tx.find("@CFG,sam_side,lsb") != std::string::npos &&
-                  ext_tx.find("@CFG,polar,mono") != std::string::npos &&
-                  ext_tx.find("@CFG,fmsi,1\n") != std::string::npos &&
-                  ext_tx.find("@CFG,fmsi\n") != std::string::npos &&
+                  ext_tx.find("@OPT,ssb_agc,fast") != std::string::npos &&
+                  ext_tx.find("@OPT,step,8330") != std::string::npos &&
+                  ext_tx.find("@OPT,mute_tune,1") != std::string::npos &&
+                  ext_tx.find("@OPT,sam_side,lsb") != std::string::npos &&
+                  ext_tx.find("@OPT,polar,mono") != std::string::npos &&
+                  ext_tx.find("@OPT,fmsi,1\n") != std::string::npos &&
+                  ext_tx.find("@OPT,fmsi\n") != std::string::npos &&
                   ext_tx.find("@INFO\n") != std::string::npos &&
                   ext_tx.find("M?") == std::string::npos &&
                   ext_tx.find("T?") == std::string::npos,
-              "In Extended mode, smart helpers send @BAND/@TUNE/@MODE/@BW/@CFG/@INFO",
+              "In Extended mode, smart helpers send @BAND/@TUNE/@MODE/@BW/@OPT/@INFO",
               "tx=" + ext_tx);
 
         // Log redaction check for @SYS,tcp,pass, and @SYS,wifi,sta, plus case-insensitive/trimmed NP,/WF,.

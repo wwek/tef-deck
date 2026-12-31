@@ -96,6 +96,20 @@ void check(bool condition, const std::string& name, const std::string& detail = 
     }
 }
 
+template <typename Pred>
+bool waitUntil(Pred pred, int timeout_ms = 2000)
+{
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    return pred();
+}
+
 class LoopbackTransport final : public io::Transport {
 public:
     bool open(const std::string&, int) override
@@ -3947,20 +3961,6 @@ private:
     std::atomic<bool> saw_tune_ {false};
     std::thread thread_;
 };
-
-template <typename Pred>
-bool waitUntil(Pred pred, int timeout_ms = 2000)
-{
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    }
-    return pred();
-}
 
 void testXdrTcpMockServerScenarios()
 {

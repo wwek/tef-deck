@@ -179,7 +179,8 @@ void testProtocolEncoding()
 {
     using namespace protocol;
     check(commandMode(TunerMode::FM) == "M0", "encode M0");
-    check(commandMode(TunerMode::SAM) == "M5", "encode M5");
+    check(commandMode(TunerMode::AM) == "M1" && commandMode(TunerMode::SAM) == "M1",
+          "encode M1 (M2..M5 retired)");
     check(commandTune(87500) == "T87500", "encode tune");
     check(commandTune(7000, 42) == "T7000,42", "encode tune with fine");
     check(commandBandwidth(2700) == "W2700", "encode bandwidth");
@@ -189,7 +190,8 @@ void testProtocolEncoding()
     check(commandOutputMode(0) == "B0", "encode output mode");
     check(commandSquelch(-1) == "Q-1", "encode squelch");
     check(commandAntenna(1) == "Z1", "encode antenna");
-    check(commandEqIms(true, false, true) == "G101", "encode eq/ims/nr");
+    check(commandEqIms(true, false, true) == "G10",
+          "encode eq/ims strictly 2 binary digits");
     check(commandScanFrom(87500) == "Sa87500", "encode scan from");
     check(commandScanTo(108000) == "Sb108000", "encode scan to");
     check(commandScanStep(100) == "Sc100", "encode scan step");
@@ -202,7 +204,8 @@ void testProtocolEncoding()
     check(commandSeek(1) == "C1" && commandSeek(2) == "C2", "encode seek C1/C2");
     check(commandAutoSquelch() == "H" && commandAutoSquelch(true) == "H1" &&
               commandAutoSquelch(false) == "H0", "encode auto squelch H");
-    check(commandScanSensitivity(12) == "I12", "encode scan sensitivity I");
+    check(commandScanSensitivity(12).empty(), "I<1..30> dual semantics removed");
+    check(commandQualityInterval(200) == "I200", "encode quality interval I200");
     check(commandDxScan(true) == "J1" && commandDxScan() == "J", "encode dx scan J");
     check(commandScanHold(5) == "K5", "encode scan hold K");
     check(commandScanFilter(2) == "Sf2" && commandScanAntenna(1) == "Sz1",
@@ -262,9 +265,15 @@ void testProtocolParsing()
     ev = parseLine("O-12");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "ghost O-12 rejected as Raw");
 
-    ev = parseLine("M5");
+    ev = parseLine("M0");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Mode &&
-              ev[0].mode == TunerMode::SAM, "parse M5");
+              ev[0].mode == TunerMode::FM, "parse M0");
+    ev = parseLine("M1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Mode &&
+              ev[0].mode == TunerMode::AM, "parse M1");
+    ev = parseLine("M5");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "reject M2..M5 as Raw per Layer A");
 
     ev = parseLine("T87500,10");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Frequency &&
@@ -283,9 +292,12 @@ void testProtocolParsing()
               ev[0].rds_b == 0x0001 && ev[0].rds_c == 0xABCD &&
               ev[0].rds_d == 0x1234 && ev[0].rds_err == 0x0F, "parse R legacy RDS");
 
-    ev = parseLine("G101");
+    ev = parseLine("G10");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::EqIms &&
-              ev[0].value == 1 && ev[0].value2 == 0 && ev[0].value3 == 1, "parse G eq/ims/nr");
+              ev[0].value == 1 && ev[0].value2 == 0 && ev[0].value3 == -1,
+          "parse strict 2-digit G eq/ims");
+    check(parseLine("G101").empty() && parseLine("GDFU").empty() && parseLine("G?").empty(),
+          "reject 3-digit G, GDFU, and G?");
 
     ev = parseLine("UB");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ScanBegin, "parse UB");
@@ -321,9 +333,10 @@ void testProtocolParsing()
     ev = parseLine("F3");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Filter && ev[0].value == 3,
           "parse F filter index");
-    ev = parseLine("I20");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::QualityInterval && ev[0].value == 20,
-          "parse I scan sensitivity");
+    check(parseLine("I20").empty(), "reject I<1..30> dual semantics");
+    ev = parseLine("I200");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::QualityInterval && ev[0].value == 200,
+          "parse I200 quality interval");
 
     // Layer B Clean Slate @ extension lines.
     ev = parseLine("@MODE,usb");
@@ -395,6 +408,9 @@ void testProtocolParsing()
               ev[0].signal_format == SignalFormat::RealIf &&
               ev[0].center_hz == 12000 && ev[0].bw_khz == 17 &&
               ev[0].bw_hz == 17000 && !ev[0].flag2, "parse @SIG,if,17");
+    ev = parseLine("@SIG,if,fmt=real_if,fs=48000,center=12000,bw=120,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].bw_hz == 120, "@SIG bw= parsed strictly in Hz without kHz heuristic");
     ev = parseLine("@SIG,iq,offset12,17,fmt=complex_iq,fs=48000,center=12000,bw=17000,draft=1");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
               ev[0].raw_mode == RawMode::IQ &&
@@ -448,6 +464,24 @@ void testProtocolParsing()
               c_2m.is_ext && std::string(c_2m.sub_band_label) == "2m VHF" &&
               c_uhf.is_ext && std::string(c_uhf.sub_band_label) == "UHF Mil",
           "full-range EXT sub-band classification");
+
+    // P0-3: LW/MW decimal kHz input must never be multiplied into MHz in Extended mode.
+    check(parseFrequencyInputHz("198.5", Band::LW, true) == std::optional<uint32_t>(198500U) &&
+              parseFrequencyInputHz("531.0", Band::MW, true) == std::optional<uint32_t>(531000U) &&
+              parseFrequencyInputHz("198.5M", Band::LW, true) == std::optional<uint32_t>(198500000U) &&
+              parseFrequencyInputHz("14.074", Band::SW, true) == std::optional<uint32_t>(14074000U) &&
+              parseFrequencyInputHz("145.500", Band::FM, true) == std::optional<uint32_t>(145500000U) &&
+              parseFrequencyInputHz("243.0", Band::AIR, true) == std::optional<uint32_t>(243000000U) &&
+              parseFrequencyInputHz("145.500", Band::FM, false) == std::optional<uint32_t>(108000000U),
+          "parseFrequencyInputHz preserves LW/MW decimal kHz and enforces Standard XDR clamps");
+
+    // P1-1: Rated scan range defaults never spill into EXT (AM <= 27000 kHz, LW 144..519).
+    const auto sw_ctx = engine::scanContextFor(Demod::AM, Band::SW);
+    const auto lw_ctx = engine::scanContextFor(Demod::AM, Band::LW);
+    check(defaultScanToKhz(TunerMode::AM) == 27000U &&
+              sw_ctx.to_khz == 27000U &&
+              lw_ctx.from_khz == 144U && lw_ctx.to_khz == 519U,
+          "default scan ranges stay inside rated broadcast bands");
 }
 
 void testRdsDecoder()
@@ -2619,7 +2653,7 @@ void testModeContext()
     const ScanContext mw = scanContextFor(protocol::Demod::AM, protocol::Band::MW);
     check(fm.from_khz == 87000 && fm.to_khz == 108000 && fm.step_khz == 100 &&
               air.from_khz == 108000 && air.to_khz == 137000 && air.step_khz == 25 &&
-              sw.from_khz == 2300 && sw.to_khz == 30000 && sw.step_khz == 10 &&
+              sw.from_khz == 2300 && sw.to_khz == 27000 && sw.step_khz == 10 &&
               vhf.from_khz == 136000 && vhf.to_khz == 174000 && vhf.step_khz == 25 &&
               mw.from_khz == 520 && mw.to_khz == 1710 && mw.step_khz == 9,
           "scan context per band/demod");
@@ -3586,6 +3620,7 @@ public:
         DropFirstThenOk,
         StallAuth,
         GuestIdleNoAuth,
+        StandardXdrNoCap,
     };
 
     explicit MockXdrTcpServer(Mode mode, std::string password = "pw123")
@@ -3791,9 +3826,15 @@ private:
                 }
                 ++rx_lines;
                 if (line == "x") {
-                    (void)sendStr(fd, "OK\nT87500\nSs55.0,4,2,114\n");
+                    if (mode_ == Mode::StandardXdrNoCap) {
+                        (void)sendStr(fd, "OK\nT87500\nSs42.5,4,2,114\n\n");
+                    } else {
+                        (void)sendStr(fd, "OK\nT87500\nSs55.0,4,2,114\n");
+                    }
                 } else if (line == "@CAP") {
-                    (void)sendStr(fd, "@CAP,version=3.0.0,chip_model=TEF6686,air=1,ssb=1\n");
+                    if (mode_ != Mode::StandardXdrNoCap) {
+                        (void)sendStr(fd, "@CAP,version=3.0.0,chip_model=TEF6686,air=1,ssb=1\n");
+                    }
                 } else if (line == "X") {
                     saw_x_.store(true);
                     return;
@@ -3914,9 +3955,10 @@ void testXdrTcpMockServerScenarios()
         check(waitUntil([&]() {
                   auto s = ctrl.snapshot();
                   return s.session_ready && s.auth_role == engine::AuthRole::Guest &&
+                         s.protocol_mode == protocol::ProtocolMode::StandardXdr &&
                          s.online_auth == 1 && s.online_guest == 1 && s.freq_khz == 98500;
               }),
-              "XDR TCP a1 guest enters Ready read-only with state + o1,1");
+              "XDR TCP a1 guest enters Ready read-only (StandardXdr) with state + o1,1");
         check(!ctrl.tune(103900), "XDR TCP guest blocks tune write command");
         check(!ctrl.startScan(87500, 108000, 100, 0, false),
               "XDR TCP guest blocks startScan");
@@ -3924,6 +3966,27 @@ void testXdrTcpMockServerScenarios()
               "XDR TCP guest startScan rejection keeps scan_active false");
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
         check(!srv.sawTuneCommand(), "XDR TCP guest never transmits tune over wire");
+        ctrl.disconnect();
+    }
+
+    // 3b. TCP Standard XDR mode (no @CAP reply + double-newline S frame) falls back after 400ms.
+    {
+        MockXdrTcpServer srv(MockXdrTcpServer::Mode::StandardXdrNoCap, "pw123");
+        check(srv.start(), "MockXdrTcpServer StandardXdrNoCap started");
+        engine::RadioController ctrl;
+        engine::TcpConnectOptions opts;
+        opts.host = "127.0.0.1";
+        opts.port = srv.port();
+        opts.password = "pw123";
+        opts.auto_reconnect = false;
+        check(ctrl.connectTcp(opts), "connectTcp StandardXdrNoCap starts");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.session_ready &&
+                         s.protocol_mode == protocol::ProtocolMode::StandardXdr &&
+                         s.has_level && std::fabs(s.level_dbf - 42.5) < 1e-6;
+              }, 1200),
+              "TCP 400ms @CAP timeout enters StandardXdr and tolerates double-newline S frames");
         ctrl.disconnect();
     }
 
@@ -5771,11 +5834,11 @@ void testExtendedXdrProtocolUpgrades()
               "In Extended mode, smart helpers send @BAND/@TUNE/@MODE/@BW/@SSB_AGC/@INFO",
               "tx=" + ext_tx);
 
-        // Log redaction check for @SYS,tcp,pass, and @SYS,wifi,sta, alongside NP,/WF,.
+        // Log redaction check for @SYS,tcp,pass, and @SYS,wifi,sta, plus case-insensitive/trimmed NP,/WF,.
         controller.sendRaw("@SYS,tcp,pass,TcpSecret999");
         controller.sendRaw("@SYS,wifi,sta,HomeSSID,WifiSecret888");
-        controller.sendRaw("NP,LegacyTcpPw");
-        controller.sendRaw("WF,LegacySsid,LegacyWifiPw");
+        controller.sendRaw("  np,LegacyTcpPw");
+        controller.sendRaw("\twf,LegacySsid,LegacyWifiPw");
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         std::string combined_logs;
         for (const auto& entry : controller.logs()) {
@@ -5787,8 +5850,8 @@ void testExtendedXdrProtocolUpgrades()
                   combined_logs.find("LegacyWifiPw") == std::string::npos &&
                   combined_logs.find("@SYS,tcp,pass,<redacted>") != std::string::npos &&
                   combined_logs.find("@SYS,wifi,sta,HomeSSID,<redacted>") != std::string::npos &&
-                  combined_logs.find("NP,<redacted>") != std::string::npos &&
-                  combined_logs.find("WF,LegacySsid,<redacted>") != std::string::npos,
+                  combined_logs.find("np,<redacted>") != std::string::npos &&
+                  combined_logs.find("wf,LegacySsid,<redacted>") != std::string::npos,
               "@SYS,tcp,pass / @SYS,wifi,sta / NP / WF passwords are strictly redacted in logs");
 
         // 4. P1-2: Non-repeat batched U line without UB/UE auto-clears scan_active.
@@ -5856,6 +5919,53 @@ void testExtendedXdrProtocolUpgrades()
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         check(controller.isStandardXdrMode() && !controller.hasCapabilities(),
               "@ERR,unknown immediately transitions probing session to Standard XDR mode");
+        controller.disconnect();
+    }
+
+    // 5c. P0-1: Truncated @CAP,proto=1 (missing @CAP,END) must still time out to StandardXdr.
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "Truncated @CAP loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        raw->queueRx("@CAP,proto=1,fw=0.2.0,board=test,chip=TEF6686,patch=102");
+        std::this_thread::sleep_for(std::chrono::milliseconds(480));
+        check(controller.isStandardXdrMode() && !controller.hasCapabilities(),
+              "Truncated @CAP,proto=1 without @CAP,END still falls back to StandardXdr after 400ms");
+        controller.disconnect();
+    }
+
+    // 5d. P0-2, P1-3, P1-4: AIR+AM keeps FM-family mode, unsorted sig_bw sorts asc, @INFO syncs/clears sig fields.
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "AIR+AM / sig_bw / @INFO loopback connects");
+        raw->queueRx("OK");
+        raw->queueRx("@CAP,proto=1,fw=0.2.0,board=test,chip=TEF6686,patch=102");
+        raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|disc|if,sig_bw=40|17|12|17");
+        raw->queueRx("@CAP,END");
+        raw->queueRx("@SIG,if,17,fmt=real_if,fs=48000,center=12000,bw=17000,draft=0");
+        raw->queueRx("@INFO,band=AIR,mode=am,freq=121500000,bw=6000,sig=off,fmt=off,draft=0,stage=3");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        auto st = controller.snapshot();
+        check(st.cap_sig_bw_options.size() == 3 &&
+                  st.cap_sig_bw_options[0] == 12 &&
+                  st.cap_sig_bw_options[1] == 17 &&
+                  st.cap_sig_bw_options[2] == 40,
+              "unsorted duplicate sig_bw=40|17|12|17 is sorted ascending and deduplicated");
+        check(st.band == protocol::Band::AIR &&
+                  st.demod == protocol::Demod::AM &&
+                  st.mode == protocol::TunerMode::FM &&
+                  protocol::maxFreqHz(st.band, true) == 327100000U,
+              "AIR + AM keeps FM-family TunerMode and full-range VHF/UHF tuning ceiling");
+        check(st.has_info && st.info_stage == 3 &&
+                  st.raw_mode == protocol::RawMode::Off &&
+                  st.iq_mode == "off" && st.disc_profile == protocol::DiscProfile::Off &&
+                  st.sig_center_hz == 0 && st.sig_bw_hz == 0,
+              "@INFO with sig=off clears stale baseband iq_mode/disc_profile/center/bw");
         controller.disconnect();
     }
 

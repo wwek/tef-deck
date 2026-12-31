@@ -1446,8 +1446,9 @@ void DesktopApp::stepTune(int direction)
     }
     step_khz = std::max(1, step_khz);
     const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
-    const int min_khz = static_cast<int>(protocol::minFreqKhz(radio_.mode, is_ext));
-    const int max_khz = static_cast<int>(protocol::maxFreqKhz(radio_.mode, is_ext));
+    // Clamp by band (not radio_.mode) so AIR/VHF/UHF AM never snaps down to 32.766 MHz.
+    const int min_khz = static_cast<int>(protocol::minFreqHz(radio_.band, is_ext) / 1000U);
+    const int max_khz = static_cast<int>(protocol::maxFreqHz(radio_.band, is_ext) / 1000U);
     const int nf = std::clamp(freq_khz_ + direction * step_khz, min_khz, max_khz);
     freq_khz_ = nf;
     last_snapshot_freq_ = nf;
@@ -1457,37 +1458,14 @@ void DesktopApp::stepTune(int direction)
 
 void DesktopApp::applyFrequencyInputText(const std::string& raw)
 {
-    char* endp = nullptr;
-    const double v = std::strtod(raw.c_str(), &endp);
-    if (endp == raw.c_str() || !std::isfinite(v) || v <= 0.0) {
+    const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
+    const std::optional<uint32_t> parsed_hz =
+        protocol::parseFrequencyInputHz(raw, radio_.band, is_ext);
+    if (!parsed_hz.has_value()) {
         return;
     }
-    const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
-    // Smart MHz vs kHz detection: LW/MW bands treat plain numbers as kHz.
-    const bool is_khz_band =
-        radio_.band == protocol::Band::LW || radio_.band == protocol::Band::MW;
-    const bool has_dot = raw.find('.') != std::string::npos;
-    uint32_t hz = 0;
-    if ((!is_khz_band &&
-         (has_dot || (v < 500.0 && (radio_.band == protocol::Band::FM ||
-                                    radio_.band == protocol::Band::OIRT ||
-                                    radio_.band == protocol::Band::AIR)))) ||
-        (is_ext && has_dot && v >= 1.711 && v <= 327.1)) {
-        hz = static_cast<uint32_t>(std::llround(v * 1000000.0));
-    } else {
-        hz = static_cast<uint32_t>(std::llround(v * 1000.0));
-    }
-
+    const uint32_t hz = *parsed_hz;
     if (is_ext) {
-        // Full-range Extended mode: allow AM 5k-32.766M and FM/VHF/UHF 46-327.1M.
-        if (hz < 5000U) {
-            hz = 5000U;
-        } else if (hz > 32766000U && hz < 46000000U) {
-            // Snap gap frequencies to nearest valid family edge.
-            hz = (hz < 39383000U) ? 32766000U : 46000000U;
-        } else if (hz > 327100000U) {
-            hz = 327100000U;
-        }
         // Smart band-switching when typing a frequency directly in Extended mode.
         const protocol::Band target_band =
             protocol::inferBandForFrequencyHz(hz, radio_.band);
@@ -1495,11 +1473,6 @@ void DesktopApp::applyFrequencyInputText(const std::string& raw)
             engine_.radio().setBandSmart(target_band);
             band_index_ = static_cast<int>(target_band);
         }
-    } else {
-        // Standard XDR mode: safely clamp to rated broadcast range.
-        const uint32_t min_hz = protocol::minFreqKhz(radio_.mode, false) * 1000U;
-        const uint32_t max_hz = protocol::maxFreqKhz(radio_.mode, false) * 1000U;
-        hz = std::clamp<uint32_t>(hz, min_hz, max_hz);
     }
     freq_khz_ = static_cast<int>(hz / 1000U);
     last_snapshot_freq_ = freq_khz_;
@@ -1838,7 +1811,7 @@ void DesktopApp::pollEngine()
             }
         }
     }
-    // Sync SignalMode back to UI when ConsoleEngine auto-routes from firmware @SIG/@IQ fmt=...
+    // Sync SignalMode back to UI when ConsoleEngine auto-routes from firmware @SIG fmt=...
     const engine::SignalMode eng_sm = engine_.signalMode();
     if (eng_sm != signal_mode_) {
         signal_mode_ = eng_sm;
@@ -2766,11 +2739,28 @@ void DesktopApp::drawHeroDeck()
             if (segmentButton(preset.label, demod_index_ == i, pal, ImVec2(dw_btn, 26.0f))) {
                 demod_index_ = i;
                 if (preset.raw_mode == protocol::RawMode::DISC) {
-                    (void)engine_.radio().enterSigDisc(protocol::DiscProfile::Fm28);
+                    auto disc_prof = protocol::DiscProfile::Fm28;
+                    bool has_fm28 = false;
+                    std::optional<protocol::DiscProfile> first_valid;
+                    for (const std::string& tok : radio_.cap_disc_profiles) {
+                        protocol::DiscProfile parsed = protocol::DiscProfile::Off;
+                        if (protocol::parseDiscProfile(tok, &parsed) &&
+                            parsed != protocol::DiscProfile::Off &&
+                            parsed != protocol::DiscProfile::Auto) {
+                            if (!first_valid.has_value()) first_valid = parsed;
+                            if (parsed == protocol::DiscProfile::Fm28) {
+                                has_fm28 = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!has_fm28 && first_valid.has_value()) disc_prof = *first_valid;
+                    (void)engine_.radio().enterSigDisc(disc_prof);
                 } else if (preset.raw_mode == protocol::RawMode::IQ) {
                     std::optional<int> bw_opt;
                     if (!radio_.cap_sig_bw_options.empty()) {
-                        bw_opt = radio_.cap_sig_bw_options.back();
+                        bw_opt = *std::max_element(radio_.cap_sig_bw_options.begin(),
+                                                   radio_.cap_sig_bw_options.end());
                     }
                     if (radio_.cap_iq_complex_supported && !radio_.cap_iq_modes_list.empty()) {
                         (void)engine_.radio().enterSigIq(radio_.cap_iq_modes_list.front(), bw_opt);
@@ -5280,59 +5270,93 @@ void DesktopApp::drawAdvancedTab()
     ImGui::BeginDisabled(read_only);
     if (ImGui::CollapsingHeader(tr("Layer B / @ Extension & Diagnostics", "Layer B / @ 扩展与诊断"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto extDisabledTooltip = [&]() {
+            if (is_std_xdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s",
+                                  tr("Requires Extended @CAP firmware (Standard XDR mode active)",
+                                     "需要支持 @CAP 扩展协议的固件（当前为标准 XDR 模式）"));
+            }
+        };
+        auto pickMaxSigBw = [&]() -> std::optional<int> {
+            if (radio_.cap_sig_bw_options.empty()) {
+                return std::nullopt;
+            }
+            return *std::max_element(radio_.cap_sig_bw_options.begin(),
+                                     radio_.cap_sig_bw_options.end());
+        };
+        auto pickDiscProfile = [&]() -> protocol::DiscProfile {
+            std::optional<protocol::DiscProfile> first_valid;
+            for (const std::string& tok : radio_.cap_disc_profiles) {
+                protocol::DiscProfile parsed = protocol::DiscProfile::Off;
+                if (protocol::parseDiscProfile(tok, &parsed) &&
+                    parsed != protocol::DiscProfile::Off &&
+                    parsed != protocol::DiscProfile::Auto) {
+                    if (!first_valid.has_value()) first_valid = parsed;
+                    if (parsed == protocol::DiscProfile::Fm28) {
+                        return protocol::DiscProfile::Fm28;
+                    }
+                }
+            }
+            return first_valid.value_or(protocol::DiscProfile::Fm28);
+        };
+        const protocol::DiscProfile default_disc_prof = pickDiscProfile();
+        const std::string disc_btn_label =
+            std::string("@SIG,disc,") + protocol::discProfileName(default_disc_prof);
+
         ImGui::BeginDisabled(!is_ext);
         ImGui::SetNextItemWidth(100);
         ImGui::InputInt("@BW Hz", &ext_bw_hz_, 100, 1000);
+        extDisabledTooltip();
         ImGui::SameLine(0, 6);
         if (ImGui::Button("Set @BW") && ext_bw_hz_ >= 0) {
             radio.setExtBandwidth(static_cast<uint32_t>(ext_bw_hz_));
         }
+        extDisabledTooltip();
 
         ImGui::SameLine(0, 16);
         if (ImGui::Button("@SIG,off")) {
             radio.enterSigOff();
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 4);
         ImGui::BeginDisabled(!radio_.cap_disc_supported);
-        if (ImGui::Button("@SIG,disc,fm28")) {
-            radio.enterSigDisc(protocol::DiscProfile::Fm28);
+        if (ImGui::Button(disc_btn_label.c_str())) {
+            radio.enterSigDisc(default_disc_prof);
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
         ImGui::SameLine(0, 4);
         ImGui::BeginDisabled(!radio_.cap_iq_lowif12);
         if (ImGui::Button("@SIG,if")) {
-            std::optional<int> bw_opt;
-            if (!radio_.cap_sig_bw_options.empty()) {
-                bw_opt = radio_.cap_sig_bw_options.back();
-            }
-            radio.enterSigIf(bw_opt);
+            radio.enterSigIf(pickMaxSigBw());
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
         ImGui::SameLine(0, 4);
         ImGui::BeginDisabled(!radio_.cap_iq_complex_supported || radio_.cap_iq_modes_list.empty());
         if (ImGui::Button("@SIG,iq")) {
-            std::optional<int> bw_opt;
-            if (!radio_.cap_sig_bw_options.empty()) {
-                bw_opt = radio_.cap_sig_bw_options.back();
-            }
             const std::string sub =
                 radio_.cap_iq_modes_list.empty() ? "zero_if" : radio_.cap_iq_modes_list.front();
-            radio.enterSigIq(sub, bw_opt);
+            radio.enterSigIq(sub, pickMaxSigBw());
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
 
         if (ImGui::Checkbox(tr("No mute while tuning", "调谐时不静音"), &no_mute_tuning_)) {
             radio.setExtMuteTune(no_mute_tuning_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
             radio.setSsbAgcSmart(ssb_agc_fast_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 12);
         ImGui::BeginDisabled(!radio_.cap_fmsi);
         if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {
             radio.setExtFmsi(fmsi_enabled_);
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
         ImGui::EndDisabled();
 
@@ -5351,6 +5375,7 @@ void DesktopApp::drawAdvancedTab()
         if (ImGui::Combo("##sam_side", &sam_side_, sam_side_items, 3)) {
             radio.setExtSamSide(sam_side_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 8);
         ImGui::BeginDisabled(!radio_.cap_polar);
         const char* polar_items[] = {"Polar off", "Polar stereo", "Polar mono"};
@@ -5358,23 +5383,21 @@ void DesktopApp::drawAdvancedTab()
         if (ImGui::Combo("##polar", &polar_mode_, polar_items, 3)) {
             radio.setExtPolar(polar_mode_);
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
         ImGui::SameLine(0, 8);
         if (ImGui::Button("@INFO")) {
             radio.requestInfo();
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 4);
         ImGui::BeginDisabled(is_tcp);
         if (ImGui::Button("@DIAG")) {
             radio.requestDiag();
         }
+        extDisabledTooltip();
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        if (is_std_xdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s",
-                              tr("Requires Extended @CAP firmware (Standard XDR mode active)",
-                                 "需要支持 @CAP 扩展协议的固件（当前为标准 XDR 模式）"));
-        }
         if (!radio_.last_diag.empty()) {
             ImGui::TextWrapped("DIAG: %s", radio_.last_diag.c_str());
         }

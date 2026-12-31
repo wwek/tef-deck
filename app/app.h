@@ -195,7 +195,6 @@ private:
     int iq_mode_index_ = 0;
     int iq_offset_index_ = 0;
     int iq_bw_index_ = 0;
-    int am_filter_ = 0;
     int fm_custom_bw_ = 0;
     int ext_bw_hz_ = 6000;
     int ext_step_hz_ = 100000;
@@ -212,7 +211,6 @@ private:
     int antenna_ = 0;
     int squelch_ = 0;
     int narrow_pitch_ = 700;
-    int ppm_ = 0;
     bool eq_ = false;
     bool ims_ = false;
     bool nr_ = false;

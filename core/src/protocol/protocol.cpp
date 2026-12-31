@@ -340,10 +340,11 @@ double convertSignalFromDbf(double dbf, SignalUnit unit)
 
 bool parseMode(int raw, TunerMode* out)
 {
-    if (raw < 0 || raw > static_cast<int>(TunerMode::SAM)) {
+    // Layer A strictly accepts M0 (FM) and M1 (AM); M2..M5 are rejected per spec.
+    if (raw != 0 && raw != 1) {
         return false;
     }
-    *out = static_cast<TunerMode>(raw);
+    *out = (raw == 0) ? TunerMode::FM : TunerMode::AM;
     return true;
 }
 
@@ -482,7 +483,9 @@ bool parseDiscProfile(const std::string& name, DiscProfile* out)
 
 std::string commandMode(TunerMode mode)
 {
-    return "M" + std::to_string(static_cast<int>(mode));
+    // Layer A strictly emits M0 (FM) or M1 (AM); M2..M5 are retired per spec.
+    const int code = (mode == TunerMode::FM || mode == TunerMode::NFM) ? 0 : 1;
+    return "M" + std::to_string(code);
 }
 
 std::string commandTune(uint32_t freq_khz, std::optional<int> fine_10hz)
@@ -534,14 +537,12 @@ std::string commandAntenna(int antenna)
     return "Z" + std::to_string(antenna);
 }
 
-std::string commandEqIms(bool eq, bool ims, std::optional<bool> nr)
+std::string commandEqIms(bool eq, bool ims, std::optional<bool> /*nr*/)
 {
+    // Layer A strictly emits 2 binary digits G<eq><ims> (3-digit G<EQ><MPH><NR> is rejected).
     std::string line = "G";
     line += eq ? '1' : '0';
     line += ims ? '1' : '0';
-    if (nr.has_value()) {
-        line += *nr ? '1' : '0';
-    }
     return line;
 }
 
@@ -593,12 +594,10 @@ std::string commandAutoSquelch(std::optional<bool> enabled)
     return std::string("H") + (*enabled ? "1" : "0");
 }
 
-std::string commandScanSensitivity(int sensitivity)
+std::string commandScanSensitivity(int /*sensitivity*/)
 {
-    if (sensitivity < 1 || sensitivity > 30) {
-        return {};
-    }
-    return "I" + std::to_string(sensitivity);
+    // I<1..30> dual semantics removed per Layer A spec (I is strictly 31..1000 ms).
+    return {};
 }
 
 std::string commandDxScan(std::optional<bool> enabled)
@@ -1263,8 +1262,9 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                         ev.center_hz = v;
                         ev.offset_hz = v;
                     } else if (key == "bw" && v > 0) {
-                        ev.bw_hz = v <= 100 ? v * 1000 : v;
-                        ev.bw_khz = v <= 100 ? v : v / 1000;
+                        // Spec requires @SIG echoes to report bw= strictly in Hz.
+                        ev.bw_hz = v;
+                        ev.bw_khz = v / 1000;
                     } else if (key == "draft") {
                         ev.flag2 = v != 0;
                     }
@@ -1527,7 +1527,8 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
 
     case 'I': {
         int v = 0;
-        if (parseInt(trimmed_rest, &v)) {
+        // Layer A reserves I strictly for push interval (31..1000 ms); reject I<1..30>.
+        if (parseInt(trimmed_rest, &v) && v >= 31 && v <= 1000) {
             WireEvent ev = eventOf(WireEvent::Type::QualityInterval);
             ev.value = v;
             events.push_back(ev);
@@ -1571,16 +1572,14 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
     }
 
     case 'G': {
-        if (trimmed_rest.size() >= 2 && (trimmed_rest[0] == '0' || trimmed_rest[0] == '1') &&
+        // Layer A strictly accepts 2 binary digits G<eq><ims>; reject GDFU, G?, and 3-digit G.
+        if (trimmed_rest.size() == 2 &&
+            (trimmed_rest[0] == '0' || trimmed_rest[0] == '1') &&
             (trimmed_rest[1] == '0' || trimmed_rest[1] == '1')) {
             WireEvent ev = eventOf(WireEvent::Type::EqIms);
             ev.value = trimmed_rest[0] == '1' ? 1 : 0;
             ev.value2 = trimmed_rest[1] == '1' ? 1 : 0;
-            if (trimmed_rest.size() >= 3 && (trimmed_rest[2] == '0' || trimmed_rest[2] == '1')) {
-                ev.value3 = trimmed_rest[2] == '1' ? 1 : 0;
-            } else {
-                ev.value3 = -1;
-            }
+            ev.value3 = -1;
             events.push_back(ev);
         }
         return events;
@@ -1787,7 +1786,7 @@ uint32_t defaultScanToKhz(TunerMode mode)
 {
     switch (mode) {
     case TunerMode::FM: return 108000;
-    default: return 32766;
+    default: return 27000;
     }
 }
 
@@ -1931,6 +1930,73 @@ FreqClassification classifyFrequencyHz(uint32_t freq_hz, Band current_band)
 Band inferBandForFrequencyHz(uint32_t freq_hz, Band current_band)
 {
     return classifyFrequencyHz(freq_hz, current_band).suggested_band;
+}
+
+std::optional<uint32_t> parseFrequencyInputHz(const std::string& raw, Band band, bool extended)
+{
+    std::string text = trim(raw);
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    char* endp = nullptr;
+    errno = 0;
+    const double v = std::strtod(text.c_str(), &endp);
+    if (endp == text.c_str() || errno != 0 || !std::isfinite(v) || v <= 0.0) {
+        return std::nullopt;
+    }
+    std::string unit = trim(std::string(endp));
+    for (char& ch : unit) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    bool has_explicit_unit = false;
+    double scale = 0.0;
+    if (unit == "m" || unit == "mhz") {
+        has_explicit_unit = true;
+        scale = 1000000.0;
+    } else if (unit == "k" || unit == "khz") {
+        has_explicit_unit = true;
+        scale = 1000.0;
+    } else if (unit == "hz") {
+        has_explicit_unit = true;
+        scale = 1.0;
+    } else if (!unit.empty()) {
+        return std::nullopt;
+    }
+
+    const std::string num_part = text.substr(0, static_cast<size_t>(endp - text.c_str()));
+    const bool has_dot = num_part.find('.') != std::string::npos;
+    const bool is_khz_band = (band == Band::LW || band == Band::MW);
+    if (!has_explicit_unit) {
+        if (is_khz_band) {
+            // LW/MW always treat unitless values (including decimals like 198.5) as kHz.
+            scale = 1000.0;
+        } else if (has_dot ||
+                   (v < 500.0 && (band == Band::FM || band == Band::OIRT || band == Band::AIR))) {
+            scale = 1000000.0;
+        } else {
+            scale = 1000.0;
+        }
+    }
+
+    const double raw_hz = std::llround(v * scale);
+    if (!std::isfinite(raw_hz) || raw_hz <= 0.0) {
+        return std::nullopt;
+    }
+    uint64_t hz_u64 = static_cast<uint64_t>(raw_hz);
+    if (extended) {
+        if (hz_u64 < 5000ULL) {
+            hz_u64 = 5000ULL;
+        } else if (hz_u64 > 32766000ULL && hz_u64 < 46000000ULL) {
+            hz_u64 = (hz_u64 < 39383000ULL) ? 32766000ULL : 46000000ULL;
+        } else if (hz_u64 > 327100000ULL) {
+            hz_u64 = 327100000ULL;
+        }
+    } else {
+        const uint64_t min_hz = static_cast<uint64_t>(minFreqHz(band, false));
+        const uint64_t max_hz = static_cast<uint64_t>(maxFreqHz(band, false));
+        hz_u64 = std::clamp<uint64_t>(hz_u64, min_hz, max_hz);
+    }
+    return static_cast<uint32_t>(hz_u64);
 }
 
 bool fineTuneSupported(TunerMode mode, uint32_t freq_khz)

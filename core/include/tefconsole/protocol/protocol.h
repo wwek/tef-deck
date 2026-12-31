@@ -317,6 +317,10 @@ struct FreqClassification {
 
 FreqClassification classifyFrequencyHz(uint32_t freq_hz, Band current_band = Band::FM);
 Band inferBandForFrequencyHz(uint32_t freq_hz, Band current_band = Band::FM);
+// Parse user-entered frequency text (supports optional k/kHz/M/MHz suffix).
+// On LW/MW, plain decimal numbers (e.g. "198.5") remain kHz unless suffixed M/MHz.
+std::optional<uint32_t> parseFrequencyInputHz(const std::string& raw, Band band,
+                                              bool extended = false);
 bool fineTuneSupported(TunerMode mode, uint32_t freq_khz);
 
 } // namespace tefconsole::protocol

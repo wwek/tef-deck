@@ -174,11 +174,11 @@ ScanContext scanContextFor(protocol::Demod demod, protocol::Band band,
     (void)raw_mode;
     switch (band) {
     case protocol::Band::LW:
-        return {150, 300, 9, 9, "LW 150-300 kHz, 9 kHz scan/tune step"};
+        return {144, 519, 9, 9, "LW 144-519 kHz, 9 kHz scan/tune step"};
     case protocol::Band::MW:
         return {520, 1710, 9, 9, "MW 520-1710 kHz, 9 kHz scan/tune step"};
     case protocol::Band::SW:
-        return {2300, 30000, 10, 1, "SW 2.3-30 MHz, 10 kHz scan step"};
+        return {2300, 27000, 10, 1, "SW 2.3-27 MHz, 10 kHz scan step"};
     case protocol::Band::OIRT:
         return {65000, 74000, 100, 100, "OIRT 65-74 MHz, 100 kHz step"};
     case protocol::Band::AIR:
@@ -192,7 +192,7 @@ ScanContext scanContextFor(protocol::Demod demod, protocol::Band band,
         if (demod == protocol::Demod::WFM) {
             return {87000, 108000, 100, 100, "FM broadcast 87-108 MHz, 100 kHz step"};
         }
-        return {500, 30000, 10, 1, "HF 0.5-30 MHz, 10 kHz scan step"};
+        return {500, 27000, 10, 1, "HF 0.5-27 MHz, 10 kHz scan step"};
     }
 }
 

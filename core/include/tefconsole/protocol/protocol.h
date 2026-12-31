@@ -58,6 +58,14 @@ enum class DiscProfile {
     Fm48,
 };
 
+enum class ProtocolMode {
+    Probing = 0,
+    StandardXdr,
+    Extended,
+};
+
+const char* protocolModeName(ProtocolMode mode);
+
 const char* demodName(Demod demod);
 const char* demodAtom(Demod demod);
 bool parseDemod(const std::string& name, Demod* out);
@@ -86,8 +94,8 @@ enum class TriState {
 const char* triStateName(TriState state);
 TriState parseTriState(const std::string& value);
 
-// Explicit baseband signal format advertised in @SIG / @IQ / @DISC echoes so
-// clients never misroute 12 kHz real Low-IF into a complex IQ demodulator.
+// Explicit baseband signal format advertised in @SIG echoes so clients
+// never misroute real Low-IF into a complex IQ demodulator.
 enum class SignalFormat {
     Unknown = 0,
     RealAf,
@@ -112,10 +120,6 @@ struct WireEvent {
         Error,
         Frequency,
         Mode,
-        Fine,
-        SsbAgc,
-        Calibration,
-        NarrowPitch,
         Bandwidth,
         Volume,
         Deemphasis,
@@ -140,11 +144,11 @@ struct WireEvent {
         ScanHold,
         AlignmentValue,
         ExtCapability,
+        ExtInfo,
+        ExtDiag,
         ExtMode,
-        ExtDisc,
         ExtBand,
         ExtTune,
-        ExtFilter,
         ExtBandwidth,
         ExtStep,
         ExtMuteTune,
@@ -154,7 +158,6 @@ struct WireEvent {
         ExtFmsi,
         ExtDecoder,
         ExtDecoderText,
-        ExtIq,
         ExtSig,
         ExtError,
         TcpAuthFailed,
@@ -220,13 +223,9 @@ const char* signalUnitDisplayName(SignalUnit unit); // UTF-8: "dBf", "dB\xC2\xB5
 bool parseSignalUnit(const std::string& value, SignalUnit* out);
 double convertSignalFromDbf(double dbf, SignalUnit unit);
 
-// Wire command builders: returned lines do NOT include the trailing '\n'.
+// Wire command builders (Layer A standard XDR): returned lines do NOT include the trailing '\n'.
 std::string commandMode(TunerMode mode);
 std::string commandTune(uint32_t freq_khz, std::optional<int> fine_10hz = std::nullopt);
-std::string commandFine(int fine_10hz);
-std::string commandSsbAgc(bool fast);
-std::string commandCalibrationPpm(int ppm);
-std::string commandNarrowPitch(int hz);
 std::string commandBandwidth(int value);
 std::string commandVolume(int volume);
 std::string commandDeemphasis(int value);
@@ -251,8 +250,6 @@ std::string commandScanFilter(int filter_code);
 std::string commandScanAntenna(int antenna);
 std::string commandFilterIndex(int index);
 std::string commandAlignmentDb(int db);
-std::string commandStatusDump();
-std::string commandDebugSnapshot();
 std::string commandDisconnect();
 
 // Pure C++17 SHA-1 helpers for XDR-GTK / xdrd TCP challenge-response auth.
@@ -267,20 +264,19 @@ std::string sanitizeUtf8(const std::string& input);
 // (4-byte UTF-8 emoji) encode as valid UTF-16 surrogate pairs.
 std::vector<uint16_t> utf8ToUtf16(const std::string& input);
 
-// Phase 2C @ extension namespace (fully supported FMDX/XDR firmware protocol).
+// Layer B @ extension namespace (7 Core + Optional clean-slate protocol).
 std::string commandExtCap();
-std::string commandExtMode(Demod demod);
-std::string commandExtDisc(DiscProfile profile);
-std::string commandExtModeRaw(RawMode raw_mode, const std::string& disc_profile = "");
-std::string commandExtIqLowif12(std::optional<int> bw_khz = std::nullopt);
-std::string commandExtIqOffset(int offset_hz, std::optional<int> bw_khz = std::nullopt);
-std::string commandExtIqZeroIf(std::optional<int> bw_khz = std::nullopt);
-std::string commandExtIqOff();
+std::string commandExtInfo();
+std::string commandExtDiag();
 std::string commandExtBand(Band band);
+std::string commandExtMode(Demod demod);
 std::string commandExtTuneHz(uint32_t freq_hz);
-std::string commandExtFilterAm(int choice);
-std::string commandExtFilterFm(int bw_khz);
 std::string commandExtBandwidth(uint32_t hz);
+std::string commandExtSigOff();
+std::string commandExtSigDisc(DiscProfile profile);
+std::string commandExtSigIf(std::optional<int> bw_khz = std::nullopt);
+std::string commandExtSigIq(const std::string& submode,
+                            std::optional<int> bw_khz = std::nullopt);
 std::string commandExtStep(uint32_t hz);
 std::string commandExtMuteTune(bool no_mute);
 std::string commandExtSsbAgc(bool fast);
@@ -289,37 +285,6 @@ std::string commandExtPolar(int mode);
 std::string commandExtFmsi(std::optional<bool> enabled = std::nullopt);
 std::string commandExtDecoder(const std::string& mode, int rtty_mode = 0,
                               bool reverse = false, int pitch_hz = 700);
-
-// Pre-handshake / management command builders from main/xdr_usb.c.
-std::string commandVersionInfo();
-std::string commandAudioInfo();
-std::string commandAudioDiagnostics();
-std::string commandAudioProfileSet(const std::string& profile, bool clear = false);
-std::string commandTefConfigInfo();
-std::string commandTefXtalSet(int xtal_type, bool clear = false);
-std::string commandAuthStatus();
-std::string commandAuthResetPassword();
-std::string commandSettingsInfo();
-std::string commandSettingsReset();
-std::string commandWifiInfo();
-std::string commandWifiPower(int mode);
-std::string commandWifiMode(const std::string& mode);
-std::string commandWifiCredentials(const std::string& ssid, const std::string& password);
-std::string commandWifiClear();
-std::string commandBleInfo();
-std::string commandBleEnable(bool enabled);
-std::string commandNetAudioInfo();
-std::string commandTcpInfo();
-std::string commandTcpEnable(bool enabled);
-std::string commandTcpPassword(const std::string& password);
-std::string commandTcpPort(uint16_t port);
-std::string commandNetAudioEnable(bool enabled);
-std::string commandNetAudioHost(const std::string& host);
-std::string commandNetAudioPort(uint16_t port);
-std::string commandNetAudioTestTone(bool enabled);
-std::string commandRtspInfo();
-std::string commandRtspEnable(bool enabled);
-std::string commandRtspPort(uint16_t port);
 
 // Parse one inbound line (without trailing newline) into zero or more events.
 std::vector<WireEvent> parseLine(const std::string& line);
@@ -339,6 +304,23 @@ uint32_t defaultStepKhz(TunerMode mode);
 uint32_t defaultScanFromKhz(TunerMode mode);
 uint32_t defaultScanToKhz(TunerMode mode);
 uint32_t defaultScanStepKhz(TunerMode mode);
+uint32_t minFreqKhz(TunerMode mode, bool extended = false);
+uint32_t maxFreqKhz(TunerMode mode, bool extended = false);
+uint32_t minFreqHz(Band band, bool extended = false);
+uint32_t maxFreqHz(Band band, bool extended = false);
+
+struct FreqClassification {
+    bool is_ext = false;
+    Band suggested_band = Band::FM;
+    const char* sub_band_label = "";
+};
+
+FreqClassification classifyFrequencyHz(uint32_t freq_hz, Band current_band = Band::FM);
+Band inferBandForFrequencyHz(uint32_t freq_hz, Band current_band = Band::FM);
+// Parse user-entered frequency text (supports optional k/kHz/M/MHz suffix).
+// On LW/MW, plain decimal numbers (e.g. "198.5") remain kHz unless suffixed M/MHz.
+std::optional<uint32_t> parseFrequencyInputHz(const std::string& raw, Band band,
+                                              bool extended = false);
 bool fineTuneSupported(TunerMode mode, uint32_t freq_khz);
 
 } // namespace tefconsole::protocol

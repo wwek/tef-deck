@@ -1445,7 +1445,11 @@ void DesktopApp::stepTune(int direction)
         step_khz = radio_.step_khz;
     }
     step_khz = std::max(1, step_khz);
-    const int nf = std::clamp(freq_khz_ + direction * step_khz, 1, 327100);
+    const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
+    // Clamp by band (not radio_.mode) so AIR/VHF/UHF AM never snaps down to 32.766 MHz.
+    const int min_khz = static_cast<int>(protocol::minFreqHz(radio_.band, is_ext) / 1000U);
+    const int max_khz = static_cast<int>(protocol::maxFreqHz(radio_.band, is_ext) / 1000U);
+    const int nf = std::clamp(freq_khz_ + direction * step_khz, min_khz, max_khz);
     freq_khz_ = nf;
     last_snapshot_freq_ = nf;
     has_last_snapshot_freq_ = true;
@@ -1454,25 +1458,22 @@ void DesktopApp::stepTune(int direction)
 
 void DesktopApp::applyFrequencyInputText(const std::string& raw)
 {
-    char* endp = nullptr;
-    const double v = std::strtod(raw.c_str(), &endp);
-    if (endp == raw.c_str() || !std::isfinite(v) || v <= 0.0) {
+    const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
+    const std::optional<uint32_t> parsed_hz =
+        protocol::parseFrequencyInputHz(raw, radio_.band, is_ext);
+    if (!parsed_hz.has_value()) {
         return;
     }
-    // Smart MHz vs kHz detection: LW/MW bands always treat input (including decimals) as kHz.
-    const bool is_khz_band =
-        radio_.band == protocol::Band::LW || radio_.band == protocol::Band::MW;
-    const bool has_dot = raw.find('.') != std::string::npos;
-    uint32_t hz = 0;
-    if (!is_khz_band &&
-        (has_dot || (v < 500.0 && (radio_.band == protocol::Band::FM ||
-                                   radio_.band == protocol::Band::OIRT ||
-                                   radio_.band == protocol::Band::AIR)))) {
-        hz = static_cast<uint32_t>(std::llround(v * 1000000.0));
-    } else {
-        hz = static_cast<uint32_t>(std::llround(v * 1000.0));
+    const uint32_t hz = *parsed_hz;
+    if (is_ext) {
+        // Smart band-switching when typing a frequency directly in Extended mode.
+        const protocol::Band target_band =
+            protocol::inferBandForFrequencyHz(hz, radio_.band);
+        if (target_band != radio_.band) {
+            engine_.radio().setBandSmart(target_band);
+            band_index_ = static_cast<int>(target_band);
+        }
     }
-    hz = std::clamp<uint32_t>(hz, 1000U, 327100000U);
     freq_khz_ = static_cast<int>(hz / 1000U);
     last_snapshot_freq_ = freq_khz_;
     has_last_snapshot_freq_ = true;
@@ -1622,7 +1623,7 @@ void DesktopApp::applyHandshakeDefaults()
         return;
     }
     auto& radio = engine_.radio();
-    radio.requestCapabilities();
+    // Note: RadioController automatically sends @CAP once right after OK.
     if (radio_.transport_kind != engine::TransportKind::XdrTcp) {
         radio.setVolume(volume_);
         radio.setDeemphasis(deemphasis_);
@@ -1810,7 +1811,7 @@ void DesktopApp::pollEngine()
             }
         }
     }
-    // Sync SignalMode back to UI when ConsoleEngine auto-routes from firmware @SIG/@IQ fmt=...
+    // Sync SignalMode back to UI when ConsoleEngine auto-routes from firmware @SIG fmt=...
     const engine::SignalMode eng_sm = engine_.signalMode();
     if (eng_sm != signal_mode_) {
         signal_mode_ = eng_sm;
@@ -2297,9 +2298,15 @@ void DesktopApp::drawToolbar()
                 health_text += tr(" · Guest", " · 访客");
             }
         } else {
-            health_text = radio_.chip_model.empty()
-                              ? std::string(tr("Ready", "已就绪"))
-                              : (std::string(tr("Ready · ", "已就绪 · ")) + radio_.chip_model);
+            if (radio_.protocol_mode == protocol::ProtocolMode::Extended) {
+                const std::string chip =
+                    radio_.chip_model.empty() ? "TEF6686" : radio_.chip_model;
+                health_text = std::string(tr("Ready · ", "已就绪 · ")) + chip + " (Ext)";
+            } else if (radio_.protocol_mode == protocol::ProtocolMode::StandardXdr) {
+                health_text = tr("Ready · Standard XDR", "已就绪 · 标准 XDR");
+            } else {
+                health_text = tr("Ready · Negotiating...", "已就绪 · 协商中...");
+            }
         }
         break;
     case engine::ConnectionPhase::Connecting:
@@ -2343,10 +2350,12 @@ void DesktopApp::drawToolbar()
                 pal.u32_text_primary, health_text.c_str());
     ImGui::Dummy(ImVec2(pill_w, pill_h));
     if (ImGui::IsItemHovered() && !radio_.endpoint_label.empty()) {
-        ImGui::SetTooltip("%s\n%s: %s\nRTT: %d ms  RX age: %d ms\nI2S: %s",
+        ImGui::SetTooltip("%s\n%s: %s\n%s: %s\nRTT: %d ms  RX age: %d ms\nI2S: %s",
                           radio_.endpoint_label.c_str(),
                           tr("Phase", "状态"),
                           engine::connectionPhaseName(radio_.conn_phase),
+                          tr("Protocol", "协议模式"),
+                          protocol::protocolModeName(radio_.protocol_mode),
                           radio_.rtt_ms, radio_.last_rx_age_ms,
                           protocol::triStateName(radio_.cap_has_i2s));
     }
@@ -2643,12 +2652,25 @@ void DesktopApp::drawHeroDeck()
             protocol::Band::SW, protocol::Band::OIRT, protocol::Band::AIR,
         };
         static const char* const kBandNames[] = {"FM", "LW", "MW", "SW", "OIRT", "AIR"};
+        const bool is_ext_mode =
+            radio_.protocol_mode == protocol::ProtocolMode::Extended;
+        const bool is_std_xdr =
+            radio_.protocol_mode == protocol::ProtocolMode::StandardXdr;
         const float bw_btn = compact ? 37.0f : 47.0f;
         for (int i = 0; i < 6; ++i) {
             if (i > 0) ImGui::SameLine(0, 3);
+            const protocol::Band nb = kBands[i];
+            const bool band_ext_only =
+                (nb == protocol::Band::OIRT || nb == protocol::Band::AIR);
+            const bool band_disabled =
+                (is_std_xdr && band_ext_only) ||
+                (is_ext_mode && nb == protocol::Band::AIR && !radio_.cap_air &&
+                 !radio_.cap_bands.empty()) ||
+                (is_ext_mode && nb == protocol::Band::OIRT && !radio_.cap_oirt &&
+                 !radio_.cap_bands.empty());
+            ImGui::BeginDisabled(band_disabled);
             if (segmentButton(kBandNames[i], band_index_ == i, pal, ImVec2(bw_btn, 25.0f))) {
                 band_index_ = i;
-                const protocol::Band nb = kBands[i];
                 engine_.radio().setBandSmart(nb);
                 const engine::ScanContext ctx =
                     engine::scanContextFor(radio_.demod, nb, radio_.raw_mode);
@@ -2661,21 +2683,29 @@ void DesktopApp::drawHeroDeck()
                                                 static_cast<double>(scan_step_khz_));
                 }
                 if (nb == protocol::Band::AIR) {
-                    engine_.radio().setExtStep(engine::airBandStepHz());
                     ext_step_hz_ = static_cast<int>(engine::airBandStepHz());
+                    if (is_ext_mode) {
+                        engine_.radio().setExtStep(engine::airBandStepHz());
+                    }
                 } else if (nb == protocol::Band::MW || nb == protocol::Band::LW) {
                     ext_step_hz_ = 9000;
-                    if (radio_.has_capabilities) {
+                    if (is_ext_mode) {
                         engine_.radio().setExtStep(9000U);
                     }
                 } else if (nb == protocol::Band::SW) {
                     ext_step_hz_ = 5000;
-                    if (radio_.has_capabilities) {
+                    if (is_ext_mode) {
                         engine_.radio().setExtStep(5000U);
                     }
                 } else {
                     ext_step_hz_ = 100000;
                 }
+            }
+            ImGui::EndDisabled();
+            if (band_disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s",
+                                  tr("Requires Extended @CAP firmware support",
+                                     "需要支持 @CAP 扩展协议的固件"));
             }
         }
 
@@ -2685,13 +2715,58 @@ void DesktopApp::drawHeroDeck()
         for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
             if (i > 0 && i % 4 != 0) ImGui::SameLine(0, 4);
             const auto& preset = signal_presets[static_cast<size_t>(i)];
+            bool mode_disabled = false;
+            if (is_std_xdr) {
+                mode_disabled =
+                    !(preset.raw_mode == protocol::RawMode::Off &&
+                      (preset.demod == protocol::Demod::WFM ||
+                       preset.demod == protocol::Demod::AM));
+            } else if (is_ext_mode) {
+                if (preset.raw_mode == protocol::RawMode::DISC) {
+                    mode_disabled = !radio_.cap_disc_supported;
+                } else if (preset.raw_mode == protocol::RawMode::IQ) {
+                    mode_disabled = !radio_.cap_iq_supported;
+                } else if (!radio_.cap_demods.empty()) {
+                    if (preset.demod == protocol::Demod::NFM) mode_disabled = !radio_.cap_nfm;
+                    else if (preset.demod == protocol::Demod::SAM) mode_disabled = !radio_.cap_sam;
+                    else if (preset.demod == protocol::Demod::USB ||
+                             preset.demod == protocol::Demod::LSB) {
+                        mode_disabled = !radio_.cap_ssb;
+                    }
+                }
+            }
+            ImGui::BeginDisabled(mode_disabled);
             if (segmentButton(preset.label, demod_index_ == i, pal, ImVec2(dw_btn, 26.0f))) {
                 demod_index_ = i;
                 if (preset.raw_mode == protocol::RawMode::DISC) {
-                    (void)engine_.radio().sendRaw(
-                        protocol::commandExtModeRaw(protocol::RawMode::DISC));
+                    auto disc_prof = protocol::DiscProfile::Fm28;
+                    bool has_fm28 = false;
+                    std::optional<protocol::DiscProfile> first_valid;
+                    for (const std::string& tok : radio_.cap_disc_profiles) {
+                        protocol::DiscProfile parsed = protocol::DiscProfile::Off;
+                        if (protocol::parseDiscProfile(tok, &parsed) &&
+                            parsed != protocol::DiscProfile::Off &&
+                            parsed != protocol::DiscProfile::Auto) {
+                            if (!first_valid.has_value()) first_valid = parsed;
+                            if (parsed == protocol::DiscProfile::Fm28) {
+                                has_fm28 = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!has_fm28 && first_valid.has_value()) disc_prof = *first_valid;
+                    (void)engine_.radio().enterSigDisc(disc_prof);
                 } else if (preset.raw_mode == protocol::RawMode::IQ) {
-                    engine_.radio().enterIqLowif12(12);
+                    std::optional<int> bw_opt;
+                    if (!radio_.cap_sig_bw_options.empty()) {
+                        bw_opt = *std::max_element(radio_.cap_sig_bw_options.begin(),
+                                                   radio_.cap_sig_bw_options.end());
+                    }
+                    if (radio_.cap_iq_complex_supported && !radio_.cap_iq_modes_list.empty()) {
+                        (void)engine_.radio().enterSigIq(radio_.cap_iq_modes_list.front(), bw_opt);
+                    } else {
+                        (void)engine_.radio().enterSigIf(bw_opt);
+                    }
                 } else {
                     engine_.radio().setDemodSmart(preset.demod);
                     const engine::ScanContext ctx =
@@ -2705,6 +2780,14 @@ void DesktopApp::drawHeroDeck()
                                                     static_cast<double>(scan_step_khz_));
                     }
                 }
+            }
+            ImGui::EndDisabled();
+            if (mode_disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s",
+                                  is_std_xdr
+                                      ? tr("Unavailable in Standard XDR mode",
+                                           "标准 XDR 模式下不可用")
+                                      : tr("Not advertised in @CAP", "固件 @CAP 未声明此能力"));
             }
         }
         ImGui::EndDisabled();
@@ -2765,6 +2848,35 @@ void DesktopApp::drawHeroDeck()
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, hero_sz.y - 24.0f));
             ImGui::TextColored(pal.text_secondary, "%s", unit_str);
 
+            // Subtle non-blocking EXT pill badge + sub-band label outside rated broadcast bands.
+            const uint32_t cur_hz = radio_.freq_hz > 0
+                                        ? radio_.freq_hz
+                                        : static_cast<uint32_t>(std::max(0, freq_khz_)) * 1000U;
+            const protocol::FreqClassification fcls =
+                protocol::classifyFrequencyHz(cur_hz, radio_.band);
+            if (fcls.is_ext) {
+                ImGui::SameLine(0, 8);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, hero_sz.y - 26.0f));
+                const std::string ext_badge =
+                    std::string("EXT · ") + fcls.sub_band_label;
+                ImDrawList* fdl = ImGui::GetWindowDrawList();
+                const ImVec2 bpos = ImGui::GetCursorScreenPos();
+                const ImVec2 bts = ImGui::CalcTextSize(ext_badge.c_str());
+                const float bh = bts.y + 4.0f;
+                const float bw = bts.x + 12.0f;
+                fdl->AddRectFilled(bpos, ImVec2(bpos.x + bw, bpos.y + bh),
+                                   ImGui::ColorConvertFloat4ToU32(
+                                       ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.18f)),
+                                   bh * 0.5f);
+                fdl->AddRect(bpos, ImVec2(bpos.x + bw, bpos.y + bh),
+                             ImGui::ColorConvertFloat4ToU32(
+                                 ImVec4(pal.warn.x, pal.warn.y, pal.warn.z, 0.55f)),
+                             bh * 0.5f);
+                fdl->AddText(ImVec2(bpos.x + 6.0f, bpos.y + 2.0f), pal.u32_warn,
+                             ext_badge.c_str());
+                ImGui::Dummy(ImVec2(bw, bh));
+            }
+
             // Click to edit + mouse wheel to step-tune right over the frequency readout.
             ImGui::SetCursorScreenPos(fpos);
             ImGui::InvisibleButton("##freq_hit", ImVec2(hero_sz.x + 48.0f, hero_sz.y));
@@ -2801,9 +2913,16 @@ void DesktopApp::drawHeroDeck()
             }
         }
         ImGui::SetNextItemWidth(86.0f);
+        ImGui::BeginDisabled(is_std_xdr);
         if (ImGui::Combo("##step_sel", &step_idx, kStepLabels, IM_ARRAYSIZE(kStepLabels))) {
             ext_step_hz_ = kStepHz[step_idx];
             engine_.radio().setExtStep(static_cast<uint32_t>(ext_step_hz_));
+        }
+        ImGui::EndDisabled();
+        if (is_std_xdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s",
+                              tr("Custom @STEP requires Extended @CAP firmware",
+                                 "自定义步进 @STEP 需要支持 @CAP 扩展协议的固件"));
         }
         ImGui::SameLine(0, 4);
         if (ImGui::Button("+", ImVec2(30, 26))) stepTune(1);
@@ -2932,13 +3051,9 @@ void DesktopApp::applyFavorite(const engine::FavoriteItem& item)
     if (item.freq_khz > 0) {
         radio.tuneSmartKhz(item.freq_khz);
     }
-    if (item.fine_10hz > 0) {
-        radio.setFine(item.fine_10hz);
-    }
     if (item.bandwidth > 0) {
-        radio.setBandwidth(item.bandwidth);
+        radio.setBandwidthSmart(item.bandwidth);
     }
-    radio.setNarrowPitch(item.narrow_pitch_hz);
     freq_khz_ = static_cast<int>(item.freq_khz);
     last_snapshot_freq_ = freq_khz_;
     has_last_snapshot_freq_ = true;
@@ -3118,17 +3233,12 @@ void DesktopApp::drawReceiverControlsPanel()
                                : "";
                 }, const_cast<std::vector<protocol::BandwidthOption>*>(&bw_options),
                 static_cast<int>(bw_options.size()))) {
-                radio.setBandwidth(bw_options[static_cast<size_t>(bw_idx)].value);
+                radio.setBandwidthSmart(bw_options[static_cast<size_t>(bw_idx)].value);
             }
             if (radio_.bandwidth == 200) {
                 const int suggested = engine::narrowPitchForDemod(
                     radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
-                if (ImGui::SmallButton(tr("Match W200 pitch", "匹配 W200 音高"))) {
-                    narrow_pitch_ = suggested;
-                    radio.setNarrowPitch(suggested);
-                }
-                ImGui::SameLine();
-                ImGui::TextColored(pal.text_secondary, "%d Hz", suggested);
+                ImGui::TextColored(pal.text_secondary, "Pitch %d Hz", suggested);
             }
         }
     }
@@ -5132,61 +5242,124 @@ void DesktopApp::drawAdvancedTab()
     const bool is_tcp = radio_.transport_kind == engine::TransportKind::XdrTcp;
     auto& radio = engine_.radio();
 
+    const bool is_ext = (radio_.protocol_mode == protocol::ProtocolMode::Extended);
+    const bool is_std_xdr = (radio_.protocol_mode == protocol::ProtocolMode::StandardXdr);
+
     if (is_tcp) {
         ImGui::TextColored(pal.warn, "%s",
-                           tr("XDR TCP mode active: USB-only firmware management commands (VI/WI/BI/NI) are unavailable on TCP.",
-                              "当前为 XDR TCP 模式：仅开放调谐器核心指令，USB 专属固件管理指令（VI/WI/BI/NI）自动禁用。"));
+                           tr("XDR TCP mode active: LOCAL_ADMIN commands (@DIAG / @SYS) are unavailable on TCP.",
+                              "当前为 XDR TCP 模式：仅开放调谐器核心指令，LOCAL_ADMIN 指令（@DIAG / @SYS）自动禁用。"));
+        ImGui::Separator();
+    } else if (is_std_xdr) {
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("Standard XDR mode active: Extended @ commands are disabled (using W/F and T fallback).",
+                              "当前为标准 XDR 兼容模式：@ 扩展指令已禁用（回退至 W/F 与 T）。"));
         ImGui::Separator();
     }
 
     if (radio_.has_capabilities) {
-        ImGui::TextWrapped("Firmware %s | Chip %d (%s) | FMSI:%s | IQ:%s",
+        ImGui::TextWrapped("Firmware %s | Chip %d (%s) | Proto v%d | FMSI:%s | Paths:%s | sig_bw:%s",
                            radio_.firmware_version.c_str(), radio_.chip_version,
-                           radio_.chip_model.c_str(),
+                           radio_.chip_model.c_str(), radio_.cap_proto_version,
                            radio_.cap_fmsi_unlocked ? "unlocked" : (radio_.cap_fmsi ? "locked" : "no"),
-                           radio_.cap_iq_supported ? "yes" : "no");
+                           radio_.cap_sig_paths.empty() ? "af" : radio_.cap_sig_paths.c_str(),
+                           radio_.cap_sig_bw.empty() ? "-" : radio_.cap_sig_bw.c_str());
         ImGui::Separator();
     }
 
     ImGui::BeginDisabled(read_only);
-    if (ImGui::CollapsingHeader(tr("V3 / @ Extension & Calibration", "V3 / @ 扩展与底层校准"),
+    if (ImGui::CollapsingHeader(tr("Layer B / @ Extension & Diagnostics", "Layer B / @ 扩展与诊断"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::SetNextItemWidth(90);
-        ImGui::InputInt("AM Filter", &am_filter_, 1, 1);
-        ImGui::SameLine(0, 6);
-        if (ImGui::Button("Set @FILTER am")) {
-            am_filter_ = std::clamp(am_filter_, 0, 14);
-            if (am_filter_ > 0) radio.setExtFilterAm(am_filter_);
-        }
-        ImGui::SameLine(0, 16);
+        auto extDisabledTooltip = [&]() {
+            if (is_std_xdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s",
+                                  tr("Requires Extended @CAP firmware (Standard XDR mode active)",
+                                     "需要支持 @CAP 扩展协议的固件（当前为标准 XDR 模式）"));
+            }
+        };
+        auto pickMaxSigBw = [&]() -> std::optional<int> {
+            if (radio_.cap_sig_bw_options.empty()) {
+                return std::nullopt;
+            }
+            return *std::max_element(radio_.cap_sig_bw_options.begin(),
+                                     radio_.cap_sig_bw_options.end());
+        };
+        auto pickDiscProfile = [&]() -> protocol::DiscProfile {
+            std::optional<protocol::DiscProfile> first_valid;
+            for (const std::string& tok : radio_.cap_disc_profiles) {
+                protocol::DiscProfile parsed = protocol::DiscProfile::Off;
+                if (protocol::parseDiscProfile(tok, &parsed) &&
+                    parsed != protocol::DiscProfile::Off &&
+                    parsed != protocol::DiscProfile::Auto) {
+                    if (!first_valid.has_value()) first_valid = parsed;
+                    if (parsed == protocol::DiscProfile::Fm28) {
+                        return protocol::DiscProfile::Fm28;
+                    }
+                }
+            }
+            return first_valid.value_or(protocol::DiscProfile::Fm28);
+        };
+        const protocol::DiscProfile default_disc_prof = pickDiscProfile();
+        const std::string disc_btn_label =
+            std::string("@SIG,disc,") + protocol::discProfileName(default_disc_prof);
+
+        ImGui::BeginDisabled(!is_ext);
         ImGui::SetNextItemWidth(100);
         ImGui::InputInt("@BW Hz", &ext_bw_hz_, 100, 1000);
+        extDisabledTooltip();
         ImGui::SameLine(0, 6);
-        if (ImGui::Button("Set @BW") && ext_bw_hz_ > 0) {
+        if (ImGui::Button("Set @BW") && ext_bw_hz_ >= 0) {
             radio.setExtBandwidth(static_cast<uint32_t>(ext_bw_hz_));
         }
+        extDisabledTooltip();
 
-        ImGui::SetNextItemWidth(100);
-        ImGui::InputInt("Narrow Pitch", &narrow_pitch_, 50, 100);
-        ImGui::SameLine(0, 6);
-        if (ImGui::Button("Set N")) radio.setNarrowPitch(narrow_pitch_);
         ImGui::SameLine(0, 16);
-        ImGui::SetNextItemWidth(100);
-        ImGui::InputInt("PPM", &ppm_, 1, 10);
-        ImGui::SameLine(0, 6);
-        if (ImGui::Button("Set O")) radio.setCalibrationPpm(ppm_);
+        if (ImGui::Button("@SIG,off")) {
+            radio.enterSigOff();
+        }
+        extDisabledTooltip();
+        ImGui::SameLine(0, 4);
+        ImGui::BeginDisabled(!radio_.cap_disc_supported);
+        if (ImGui::Button(disc_btn_label.c_str())) {
+            radio.enterSigDisc(default_disc_prof);
+        }
+        extDisabledTooltip();
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 4);
+        ImGui::BeginDisabled(!radio_.cap_iq_lowif12);
+        if (ImGui::Button("@SIG,if")) {
+            radio.enterSigIf(pickMaxSigBw());
+        }
+        extDisabledTooltip();
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 4);
+        ImGui::BeginDisabled(!radio_.cap_iq_complex_supported || radio_.cap_iq_modes_list.empty());
+        if (ImGui::Button("@SIG,iq")) {
+            const std::string sub =
+                radio_.cap_iq_modes_list.empty() ? "zero_if" : radio_.cap_iq_modes_list.front();
+            radio.enterSigIq(sub, pickMaxSigBw());
+        }
+        extDisabledTooltip();
+        ImGui::EndDisabled();
 
         if (ImGui::Checkbox(tr("No mute while tuning", "调谐时不静音"), &no_mute_tuning_)) {
             radio.setExtMuteTune(no_mute_tuning_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox("SSB AGC fast", &ssb_agc_fast_)) {
             radio.setSsbAgcSmart(ssb_agc_fast_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 12);
+        ImGui::BeginDisabled(!radio_.cap_fmsi);
         if (ImGui::Checkbox("FMSI", &fmsi_enabled_)) {
             radio.setExtFmsi(fmsi_enabled_);
         }
+        extDisabledTooltip();
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+
         ImGui::SameLine(0, 12);
         if (ImGui::Checkbox(tr("Auto squelch", "自动静噪"), &auto_squelch_)) {
             radio.setAutoSquelch(auto_squelch_);
@@ -5196,23 +5369,38 @@ void DesktopApp::drawAdvancedTab()
             radio.setDxScan(dx_scan_);
         }
 
+        ImGui::BeginDisabled(!is_ext);
         const char* sam_side_items[] = {"SAM both", "SAM USB", "SAM LSB"};
         ImGui::SetNextItemWidth(120);
         if (ImGui::Combo("##sam_side", &sam_side_, sam_side_items, 3)) {
             radio.setExtSamSide(sam_side_);
         }
+        extDisabledTooltip();
         ImGui::SameLine(0, 8);
+        ImGui::BeginDisabled(!radio_.cap_polar);
         const char* polar_items[] = {"Polar off", "Polar stereo", "Polar mono"};
         ImGui::SetNextItemWidth(120);
         if (ImGui::Combo("##polar", &polar_mode_, polar_items, 3)) {
             radio.setExtPolar(polar_mode_);
         }
-        ImGui::SameLine(0, 8);
-        ImGui::BeginDisabled(is_tcp);
-        if (ImGui::Button("V?")) radio.statusDump();
-        ImGui::SameLine(0, 4);
-        if (ImGui::Button("VQ")) radio.debugSnapshot();
+        extDisabledTooltip();
         ImGui::EndDisabled();
+        ImGui::SameLine(0, 8);
+        if (ImGui::Button("@INFO")) {
+            radio.requestInfo();
+        }
+        extDisabledTooltip();
+        ImGui::SameLine(0, 4);
+        ImGui::BeginDisabled(is_tcp);
+        if (ImGui::Button("@DIAG")) {
+            radio.requestDiag();
+        }
+        extDisabledTooltip();
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (!radio_.last_diag.empty()) {
+            ImGui::TextWrapped("DIAG: %s", radio_.last_diag.c_str());
+        }
     }
     ImGui::EndDisabled();
 

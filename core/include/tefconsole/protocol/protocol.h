@@ -150,7 +150,7 @@ struct WireEvent {
         ExtBand,
         ExtTune,
         ExtBandwidth,
-        ExtCfg,
+        ExtOpt,
         ExtDecoder,
         ExtDecoderText,
         ExtSig,
@@ -272,7 +272,7 @@ std::string commandExtSigDisc(DiscProfile profile);
 std::string commandExtSigIf(std::optional<int> bw_khz = std::nullopt);
 std::string commandExtSigIq(const std::string& submode,
                             std::optional<int> bw_khz = std::nullopt);
-std::string commandExtCfg(const std::string& key,
+std::string commandExtOpt(const std::string& key,
                           std::optional<std::string> value = std::nullopt);
 std::string commandExtDecoder(const std::string& mode, int rtty_mode = 0,
                               bool reverse = false, int pitch_hz = 700);

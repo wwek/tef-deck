@@ -183,7 +183,7 @@ ScanContext scanContextFor(protocol::Demod demod, protocol::Band band,
         return {65000, 74000, 100, 100, "OIRT 65-74 MHz, 100 kHz step"};
     case protocol::Band::AIR:
         return {108000, 137000, 25, 25,
-                "AIR 108-137 MHz, 25 kHz scan; 8.33 kHz channel spacing via @CFG,step 8330"};
+                "AIR 108-137 MHz, 25 kHz scan; 8.33 kHz channel spacing via @OPT,step 8330"};
     case protocol::Band::FM:
     default:
         if (demod == protocol::Demod::NFM) {

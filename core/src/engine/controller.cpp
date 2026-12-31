@@ -45,6 +45,18 @@ bool isValidSaltLine(const std::string& line)
     return true;
 }
 
+int parseIntSafe(const std::string& val, int fallback = 0)
+{
+    if (val.empty()) {
+        return fallback;
+    }
+    try {
+        return std::stoi(val);
+    } catch (...) {
+        return fallback;
+    }
+}
+
 } // namespace
 
 const char* transportKindName(TransportKind kind)
@@ -840,16 +852,6 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         }
         return s;
     };
-    auto parseIntSafe = [](const std::string& val, int fallback = 0) -> int {
-        if (val.empty()) {
-            return fallback;
-        }
-        try {
-            return std::stoi(val);
-        } catch (...) {
-            return fallback;
-        }
-    };
     auto hasPipeToken = [&](const std::string& list, const char* needle) -> bool {
         if (list.empty()) {
             return false;
@@ -1387,18 +1389,12 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             for (const auto& entry : ev.fields) {
                 if (entry.first == "center") {
-                    try {
-                        const int c = std::stoi(entry.second);
-                        state_.sig_center_hz = c;
-                        state_.iq_offset_hz = c;
-                    } catch (...) {
-                    }
+                    const int c = parseIntSafe(entry.second, state_.sig_center_hz);
+                    state_.sig_center_hz = c;
+                    state_.iq_offset_hz = c;
                 } else if (entry.first == "sig_bw") {
-                    try {
-                        const int sb = std::stoi(entry.second);
-                        if (sb > 0) state_.sig_bw_hz = sb;
-                    } catch (...) {
-                    }
+                    const int sb = parseIntSafe(entry.second, 0);
+                    if (sb > 0) state_.sig_bw_hz = sb;
                 }
             }
             state_.sig_draft = ev.flag2;
@@ -1454,28 +1450,46 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.bandwidth = ev.value;
             state_.bandwidth_hz = ev.value;
             break;
-        case protocol::WireEvent::Type::ExtStep:
-            state_.step_hz = static_cast<uint32_t>(std::max(0, ev.value));
-            if (ev.value > 0) {
-                state_.step_khz = std::max(1, ev.value / 1000);
+        case protocol::WireEvent::Type::ExtCfg: {
+            if (!ev.flag || !ev.flag2) {
+                break;
+            }
+            if (ev.text == "step") {
+                if (ev.value >= 0 && !ev.text2.empty() &&
+                    std::all_of(ev.text2.begin(), ev.text2.end(),
+                                [](unsigned char c) { return std::isdigit(c); })) {
+                    state_.step_hz = static_cast<uint32_t>(ev.value);
+                    if (ev.value > 0) {
+                        state_.step_khz = std::max(1, ev.value / 1000);
+                    }
+                }
+            } else if (ev.text == "mute_tune") {
+                if (ev.text2 == "0" || ev.text2 == "1") {
+                    state_.no_mute_tuning = (ev.value != 0);
+                }
+            } else if (ev.text == "ssb_agc") {
+                if (ev.text2 == "slow" || ev.text2 == "fast" ||
+                    ev.text2 == "0" || ev.text2 == "1") {
+                    state_.ssb_agc_fast = (ev.value != 0);
+                    state_.ssb_agc = ev.value != 0 ? 1 : 0;
+                }
+            } else if (ev.text == "sam_side") {
+                if (ev.text2 == "both" || ev.text2 == "usb" || ev.text2 == "lsb" ||
+                    ev.text2 == "0" || ev.text2 == "1" || ev.text2 == "2") {
+                    state_.sam_side = ev.value;
+                }
+            } else if (ev.text == "polar") {
+                if (ev.text2 == "0" || ev.text2 == "1" || ev.text2 == "2" ||
+                    ev.text2 == "mono") {
+                    state_.polar_mode = ev.value;
+                }
+            } else if (ev.text == "fmsi") {
+                if (ev.text2 == "0" || ev.text2 == "1") {
+                    state_.fmsi_enabled = (ev.value != 0);
+                }
             }
             break;
-        case protocol::WireEvent::Type::ExtMuteTune:
-            state_.no_mute_tuning = ev.value != 0;
-            break;
-        case protocol::WireEvent::Type::ExtSsbAgc:
-            state_.ssb_agc_fast = ev.value != 0;
-            state_.ssb_agc = ev.value != 0 ? 1 : 0;
-            break;
-        case protocol::WireEvent::Type::ExtSamSide:
-            state_.sam_side = ev.value;
-            break;
-        case protocol::WireEvent::Type::ExtPolar:
-            state_.polar_mode = ev.value;
-            break;
-        case protocol::WireEvent::Type::ExtFmsi:
-            state_.fmsi_enabled = ev.value != 0;
-            break;
+        }
         case protocol::WireEvent::Type::ExtDecoder:
             state_.decoder_mode = ev.text.empty() ? "off" : ev.text;
             break;
@@ -2265,32 +2279,37 @@ bool RadioController::setExtBandwidth(uint32_t hz)
 
 bool RadioController::setExtStep(uint32_t hz)
 {
-    return sendExtCommand(protocol::commandExtStep(hz));
+    return sendExtCommand(protocol::commandExtCfg("step", std::to_string(hz)));
 }
 
 bool RadioController::setExtMuteTune(bool no_mute)
 {
-    return sendExtCommand(protocol::commandExtMuteTune(no_mute));
+    return sendExtCommand(protocol::commandExtCfg("mute_tune", no_mute ? "1" : "0"));
 }
 
 bool RadioController::setExtSsbAgc(bool fast)
 {
-    return sendExtCommand(protocol::commandExtSsbAgc(fast));
+    return sendExtCommand(protocol::commandExtCfg("ssb_agc", fast ? "fast" : "slow"));
 }
 
 bool RadioController::setExtSamSide(int side)
 {
-    return sendExtCommand(protocol::commandExtSamSide(side));
+    const char* value = side == 1 ? "usb" : (side == 2 ? "lsb" : "both");
+    return sendExtCommand(protocol::commandExtCfg("sam_side", value));
 }
 
 bool RadioController::setExtPolar(int mode)
 {
-    return sendExtCommand(protocol::commandExtPolar(mode));
+    const char* value = mode == 1 ? "1" : (mode == 2 ? "mono" : "0");
+    return sendExtCommand(protocol::commandExtCfg("polar", value));
 }
 
 bool RadioController::setExtFmsi(std::optional<bool> enabled)
 {
-    return sendExtCommand(protocol::commandExtFmsi(enabled));
+    if (!enabled.has_value()) {
+        return sendExtCommand(protocol::commandExtCfg("fmsi"));
+    }
+    return sendExtCommand(protocol::commandExtCfg("fmsi", *enabled ? "1" : "0"));
 }
 
 bool RadioController::setExtDecoder(const std::string& mode, int rtty_mode, bool reverse,

@@ -713,39 +713,13 @@ std::string commandExtBandwidth(uint32_t hz)
     return "@BW," + std::to_string(hz);
 }
 
-std::string commandExtStep(uint32_t hz)
+std::string commandExtCfg(const std::string& key,
+                          std::optional<std::string> value)
 {
-    return "@STEP," + std::to_string(hz);
-}
-
-std::string commandExtMuteTune(bool no_mute)
-{
-    return std::string("@MUTE_TUNE,") + (no_mute ? "1" : "0");
-}
-
-std::string commandExtSsbAgc(bool fast)
-{
-    return std::string("@SSB_AGC,") + (fast ? "fast" : "slow");
-}
-
-std::string commandExtSamSide(int side)
-{
-    const char* value = side == 1 ? "usb" : (side == 2 ? "lsb" : "both");
-    return std::string("@SAM_SIDE,") + value;
-}
-
-std::string commandExtPolar(int mode)
-{
-    const char* value = mode == 1 ? "1" : (mode == 2 ? "mono" : "0");
-    return std::string("@POLAR,") + value;
-}
-
-std::string commandExtFmsi(std::optional<bool> enabled)
-{
-    if (!enabled.has_value()) {
-        return "@FMSI";
+    if (!value.has_value() || value->empty()) {
+        return "@CFG," + key;
     }
-    return std::string("@FMSI,") + (*enabled ? "1" : "0");
+    return "@CFG," + key + "," + *value;
 }
 
 std::string commandExtDecoder(const std::string& mode, int rtty_mode, bool reverse,
@@ -1129,32 +1103,49 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         events.push_back(std::move(ev));
         return events;
     }
-    if (cmd == "@BW" || cmd == "@STEP" || cmd == "@MUTE_TUNE" || cmd == "@FMSI" ||
-        cmd == "@SAM_SIDE" || cmd == "@POLAR" || cmd == "@SSB_AGC") {
-        if (cmd == "@BW") ev.type = WireEvent::Type::ExtBandwidth;
-        else if (cmd == "@STEP") ev.type = WireEvent::Type::ExtStep;
-        else if (cmd == "@MUTE_TUNE") ev.type = WireEvent::Type::ExtMuteTune;
-        else if (cmd == "@FMSI") ev.type = WireEvent::Type::ExtFmsi;
-        else if (cmd == "@SAM_SIDE") ev.type = WireEvent::Type::ExtSamSide;
-        else if (cmd == "@POLAR") ev.type = WireEvent::Type::ExtPolar;
-        else ev.type = WireEvent::Type::ExtSsbAgc;
+    if (cmd == "@BW") {
+        ev.type = WireEvent::Type::ExtBandwidth;
         if (tokens.size() >= 2) {
             ev.text = tokens[1];
             int v = 0;
             if (parseInt(tokens[1], &v)) {
                 ev.value = v;
-            } else if (tokens[1] == "fast") {
+            }
+        }
+        events.push_back(std::move(ev));
+        return events;
+    }
+    if (cmd == "@CFG") {
+        // Unified optional parameter echo: @CFG,<key>[,<applied_val>]
+        ev.type = WireEvent::Type::ExtCfg;
+        if (tokens.size() >= 2) {
+            ev.text = clampText(tokens[1], kMaxFieldKey);
+        }
+        if (tokens.size() >= 3) {
+            ev.flag = true;
+            ev.text2 = clampText(tokens[2], kMaxFieldValue);
+            int v = 0;
+            if (parseInt(tokens[2], &v)) {
+                ev.value = v;
+                ev.flag2 = true;
+            } else if (tokens[2] == "fast") {
                 ev.value = 1;
-            } else if (tokens[1] == "slow") {
+                ev.flag2 = true;
+            } else if (tokens[2] == "slow") {
                 ev.value = 0;
-            } else if (tokens[1] == "usb") {
+                ev.flag2 = true;
+            } else if (tokens[2] == "usb") {
                 ev.value = 1;
-            } else if (tokens[1] == "lsb") {
+                ev.flag2 = true;
+            } else if (tokens[2] == "lsb") {
                 ev.value = 2;
-            } else if (tokens[1] == "mono") {
+                ev.flag2 = true;
+            } else if (tokens[2] == "mono") {
                 ev.value = 2;
-            } else if (tokens[1] == "both") {
+                ev.flag2 = true;
+            } else if (tokens[2] == "both") {
                 ev.value = 0;
+                ev.flag2 = true;
             }
         }
         events.push_back(std::move(ev));
@@ -1978,8 +1969,13 @@ std::optional<uint32_t> parseFrequencyInputHz(const std::string& raw, Band band,
         }
     }
 
-    const double raw_hz = std::llround(v * scale);
-    if (!std::isfinite(raw_hz) || raw_hz <= 0.0) {
+    const double scaled = v * scale;
+    const double max_u32 = static_cast<double>(std::numeric_limits<uint32_t>::max());
+    if (!std::isfinite(scaled) || scaled <= 0.0 || scaled > max_u32) {
+        return std::nullopt;
+    }
+    const double raw_hz = std::round(scaled);
+    if (!std::isfinite(raw_hz) || raw_hz <= 0.0 || raw_hz > max_u32) {
         return std::nullopt;
     }
     uint64_t hz_u64 = static_cast<uint64_t>(raw_hz);

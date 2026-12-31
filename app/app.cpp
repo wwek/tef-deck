@@ -4880,7 +4880,7 @@ void DesktopApp::drawDecoderTab()
         if (!text.empty()) drawDecodeText(text, decoder_highlight_, decoder_auto_scroll_, pal);
         if (!radio_.decoder_text.empty()) {
             ImGui::Separator();
-            ImGui::TextColored(pal.text_secondary, "@DEC (%s):", radio_.decoder_mode.c_str());
+            ImGui::TextColored(pal.text_secondary, "@OPT,decoder_text (%s):", radio_.decoder_mode.c_str());
             drawDecodeText(radio_.decoder_text, decoder_highlight_, decoder_auto_scroll_, pal);
         }
         if (font_mono_ != nullptr) ImGui::PopFont();

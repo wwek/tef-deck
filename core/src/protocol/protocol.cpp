@@ -725,12 +725,12 @@ std::string commandExtOpt(const std::string& key,
 std::string commandExtDecoder(const std::string& mode, int rtty_mode, bool reverse,
                               int pitch_hz)
 {
-    std::string line = "@DECODER," + mode;
+    std::string value = mode;
     if (mode != "off") {
-        line += "," + std::to_string(rtty_mode) + "," + (reverse ? "1" : "0") + "," +
-                std::to_string(pitch_hz);
+        value += "," + std::to_string(rtty_mode) + "," + (reverse ? "1" : "0") + "," +
+                 std::to_string(pitch_hz);
     }
-    return line;
+    return commandExtOpt("decoder", value);
 }
 
 std::string commandDisconnect() { return "X"; }
@@ -1116,7 +1116,40 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         return events;
     }
     if (cmd == "@OPT") {
-        // Unified optional runtime parameter echo: @OPT,<key>[,<applied_val>]
+        // Unified optional runtime parameter echo and decoder push:
+        //   @OPT,decoder,<off|cw|rtty|psk>[,<rtty_mode>,<reverse>,<pitch_hz>]
+        //   @OPT,decoder_text,<mode>,<text>
+        //   @OPT,<key>[,<applied_val>]
+        if (tokens.size() >= 2 && tokens[1] == "decoder") {
+            ev.type = WireEvent::Type::ExtDecoder;
+            if (tokens.size() >= 3 && !tokens[2].empty()) {
+                ev.text = clampText(tokens[2], kMaxFieldValue);
+            } else {
+                ev.text = "off";
+            }
+            int v = 0;
+            if (tokens.size() >= 4 && parseInt(tokens[3], &v)) ev.value = v;
+            if (tokens.size() >= 5 && parseInt(tokens[4], &v)) ev.value2 = v;
+            if (tokens.size() >= 6 && parseInt(tokens[5], &v)) ev.value3 = v;
+            events.push_back(std::move(ev));
+            return events;
+        }
+        if (tokens.size() >= 2 && tokens[1] == "decoder_text") {
+            ev.type = WireEvent::Type::ExtDecoderText;
+            const size_t first = line.find(',');
+            const size_t second = first == std::string::npos ? std::string::npos : line.find(',', first + 1);
+            const size_t third = second == std::string::npos ? std::string::npos : line.find(',', second + 1);
+            if (second != std::string::npos) {
+                ev.text = third == std::string::npos
+                              ? clampText(line.substr(second + 1), kMaxExtText)
+                              : clampText(line.substr(second + 1, third - second - 1), kMaxExtText);
+                ev.text2 = third == std::string::npos
+                               ? std::string()
+                               : clampText(line.substr(third + 1), kMaxExtText);
+            }
+            events.push_back(std::move(ev));
+            return events;
+        }
         ev.type = WireEvent::Type::ExtOpt;
         if (tokens.size() >= 2) {
             ev.text = clampText(tokens[1], kMaxFieldKey);
@@ -1147,35 +1180,6 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                 ev.value = 0;
                 ev.flag2 = true;
             }
-        }
-        events.push_back(std::move(ev));
-        return events;
-    }
-    if (cmd == "@DECODER") {
-        ev.type = WireEvent::Type::ExtDecoder;
-        if (tokens.size() >= 2 && !tokens[1].empty()) {
-            ev.text = tokens[1];
-        } else {
-            ev.text = "off";
-        }
-        int v = 0;
-        if (tokens.size() >= 3 && parseInt(tokens[2], &v)) ev.value = v;
-        if (tokens.size() >= 4 && parseInt(tokens[3], &v)) ev.value2 = v;
-        if (tokens.size() >= 5 && parseInt(tokens[4], &v)) ev.value3 = v;
-        events.push_back(std::move(ev));
-        return events;
-    }
-    if (cmd == "@DEC") {
-        ev.type = WireEvent::Type::ExtDecoderText;
-        size_t first = line.find(',');
-        size_t second = first == std::string::npos ? std::string::npos : line.find(',', first + 1);
-        if (first != std::string::npos) {
-            ev.text = second == std::string::npos
-                          ? clampText(line.substr(first + 1), kMaxExtText)
-                          : clampText(line.substr(first + 1, second - first - 1), kMaxExtText);
-            ev.text2 = second == std::string::npos
-                           ? std::string()
-                           : clampText(line.substr(second + 1), kMaxExtText);
         }
         events.push_back(std::move(ev));
         return events;

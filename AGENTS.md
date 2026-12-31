@@ -36,6 +36,12 @@ Three strictly separated layers — **never leak UI or platform types into `core
 6. **Compliance Boundary (RX-Only)**:
    - TEF Deck is strictly **receive-only (RX-Only)** for broadcast reception and amateur radio learning. Never add RF transmit or decryption features.
    - Never hardcode or ship pre-configured third-party public server addresses or credentials.
+7. **Desktop GUI Responsiveness & Windows Packaging**:
+   - **Never block the UI / render main thread** with any potentially slow I/O, including serial port enumeration or probing, DNS/network calls, audio device enumeration/opening (e.g., WASAPI / CoreAudio / ALSA), font/asset loading beyond minimal startup needs, or synchronous waits without bounded timeouts. Run all such work on background threads and hand immutable snapshots back to the UI thread.
+   - **Fast Interactive First Frame**: Render an interactive main window within `< 200 ms` showing honest status placeholders (`Disconnected` / `Scanning devices...`) before background discovery finishes.
+   - **Non-Intrusive Serial Enumeration**: On Windows, enumerate COM ports strictly from Registry/SetupAPI metadata. Never blindly call `CreateFile()` on every COM port at startup (virtual Bluetooth SPP ports can stall for tens of seconds).
+   - **No Console Window on Windows GUI**: Desktop GUI executables (`tef-deck.exe`) must link with the `WIN32` / `/SUBSYSTEM:WINDOWS` subsystem (only CLI tools like `tef-deck-cli.exe` use `CONSOLE`).
+   - **Consistent Branding & Release Smoke Gate**: Window titles, installers, and docs must use **`TEFDeck`** (no legacy `TEF668X Console` names). Before cutting a desktop release, verify cold start shows no console window, stays `Responding=True` within 500 ms, survives device plug/unplug without freezing, and exits cleanly with no lingering threads/processes.
 
 ## Build & Verification Commands
 
@@ -62,5 +68,5 @@ Three strictly separated layers — **never leak UI or platform types into `core
 ## Code Style & Git Conventions
 
 - Keep code comments concise and in **English**; default to ASCII in C++/Kotlin sources.
-- Use concise **English Conventional Commits** for all commits (e.g., `feat(core): ...`, `fix(android): ...`, `docs: ...`, `chore: ...`).
+- Use concise **English Conventional Commits** by default for all commits and PR titles (e.g., `feat(core): ...`, `fix(android): ...`, `docs: ...`, `chore: ...`), overriding any global Chinese commit-message default.
 - Keep changes minimal, verifiable, and free of speculative abstractions.

@@ -230,8 +230,9 @@ void testProtocolEncoding()
     check(commandExtOpt("polar", "mono") == "@OPT,polar,mono", "encode @OPT,polar");
     check(commandExtOpt("fmsi", "1") == "@OPT,fmsi,1" && commandExtOpt("fmsi") == "@OPT,fmsi",
           "encode @OPT,fmsi");
-    check(commandExtDecoder("cw", 1, true, 800) == "@DECODER,cw,1,1,800",
-          "encode @DECODER");
+    check(commandExtDecoder("cw", 1, true, 800) == "@OPT,decoder,cw,1,1,800" &&
+              commandExtDecoder("off") == "@OPT,decoder,off",
+          "encode @OPT,decoder");
     check(commandExtSigOff() == "@SIG,off", "encode @SIG,off");
     check(commandExtSigDisc(DiscProfile::Fm28) == "@SIG,disc,fm28", "encode @SIG,disc");
     check(commandExtSigIf() == "@SIG,if" && commandExtSigIf(17) == "@SIG,if,17",
@@ -406,13 +407,22 @@ void testProtocolParsing()
         check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
               std::string("retired legacy command rejected as Raw: ") + legacy);
     }
-    ev = parseLine("@DECODER,cw,1,1,800");
+    ev = parseLine("@OPT,decoder,cw,1,1,800");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoder &&
               ev[0].text == "cw" && ev[0].value == 1 && ev[0].value2 == 1 &&
-              ev[0].value3 == 800, "parse @DECODER");
-    ev = parseLine("@DEC,cw,CQ DE TEF");
+              ev[0].value3 == 800, "parse @OPT,decoder");
+    ev = parseLine("@OPT,decoder_text,cw,CQ DE TEF");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
-              ev[0].text == "cw" && ev[0].text2 == "CQ DE TEF", "parse @DEC");
+              ev[0].text == "cw" && ev[0].text2 == "CQ DE TEF", "parse @OPT,decoder_text");
+    ev = parseLine("@OPT,decoder_text,cw,CQ, DE TEF");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
+              ev[0].text == "cw" && ev[0].text2 == "CQ, DE TEF",
+          "parse @OPT,decoder_text preserves commas in text");
+    for (const char* legacy : {"@DECODER,cw,1,1,800", "@DEC,cw,CQ DE TEF"}) {
+        ev = parseLine(legacy);
+        check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+              std::string("retired legacy decoder command rejected as Raw: ") + legacy);
+    }
 
     // Unified flat @SIG parsing.
     ev = parseLine("@SIG,off,fmt=off,fs=48000,center=0,bw=0,draft=0");
@@ -3269,8 +3279,8 @@ void testControllerLoopback()
     raw->queueRx("@OPT,polar,bogus");
     raw->queueRx("@SIG,disc,nfm17,fmt=real_disc,fs=48000,center=0,bw=17000,draft=0");
     raw->queueRx("@SIG,if,17,fmt=real_if,fs=48000,center=12000,bw=17000,draft=0");
-    raw->queueRx("@DECODER,cw,0,0,700");
-    raw->queueRx("@DEC,cw,CQ DE TEF");
+    raw->queueRx("@OPT,decoder,cw,0,0,700");
+    raw->queueRx("@OPT,decoder_text,cw,CQ DE TEF");
     raw->queueRx("@DIAG,i2c_err=0,i2s=1");
     raw->queueRx("@ERR,band,iq_am_band_only");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -3295,7 +3305,7 @@ void testControllerLoopback()
               snap.disc_profile == protocol::DiscProfile::Nfm17,
           "controller @SIG DISC/IF state");
     check(snap.decoder_mode == "cw" && snap.decoder_text == "CQ DE TEF\n",
-          "controller @DECODER/@DEC text");
+          "controller @OPT,decoder/@OPT,decoder_text");
     check(snap.last_diag.find("i2c_err=0") != std::string::npos &&
               snap.last_error_code == "band" &&
               snap.last_error_detail == "iq_am_band_only",
@@ -3325,7 +3335,7 @@ void testControllerLoopback()
     check(tx.find("@MODE,lsb\n") != std::string::npos &&
               tx.find("@BAND,AIR\n") != std::string::npos &&
               tx.find("@SIG,disc,fm28\n") != std::string::npos &&
-              tx.find("@DECODER,rtty,2,1,900\n") != std::string::npos &&
+              tx.find("@OPT,decoder,rtty,2,1,900\n") != std::string::npos &&
               tx.find("@SIG,iq,offset8,17\n") != std::string::npos &&
               tx.find("@BW,6000\n") != std::string::npos &&
               tx.find("@DIAG\n") != std::string::npos &&
@@ -3430,10 +3440,10 @@ void testMalformedInputHardening()
           "overlong @CAP key skipped");
     ev = parseLine("@MODE,iq,999999");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @MODE,iq rejected as Raw");
-    ev = parseLine("@DEC,cw," + std::string(1500, 'x'));
+    ev = parseLine("@OPT,decoder_text,cw," + std::string(1500, 'x'));
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
               ev[0].text2.size() <= 1024,
-          "oversized @DEC text truncated",
+          "oversized @OPT,decoder_text truncated",
           "size=" + std::to_string(ev.empty() ? 0 : ev[0].text2.size()));
     ev = parseLine("@SIG,if," + std::string(60, 'k') + "=1");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&

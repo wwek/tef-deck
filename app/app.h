@@ -76,8 +76,14 @@ private:
     void loadUiPrefs();
     void saveUiPrefs();
     void handleShortcuts();
-    void refreshSerialPorts();
-    bool refreshDevices();
+    void startDeviceWorker();
+    void stopDeviceWorker();
+    void requestSerialPortsRefresh();
+    void requestAudioDevicesRefresh();
+    void consumeAsyncDeviceResults();
+    void applySerialPorts(std::vector<std::string> new_ports);
+    bool applyAudioDevices(std::vector<audio::AudioDeviceInfo> new_inputs,
+                           std::vector<audio::AudioDeviceInfo> new_outputs);
     void persistAudioPrefs();
     void applyHandshakeDefaults();
     void stepTune(int direction);
@@ -110,6 +116,23 @@ private:
     std::deque<std::function<void()>> conn_tasks_;
     bool conn_worker_stop_ = false;
     std::thread conn_worker_;
+
+    // Background device scanner so UI never blocks on serial or WASAPI/CoreAudio enumeration.
+    struct DeviceScanState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool stop = false;
+        bool want_serial = false;
+        bool want_audio = false;
+        bool serial_ready = false;
+        bool audio_ready = false;
+        std::vector<std::string> ports;
+        std::vector<audio::AudioDeviceInfo> inputs;
+        std::vector<audio::AudioDeviceInfo> outputs;
+    };
+    std::shared_ptr<DeviceScanState> device_scan_state_ = std::make_shared<DeviceScanState>();
+    std::thread device_worker_;
+    bool has_audio_device_list_ = false;
 
     // Snapshot mirror tracking so remote XDR TCP echoes sync back to UI controls.
     int synced_volume_ = -1;

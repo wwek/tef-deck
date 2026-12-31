@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package TEF668X Console for Linux as a relocatable tar.gz (AppDir layout).
+# Package TEFDeck for Linux as a relocatable tar.gz (AppDir layout).
 #
 # Usage:
 #   scripts/package_linux.sh [--build-dir DIR] [--dist DIR] [--no-build] [--appimage]

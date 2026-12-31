@@ -1177,7 +1177,7 @@ class TefSessionService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_tef)
-            .setContentTitle("TEF668X Console")
+            .setContentTitle("TEFDeck")
             .setContentText(detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

@@ -1,3 +1,4 @@
+#include "tefconsole/audio/audio_engine.h"
 #include "tefconsole/audio/audio_pipeline.h"
 #include "tefconsole/audio/audio_prefs.h"
 #include "tefconsole/audio/net_audio_receiver.h"
@@ -18,6 +19,7 @@
 #include "tefconsole/engine/wefax_scheduler.h"
 #include "tefconsole/io/queue_transport.h"
 #include "tefconsole/io/tcp_transport.h"
+#include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
 
@@ -6056,6 +6058,37 @@ void testOscilloscopeAutoScaleAndScanZoom()
     }
 }
 
+void testWindowsSerialPortSortingAndAudioEnum()
+{
+    const std::vector<io::WindowsSerialPortEntry> entries = {
+        {"\\Device\\BthModem0", "COM3"},
+        {"\\Device\\BthModem1", "COM4"},
+        {"\\Device\\BthModem2", "COM12"},
+        {"\\Device\\BthModem3", "COM8"},
+        {"\\Device\\Serial0", "COM1"},
+        {"\\Device\\USBSER000", "COM13"},
+        {"\\Device\\VCP0", "COM2"},
+        {"\\Device\\USBSER001", "COM105"},
+        {"\\Device\\BthModem4", "com3"},  // duplicate (case-insensitive)
+        {"\\Device\\USBSER002", std::string("  COM13\0\0", 9)},
+        {"\\Device\\Invalid0", "   "},
+    };
+
+    const auto sorted = io::sortWindowsSerialPorts(entries);
+    const std::vector<std::string> expected = {
+        "COM2", "COM13", "COM105", "COM1", "COM3", "COM4", "COM8", "COM12",
+    };
+    check(sorted == expected,
+          "Windows serial port sorting prioritizes USB over Bluetooth with natural numeric order",
+          sorted.empty() ? "empty" : sorted.front());
+
+    std::vector<audio::AudioDeviceInfo> inputs;
+    std::vector<audio::AudioDeviceInfo> outputs;
+    audio::AudioEngine::listDevices(&inputs, &outputs);
+    check(!inputs.empty() && !outputs.empty(),
+          "AudioEngine::listDevices returns capture and playback lists in one context init");
+}
+
 } // namespace
 
 int main()
@@ -6106,6 +6139,7 @@ int main()
     testControllerLoopback();
     testMalformedInputHardening();
     testReconnectStress();
+    testWindowsSerialPortSortingAndAudioEnum();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks
               << " passed\n";

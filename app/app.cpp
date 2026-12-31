@@ -766,6 +766,8 @@ bool DesktopApp::init(const char* title, int width, int height)
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 
+    loadUiPrefs();
+
     window_ = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                width, height,
                                SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
@@ -787,6 +789,18 @@ bool DesktopApp::init(const char* title, int width, int height)
     SDL_GL_MakeCurrent(window_, gl_context_);
     SDL_GL_SetSwapInterval(1);
 
+    // Paint the themed canvas background immediately so the window never flashes
+    // system gray while font atlases are being built.
+    {
+        int fb_w = width, fb_h = height;
+        SDL_GL_GetDrawableSize(window_, &fb_w, &fb_h);
+        glViewport(0, 0, fb_w, fb_h);
+        const ThemePalette pal = makePalette(ui_light_);
+        glClearColor(pal.canvas_bg.x, pal.canvas_bg.y, pal.canvas_bg.z, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        SDL_GL_SwapWindow(window_);
+    }
+
     int win_w = width, win_h = height;
     int draw_w = width, draw_h = height;
     SDL_GetWindowSize(window_, &win_w, &win_h);
@@ -799,7 +813,6 @@ bool DesktopApp::init(const char* title, int width, int height)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    loadUiPrefs();
     loadFonts(dpi_scale_);
     applyUiStyle();
     ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_);
@@ -816,8 +829,14 @@ bool DesktopApp::init(const char* title, int width, int height)
     monitor_volume_ = audio_prefs_.monitor_volume;
     engine_.audio().setMonitorEnabled(monitor_enabled_);
     engine_.audio().setMonitorVolume(monitor_volume_);
-    refreshDevices();
-    refreshSerialPorts();
+
+    // Populate lightweight placeholders immediately; actual serial port and audio
+    // device enumeration runs asynchronously on device_worker_ so startup never stalls.
+    inputs_ = {{"", "System default input", true}};
+    outputs_ = {{"", "System default output", true}};
+    input_index_ = 0;
+    output_index_ = 0;
+    has_audio_device_list_ = false;
 
     auto snap = engine_.radio().snapshot();
     freq_khz_ = static_cast<int>(snap.freq_khz);
@@ -856,6 +875,10 @@ bool DesktopApp::init(const char* title, int width, int height)
         }
     });
 
+    startDeviceWorker();
+    requestSerialPortsRefresh();
+    requestAudioDevicesRefresh();
+
     // Throttled (24h) silent startup update check against GitHub Releases.
     const int64_t now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
                                   std::chrono::system_clock::now().time_since_epoch())
@@ -892,15 +915,121 @@ void DesktopApp::stopConnWorker()
     }
 }
 
-void DesktopApp::refreshSerialPorts()
+void DesktopApp::startDeviceWorker()
 {
-    ports_ = io::listSerialPorts();
+    stopDeviceWorker();
+    auto state = device_scan_state_;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->stop = false;
+    }
+    device_worker_ = std::thread([state]() {
+        while (true) {
+            bool do_serial = false;
+            bool do_audio = false;
+            {
+                std::unique_lock<std::mutex> lock(state->mutex);
+                state->cv.wait(lock, [&state]() {
+                    return state->stop || state->want_serial || state->want_audio;
+                });
+                if (state->stop) {
+                    break;
+                }
+                do_serial = state->want_serial;
+                do_audio = state->want_audio;
+                state->want_serial = false;
+                state->want_audio = false;
+            }
+            if (do_serial) {
+                auto found_ports = io::listSerialPorts();
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (!state->stop) {
+                    state->ports = std::move(found_ports);
+                    state->serial_ready = true;
+                }
+            }
+            if (do_audio) {
+                std::vector<audio::AudioDeviceInfo> found_inputs;
+                std::vector<audio::AudioDeviceInfo> found_outputs;
+                audio::AudioEngine::listDevices(&found_inputs, &found_outputs);
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (!state->stop) {
+                    state->inputs = std::move(found_inputs);
+                    state->outputs = std::move(found_outputs);
+                    state->audio_ready = true;
+                }
+            }
+        }
+    });
+}
+
+void DesktopApp::stopDeviceWorker()
+{
+    if (device_scan_state_) {
+        std::lock_guard<std::mutex> lock(device_scan_state_->mutex);
+        device_scan_state_->stop = true;
+        device_scan_state_->want_serial = false;
+        device_scan_state_->want_audio = false;
+    }
+    if (device_scan_state_) {
+        device_scan_state_->cv.notify_all();
+    }
+    if (device_worker_.joinable()) {
+        device_worker_.join();
+    }
+}
+
+void DesktopApp::requestSerialPortsRefresh()
+{
+    if (!device_scan_state_) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(device_scan_state_->mutex);
+        if (device_scan_state_->stop) {
+            return;
+        }
+        device_scan_state_->want_serial = true;
+    }
+    device_scan_state_->cv.notify_one();
+}
+
+void DesktopApp::requestAudioDevicesRefresh()
+{
+    if (!device_scan_state_) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(device_scan_state_->mutex);
+        if (device_scan_state_->stop) {
+            return;
+        }
+        device_scan_state_->want_audio = true;
+    }
+    device_scan_state_->cv.notify_one();
+}
+
+void DesktopApp::applySerialPorts(std::vector<std::string> new_ports)
+{
+    const std::string prev_port(port_input_);
+    ports_ = std::move(new_ports);
     std::stable_sort(ports_.begin(), ports_.end(),
                      [](const std::string& a, const std::string& b) {
                          return portPriority(a) < portPriority(b);
                      });
     if (!ports_.empty()) {
-        if (port_index_ < 0 || port_index_ >= static_cast<int>(ports_.size())) {
+        int matched = -1;
+        if (!prev_port.empty()) {
+            for (int i = 0; i < static_cast<int>(ports_.size()); ++i) {
+                if (ports_[static_cast<size_t>(i)] == prev_port) {
+                    matched = i;
+                    break;
+                }
+            }
+        }
+        if (matched >= 0) {
+            port_index_ = matched;
+        } else if (port_index_ < 0 || port_index_ >= static_cast<int>(ports_.size())) {
             port_index_ = 0;
         }
         if (!custom_port_mode_) {
@@ -909,8 +1038,55 @@ void DesktopApp::refreshSerialPorts()
         }
     } else {
         port_index_ = -1;
-        if (port_input_[0] == '\0') {
-            std::snprintf(port_input_, sizeof(port_input_), "%s", "/dev/cu.usbmodem0001");
+    }
+}
+
+void DesktopApp::consumeAsyncDeviceResults()
+{
+    if (!device_scan_state_) {
+        return;
+    }
+    bool have_serial = false;
+    bool have_audio = false;
+    std::vector<std::string> next_ports;
+    std::vector<audio::AudioDeviceInfo> next_inputs;
+    std::vector<audio::AudioDeviceInfo> next_outputs;
+    {
+        std::lock_guard<std::mutex> lock(device_scan_state_->mutex);
+        if (device_scan_state_->serial_ready) {
+            next_ports.swap(device_scan_state_->ports);
+            device_scan_state_->serial_ready = false;
+            have_serial = true;
+        }
+        if (device_scan_state_->audio_ready) {
+            next_inputs.swap(device_scan_state_->inputs);
+            next_outputs.swap(device_scan_state_->outputs);
+            device_scan_state_->audio_ready = false;
+            have_audio = true;
+        }
+    }
+    if (have_serial) {
+        applySerialPorts(std::move(next_ports));
+    }
+    if (have_audio) {
+        const bool had_list = has_audio_device_list_;
+        const bool changed = applyAudioDevices(std::move(next_inputs), std::move(next_outputs));
+        has_audio_device_list_ = true;
+        if (had_list && changed) {
+            const auto snap = engine_.audio().snapshot();
+            if (snap.running && !snap.input_name.empty() && snap.input_name != "Network Audio") {
+                bool input_found = false;
+                for (const auto& dev : inputs_) {
+                    if (dev.id == snap.input_name || dev.name == snap.input_name) {
+                        input_found = true;
+                        break;
+                    }
+                }
+                if (!input_found) {
+                    engine_.stopAudio();
+                    audio_error_ = "Audio input disconnected: " + snap.input_name;
+                }
+            }
         }
     }
 }
@@ -922,6 +1098,7 @@ void DesktopApp::shutdown()
         // the worker only touches the ref-counted UpdateAsyncState.
         update_thread_.detach();
     }
+    stopDeviceWorker();
     engine_.radio().requestStop();
     engine_.requestStopNetAudio();
     stopConnWorker();
@@ -1382,10 +1559,9 @@ void DesktopApp::handleShortcuts()
     }
 }
 
-bool DesktopApp::refreshDevices()
+bool DesktopApp::applyAudioDevices(std::vector<audio::AudioDeviceInfo> new_inputs,
+                                   std::vector<audio::AudioDeviceInfo> new_outputs)
 {
-    auto new_inputs = engine_.audio().listInputDevices();
-    auto new_outputs = engine_.audio().listOutputDevices();
     bool changed = new_inputs.size() != inputs_.size() ||
                    new_outputs.size() != outputs_.size();
     if (!changed) {
@@ -1460,6 +1636,7 @@ void DesktopApp::applyHandshakeDefaults()
 
 void DesktopApp::pollEngine()
 {
+    consumeAsyncDeviceResults();
     engine_.poll();
     radio_ = engine_.radio().snapshot();
     const uint64_t now = nowMs();
@@ -1467,23 +1644,7 @@ void DesktopApp::pollEngine()
         last_device_check_ms_ = now;
     } else if (now - last_device_check_ms_ >= 3000U) {
         last_device_check_ms_ = now;
-        const bool changed = refreshDevices();
-        if (changed) {
-            const auto snap = engine_.audio().snapshot();
-            if (snap.running) {
-                bool input_found = false;
-                for (const auto& dev : inputs_) {
-                    if (dev.id == snap.input_name || dev.name == snap.input_name) {
-                        input_found = true;
-                        break;
-                    }
-                }
-                if (!input_found) {
-                    engine_.stopAudio();
-                    audio_error_ = "Audio input disconnected: " + snap.input_name;
-                }
-            }
-        }
+        requestAudioDevicesRefresh();
     }
 
     decode::SstvImage sstv_done;
@@ -1777,7 +1938,7 @@ void DesktopApp::setSignalMode(engine::SignalMode mode)
 void DesktopApp::applySceneTemplate(int scene_idx)
 {
     auto startLocalAudio = [&](bool prefer_usb) {
-        refreshDevices();
+        requestAudioDevicesRefresh();
         if (prefer_usb && !inputs_.empty()) {
             for (size_t i = 0; i < inputs_.size(); ++i) {
                 std::string lower = inputs_[i].name;
@@ -1974,7 +2135,11 @@ void DesktopApp::drawToolbar()
         const float port_w = compact ? 130.0f : 185.0f;
         ImGui::SetNextItemWidth(port_w);
         if (ports_.empty() || custom_port_mode_) {
+#ifdef _WIN32
+            ImGui::InputTextWithHint("##port", "COM3", port_input_, sizeof(port_input_));
+#else
             ImGui::InputTextWithHint("##port", "/dev/cu.usbmodem...", port_input_, sizeof(port_input_));
+#endif
         } else {
             const char* preview =
                 (port_index_ >= 0 && port_index_ < static_cast<int>(ports_.size()))
@@ -2005,7 +2170,7 @@ void DesktopApp::drawToolbar()
         }
         if (ImGui::Button(tr("Refresh", "刷新"))) {
             custom_port_mode_ = false;
-            refreshSerialPorts();
+            requestSerialPortsRefresh();
         }
         ImGui::SameLine(0, 4);
         if (!busy_or_connected) {
@@ -3161,7 +3326,7 @@ void DesktopApp::drawSpectrumTab()
     }
     ImGui::SameLine(0, 8);
     if (ImGui::Button(tr("Refresh", "刷新设备"))) {
-        refreshDevices();
+        requestAudioDevicesRefresh();
     }
     ImGui::SameLine(0, 10);
     ImGui::TextColored(snap.running ? pal.good : pal.text_secondary, "%.1f dBFS",
@@ -5363,7 +5528,7 @@ void DesktopApp::drawDataPlaneModal()
 {
     const ThemePalette pal = makePalette(ui_light_);
     if (data_plane_modal_open_requested_) {
-        refreshDevices();
+        requestAudioDevicesRefresh();
         ImGui::OpenPopup("Data Plane & Scenes");
         data_plane_modal_open_requested_ = false;
     }
@@ -5706,7 +5871,7 @@ void DesktopApp::drawUi()
     const ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(io.DisplaySize);
-    ImGui::Begin("TEF668X Console", nullptr,
+    ImGui::Begin("TEFDeck", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the TEF668X Console icon PNG using only the Python standard library."""
+"""Generate the TEFDeck icon PNG using only the Python standard library."""
 import math
 import struct
 import sys

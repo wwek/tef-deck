@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Package TEF668X Console as a macOS .app bundle.
+# Package TEFDeck as a macOS .app bundle.
 #
 # Usage:
 #   scripts/package_macos.sh [--build-dir DIR] [--dist DIR] [--no-build] [--no-sign]
 #
-# Produces: <dist>/TEF668X Console.app
+# Produces: <dist>/TEFDeck.app
 # The bundle is ad-hoc signed by default (sufficient for local use). For
 # distribution, re-sign with a Developer ID and notarize (see README).
 set -euo pipefail
@@ -64,7 +64,7 @@ if [[ ! -x "$binary" ]]; then
     exit 1
 fi
 
-app_name="TEF668X Console"
+app_name="TEFDeck"
 app_dir="$dist_dir/$app_name.app"
 contents="$app_dir/Contents"
 rm -rf "$app_dir"
@@ -110,9 +110,9 @@ cat > "$contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>TEF Deck</string>
+  <string>TEFDeck</string>
   <key>CFBundleDisplayName</key>
-  <string>TEF Deck</string>
+  <string>TEFDeck</string>
   <key>CFBundleIdentifier</key>
   <string>cn.tefconsole.app</string>
   <key>CFBundleExecutable</key>

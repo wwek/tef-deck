@@ -21,7 +21,7 @@ int main(int argc, char** argv)
         if (v >= 480 && v <= 2160) height = v;
     }
     tefconsole::app::DesktopApp app;
-    if (!app.init("TEF668X Console", width, height)) {
+    if (!app.init("TEFDeck", width, height)) {
         std::fprintf(stderr, "failed to initialize desktop app\n");
         return 1;
     }

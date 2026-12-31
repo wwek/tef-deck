@@ -21,7 +21,7 @@ namespace {
 void printUsage(FILE* stream)
 {
     std::fprintf(stream,
-        "TEF668X Console headless CLI\n"
+        "TEFDeck headless CLI\n"
         "\n"
         "Usage:\n"
         "  tef_console_cli --port <path> [--baud 115200] --tune <khz>\n"

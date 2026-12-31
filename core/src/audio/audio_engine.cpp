@@ -137,39 +137,57 @@ AudioEngine::~AudioEngine()
     stop();
 }
 
+void AudioEngine::listDevices(std::vector<AudioDeviceInfo>* inputs,
+                              std::vector<AudioDeviceInfo>* outputs)
+{
+    if (inputs != nullptr) {
+        inputs->clear();
+    }
+    if (outputs != nullptr) {
+        outputs->clear();
+    }
+    ma_context ctx {};
+    ma_context_config config = ma_context_config_init();
+    if (ma_context_init(nullptr, 0, &config, &ctx) == MA_SUCCESS) {
+        ma_device_info* play = nullptr;
+        ma_device_info* cap = nullptr;
+        ma_uint32 n_play = 0;
+        ma_uint32 n_cap = 0;
+        if (ma_context_get_devices(&ctx, &play, &n_play, &cap, &n_cap) == MA_SUCCESS) {
+            if (inputs != nullptr) {
+                inputs->reserve(n_cap);
+                for (ma_uint32 i = 0; i < n_cap; ++i) {
+                    inputs->push_back({cap[i].name, cap[i].name, false});
+                }
+            }
+            if (outputs != nullptr) {
+                outputs->reserve(n_play);
+                for (ma_uint32 i = 0; i < n_play; ++i) {
+                    outputs->push_back({play[i].name, play[i].name, false});
+                }
+            }
+        }
+        ma_context_uninit(&ctx);
+    }
+    if (inputs != nullptr && inputs->empty()) {
+        inputs->push_back({"", "System default input", true});
+    }
+    if (outputs != nullptr && outputs->empty()) {
+        outputs->push_back({"", "System default output", true});
+    }
+}
+
 std::vector<AudioDeviceInfo> AudioEngine::listInputDevices()
 {
     std::vector<AudioDeviceInfo> result;
-    ma_context ctx {};
-    ma_context_config config = ma_context_config_init();
-    if (ma_context_init(nullptr, 0, &config, &ctx) != MA_SUCCESS) {
-        return result;
-    }
-    for (const auto& entry : enumerateCapture(&ctx)) {
-        result.push_back({entry.name, entry.name, false});
-    }
-    ma_context_uninit(&ctx);
-    if (result.empty()) {
-        result.push_back({"", "System default input", true});
-    }
+    listDevices(&result, nullptr);
     return result;
 }
 
 std::vector<AudioDeviceInfo> AudioEngine::listOutputDevices()
 {
     std::vector<AudioDeviceInfo> result;
-    ma_context ctx {};
-    ma_context_config config = ma_context_config_init();
-    if (ma_context_init(nullptr, 0, &config, &ctx) != MA_SUCCESS) {
-        return result;
-    }
-    for (const auto& entry : enumeratePlayback(&ctx)) {
-        result.push_back({entry.name, entry.name, false});
-    }
-    ma_context_uninit(&ctx);
-    if (result.empty()) {
-        result.push_back({"", "System default output", true});
-    }
+    listDevices(nullptr, &result);
     return result;
 }
 

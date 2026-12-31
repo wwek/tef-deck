@@ -254,6 +254,10 @@ struct RadioState {
     bool has_scan_peak = false;
 };
 
+// Returns true if hz is a hardware-supported fine-step value for @OPT,step.
+// Standard band steps (e.g. 5000/9000/100000 Hz) remain local to the host UI.
+bool isSupportedExtStepHz(uint32_t hz);
+
 // Snap a clicked scan-chart frequency to the tune step and clamp to range.
 uint32_t snapScanFrequencyKhz(double raw_khz, uint32_t tune_step_khz,
                               uint32_t from_khz, uint32_t to_khz);
@@ -364,7 +368,6 @@ public:
     bool requestDiag();
     bool seek(int direction);
     bool setAutoSquelch(std::optional<bool> enabled = std::nullopt);
-    bool setScanSensitivity(int sensitivity);
     bool setDxScan(std::optional<bool> enabled = std::nullopt);
     bool setScanHold(int hold);
     bool setScanFilter(int filter_code);
@@ -418,7 +421,6 @@ private:
     bool cap_multipart_in_progress_ = false;
     bool info_requested_ = false;
     uint64_t cap_probe_sent_ms_ = 0;
-    bool scan_saw_begin_ = false;
     protocol::Band scan_ctx_band_ = protocol::Band::FM;
     uint32_t scan_ctx_from_khz_ = 0;
     uint32_t scan_ctx_to_khz_ = 0;

@@ -1220,6 +1220,13 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["chip_version"] = state.chip_version;
     root["chip_model"] = state.chip_model;
     root["firmware_version"] = state.firmware_version;
+    root["cap_air"] = state.cap_air;
+    root["cap_oirt"] = state.cap_oirt;
+    root["cap_ssb"] = state.cap_ssb;
+    root["cap_sam"] = state.cap_sam;
+    root["cap_nfm"] = state.cap_nfm;
+    root["cap_bands"] = state.cap_bands;
+    root["cap_demods"] = state.cap_demods;
     root["cap_iq_supported"] = state.cap_iq_supported;
     root["cap_iq_complex_supported"] = state.cap_iq_complex_supported;
     root["cap_iq_draft_q"] = state.cap_iq_draft_q;
@@ -1595,17 +1602,22 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeSetBandwidth(JNIEnv*, jobject, jlong handle, jint v)
 {
     AndroidSession* session = sessionFrom(handle);
-    return session != nullptr && session->controller.setBandwidth(v) ? JNI_TRUE : JNI_FALSE;
+    return session != nullptr && session->controller.setBandwidthSmart(v) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_cn_tefconsole_app_NativeBridge_nativeSetStepHz(JNIEnv*, jobject, jlong handle, jint hz)
 {
     AndroidSession* session = sessionFrom(handle);
-    if (session == nullptr || hz <= 0) {
+    if (session == nullptr || hz < 0) {
         return JNI_FALSE;
     }
-    return session->controller.setExtStep(static_cast<uint32_t>(hz)) ? JNI_TRUE : JNI_FALSE;
+    const uint32_t u_hz = static_cast<uint32_t>(hz);
+    if (!tefconsole::engine::isSupportedExtStepHz(u_hz)) {
+        // Keep standard band step local without sending values rejected by firmware.
+        return JNI_TRUE;
+    }
+    return session->controller.setExtStep(u_hz) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1870,20 +1882,6 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetSsbAgc(JNIEnv*, jobject, jlong hand
     return session != nullptr && session->controller.setSsbAgcSmart(fast == JNI_TRUE)
                ? JNI_TRUE
                : JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_cn_tefconsole_app_NativeBridge_nativeSetNarrowPitch(JNIEnv*, jobject, jlong, jint)
-{
-    // Ghost single-letter command 'N' is retired per XDR clean-slate spec.
-    return JNI_FALSE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_cn_tefconsole_app_NativeBridge_nativeSetCalibrationPpm(JNIEnv*, jobject, jlong, jint)
-{
-    // Ghost single-letter command 'O' is retired per XDR clean-slate spec.
-    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

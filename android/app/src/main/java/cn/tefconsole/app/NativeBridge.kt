@@ -82,8 +82,6 @@ object NativeBridge {
     external fun nativeSetAntenna(handle: Long, value: Int): Boolean
     external fun nativeSetEqIms(handle: Long, eq: Boolean, ims: Boolean, nr: Boolean): Boolean
     external fun nativeSetSsbAgc(handle: Long, fast: Boolean): Boolean
-    external fun nativeSetNarrowPitch(handle: Long, hz: Int): Boolean
-    external fun nativeSetCalibrationPpm(handle: Long, ppm: Int): Boolean
     external fun nativeConfigureCw(handle: Long, toneHz: Double, wpm: Double): Boolean
     external fun nativeConfigureRtty(handle: Long, markHz: Double, spaceHz: Double, baud: Double, reverse: Boolean): Boolean
     external fun nativeConfigurePsk31(handle: Long, toneHz: Double, autoTone: Boolean, afc: Boolean, invert: Boolean): Boolean

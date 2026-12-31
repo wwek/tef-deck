@@ -145,6 +145,7 @@ private:
     bool synced_ims_ = false;
     bool synced_nr_ = false;
     bool synced_no_mute_tuning_ = false;
+    uint32_t synced_step_hz_ = 0;
     bool has_synced_remote_controls_ = false;
 
     // Connection hub state (Control plane: 0 = Serial/USB, 1 = XDR TCP, 2 = Audio-Only).

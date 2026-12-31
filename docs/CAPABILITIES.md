@@ -9,10 +9,10 @@
 | Tuning, Band, Demod, Bandwidth, AGC, Squelch | ✅ | ✅ | 🔒 Read-only (telemetry live) |
 | Signal S-Meter (`dBf` / `dBµV` 75 Ω / `dBm`), WAM, USN, Stereo | ✅ | ✅ | ✅ |
 | RDS (`PI / PS / RT / PTY / TP / TA / AF / RT+ / ECC / CT`) | ✅ | ✅ | ✅ |
-| Band Scan (`UB / U / UE`) | ✅ | ✅ | 🔒 Blocked |
-| V3 `@` Extensions (`@CAP`, `@MODE`, `@IQ`, `@FMSI`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
+| Band Scan (`U<f>=<lvl>`) | ✅ | ✅ | 🔒 Blocked |
+| V3 `@` Extensions (`@CAP`, `@MODE`, `@SIG`, `@OPT,fmsi`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
 | 48 kHz Audio Capture & Companion Network Audio | ✅ Local USB UAC | ✅ Local or HTTP Pull / RTP Push (`:5004`) | ✅ Local or HTTP Pull / RTP Push (`:5004`) |
-| Firmware Admin Commands (`WI/WF/NP/RI/...`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
+| Local Admin Commands (`@DIAG`, `@SYS`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
 
 ## Built-In Digital Decoders (10 Modes)
 
@@ -27,7 +27,7 @@
 | 7 | **WEFAX** | Mono AF (USB) | 60/120/240 LPM, IOC 576, grayscale image gallery |
 | 8 | **WSPR** | Mono AF (USB) | 4-FSK sync & convolutional decode, 2-minute UTC slot scheduler |
 | 9 | **FT8** | Mono AF (USB) | Vendored MIT `ft8_lib`, Costas sync, LDPC/CRC, 15 s UTC slots |
-| 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@IQ,lowif12,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
+| 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@SIG,if,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
 
 ## Recommended Receiver Parameters per Decoder (Serial & Audio-Only Mode)
 
@@ -35,7 +35,7 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 
 | Decoder | Recommended Demod | IF Bandwidth | De-Emphasis | Input Audio Level | Key Notes |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| **CW** | USB / CW | `500 Hz – 1.5 kHz` (`W200`–`W1500`) | Off | `-18 to -6 dBFS` | Match BFO pitch to CW tone (default `700 Hz`); slow/medium AGC |
+| **CW** | USB / CW | `500 Hz – 1.8 kHz` (`@BW,500`–`@BW,1800`) | Off | `-18 to -6 dBFS` | Match BFO pitch to CW tone (default `700 Hz`); slow/medium AGC |
 | **RTTY** | USB / RTTY | `500 Hz – 2.1 kHz` | Off | `-18 to -6 dBFS` | Default 170 Hz shift (`2125/2295 Hz`, 45.45 baud); toggle **Reverse** if garbled |
 | **PSK31** | USB / PSK | `1.5 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Keep **Auto tone** + **AFC** on; avoid audio clipping |
 | **WEFAX** | USB | `2.4 – 3.0 kHz` | Off | `-16 to -6 dBFS` | Tune dial **1.9 kHz below** carrier center; enable **Auto Slant** (`120 LPM` standard) |
@@ -44,7 +44,7 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 | **WSPR** | USB | `2.4 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Sync system clock (NTP ≤ 1 s); 2-minute even UTC slots auto-plot onto Offline Map |
 | **SSTV** | USB (HF) / FM (VHF) | `2.7 kHz` (HF) / `12–15 kHz` (VHF) | Off (HF) / Normal (VHF) | `-16 to -6 dBFS` | VIS header auto-selects Martin M1/M2 or Scottie S1/S2 |
 | **APRS** | NFM / FM | `12 – 17 kHz` | Off / Flat | `-16 to -6 dBFS` | `144.800` (EU/CN) / `144.390` (NA) / `144.640` (CN); disable squelch tail clipping |
-| **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
+| **DRM30** | `@SIG,if,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
 
 ### Dual-Plane Architecture (Control Plane × Data Plane) & 3-Tier Signal Modes
 

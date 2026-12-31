@@ -868,12 +868,6 @@ class TefSessionService : Service() {
     fun setSsbAgc(fast: Boolean): Boolean =
         withHandle(false) { h -> NativeBridge.nativeSetSsbAgc(h, fast) }
 
-    fun setNarrowPitch(hz: Int): Boolean =
-        withHandle(false) { h -> NativeBridge.nativeSetNarrowPitch(h, hz) }
-
-    fun setCalibrationPpm(ppm: Int): Boolean =
-        withHandle(false) { h -> NativeBridge.nativeSetCalibrationPpm(h, ppm) }
-
     fun configureCw(toneHz: Double, wpm: Double): Boolean =
         withHandle(false) { h -> NativeBridge.nativeConfigureCw(h, toneHz, wpm) }
 

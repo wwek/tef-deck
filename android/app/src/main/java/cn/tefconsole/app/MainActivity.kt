@@ -1205,6 +1205,23 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val isExtProto = snap.optString("protocol_mode", "") == "extended"
+                    val curFreqHz = snap.optInt("freq_hz", 0).let {
+                        if (it > 0) it else snap.optInt("freq_khz", 0) * 1000
+                    }
+                    if (ready && isExtProto && isExtendedFrequencyHz(curFreqHz)) {
+                        Text(
+                            "EXT",
+                            color = ConsoleColors.Warning,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConsoleColors.Inset)
+                                .border(1.dp, ConsoleColors.Warning.copy(alpha = 0.45f), CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
                     if (bwKhz > 0 && ready) {
                         Text(
                             "${bwKhz}k",
@@ -1460,7 +1477,9 @@ class MainActivity : ComponentActivity() {
         onStepUp: () -> Unit,
         onSeekUp: () -> Unit,
     ) {
-        val stepHz = ui.snapshot.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        val stepHz = ui.snapshot.optInt("step_hz", 0).let {
+            if (it > 0) it else ui.localStepHz.coerceAtLeast(1000)
+        }
         val stepText = when {
             stepHz == 8330 -> "8.33k"
             stepHz >= 1000 -> "${stepHz / 1000}k"
@@ -3650,6 +3669,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val protoMode = snap.optString("protocol_mode", "probing")
+                val isStdXdr = protoMode == "standard_xdr"
+                val isExtMode = protoMode == "extended"
+                val capDemods = snap.optString("cap_demods", "")
+                val capSsb = snap.optBoolean("cap_ssb", false)
+                val ssbAgcEnabled = controlsEnabled && !isStdXdr &&
+                    !(isExtMode && capDemods.isNotEmpty() && !capSsb)
                 SettingSection(stringResource(R.string.settings_processing)) {
                     Chip(
                         label = stringResource(R.string.settings_eq),
@@ -3657,7 +3683,7 @@ class MainActivity : ComponentActivity() {
                         enabled = controlsEnabled,
                         onClick = {
                             ui.eq = !ui.eq
-                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                            sessionService?.setEqIms(ui.eq, ui.ims, false)
                         },
                     )
                     Chip(
@@ -3666,34 +3692,27 @@ class MainActivity : ComponentActivity() {
                         enabled = controlsEnabled,
                         onClick = {
                             ui.ims = !ui.ims
-                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
-                        },
-                    )
-                    Chip(
-                        label = stringResource(R.string.settings_nr),
-                        selected = ui.nr,
-                        enabled = controlsEnabled,
-                        onClick = {
-                            ui.nr = !ui.nr
-                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                            sessionService?.setEqIms(ui.eq, ui.ims, false)
                         },
                     )
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_slow)}",
                         selected = ui.ssbAgc == 0,
-                        enabled = controlsEnabled,
+                        enabled = ssbAgcEnabled,
                         onClick = {
-                            ui.ssbAgc = 0
-                            sessionService?.setSsbAgc(false)
+                            if (sessionService?.setSsbAgc(false) == true) {
+                                ui.ssbAgc = 0
+                            }
                         },
                     )
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_fast)}",
                         selected = ui.ssbAgc != 0,
-                        enabled = controlsEnabled,
+                        enabled = ssbAgcEnabled,
                         onClick = {
-                            ui.ssbAgc = 1
-                            sessionService?.setSsbAgc(true)
+                            if (sessionService?.setSsbAgc(true) == true) {
+                                ui.ssbAgc = 1
+                            }
                         },
                     )
                 }
@@ -3900,6 +3919,18 @@ class MainActivity : ComponentActivity() {
         val rawMode = snap.optString("raw_mode", "off")
         val currentDemod = if (rawMode != "off") rawMode.lowercase(Locale.US)
         else snap.optString("demod_name", "WFM").lowercase(Locale.US)
+        val protoMode = snap.optString("protocol_mode", "probing")
+        val isStdXdr = protoMode == "standard_xdr"
+        val isExtMode = protoMode == "extended"
+        val capBands = snap.optString("cap_bands", "")
+        val capDemods = snap.optString("cap_demods", "")
+        val capAir = snap.optBoolean("cap_air", false)
+        val capOirt = snap.optBoolean("cap_oirt", false)
+        val capSsb = snap.optBoolean("cap_ssb", false)
+        val capSam = snap.optBoolean("cap_sam", false)
+        val capNfm = snap.optBoolean("cap_nfm", false)
+        val capDisc = snap.optBoolean("cap_disc_supported", false)
+        val capIq = snap.optBoolean("cap_iq_supported", false)
         DialogFrame(title = stringResource(R.string.mode_dialog_title), onDismiss = onDismiss) {
             Column(
                 modifier = Modifier
@@ -3909,11 +3940,22 @@ class MainActivity : ComponentActivity() {
             ) {
                 SettingSection(stringResource(R.string.mode_band)) {
                     listOf("FM", "LW", "MW", "SW", "OIRT", "AIR").forEach { band ->
+                        val bandExtOnly = band == "OIRT" || band == "AIR"
+                        val bandEnabled = when {
+                            isStdXdr && bandExtOnly -> false
+                            isExtMode && band == "AIR" && capBands.isNotEmpty() -> capAir
+                            isExtMode && band == "OIRT" && capBands.isNotEmpty() -> capOirt
+                            else -> true
+                        }
                         Chip(
                             label = band,
                             selected = currentBand == band,
+                            enabled = bandEnabled,
                             onClick = {
                                 sessionService?.setBandName(band)
+                                if (isExtMode && band != "AIR" && snap.optInt("step_hz", 0) > 0) {
+                                    sessionService?.setStepHz(0)
+                                }
                                 when (band) {
                                     "MW" -> {
                                         ui.localStepHz = 9000
@@ -3962,9 +4004,20 @@ class MainActivity : ComponentActivity() {
                 SettingSection(stringResource(R.string.mode_common)) {
                     listOf("wfm" to "WFM", "nfm" to "NFM", "am" to "AM", "sam" to "SAM", "usb" to "USB", "lsb" to "LSB")
                         .forEach { (key, label) ->
+                            val demodEnabled = when {
+                                isStdXdr -> key == "wfm" || key == "am"
+                                isExtMode && capDemods.isNotEmpty() -> when (key) {
+                                    "nfm" -> capNfm
+                                    "sam" -> capSam
+                                    "usb", "lsb" -> capSsb
+                                    else -> true
+                                }
+                                else -> true
+                            }
                             Chip(
                                 label = label,
                                 selected = currentDemod == key,
+                                enabled = demodEnabled,
                                 onClick = {
                                     sessionService?.setDemodName(key)
                                     onDismiss()
@@ -3973,11 +4026,24 @@ class MainActivity : ComponentActivity() {
                         }
                 }
                 SettingSection(stringResource(R.string.mode_data_raw)) {
+                    val demodTokens = capDemods
+                        .split('|')
+                        .map { it.trim().lowercase(Locale.US) }
+                        .filter { it.isNotEmpty() }
+                        .toSet()
                     listOf("cw" to "CW", "rtty" to "RTTY", "psk" to "PSK31", "disc" to "DISC", "iq" to "IQ")
                         .forEach { (key, label) ->
+                            val demodEnabled = when {
+                                isStdXdr -> false
+                                isExtMode && key == "disc" -> capDisc
+                                isExtMode && key == "iq" -> capIq
+                                isExtMode && demodTokens.isNotEmpty() -> demodTokens.contains(key)
+                                else -> true
+                            }
                             Chip(
                                 label = label,
                                 selected = currentDemod == key,
+                                enabled = demodEnabled,
                                 onClick = {
                                     sessionService?.setDemodName(key)
                                     onDismiss()
@@ -3994,6 +4060,7 @@ class MainActivity : ComponentActivity() {
         val currentStep = ui.snapshot.optInt("step_hz", 0).let {
             if (it > 0) it else ui.localStepHz
         }
+        val isExtProto = ui.snapshot.optString("protocol_mode", "") == "extended"
         DialogFrame(title = stringResource(R.string.step_dialog_title), onDismiss = onDismiss) {
             ChipFlow {
                 listOf(
@@ -4005,7 +4072,13 @@ class MainActivity : ComponentActivity() {
                         selected = currentStep == hz,
                         onClick = {
                             ui.localStepHz = hz
-                            sessionService?.setStepHz(hz)
+                            if (isExtProto) {
+                                if (hz == 1000 || hz == 8330 || hz == 8333) {
+                                    sessionService?.setStepHz(hz)
+                                } else if (ui.snapshot.optInt("step_hz", 0) > 0) {
+                                    sessionService?.setStepHz(0)
+                                }
+                            }
                             onDismiss()
                         },
                     )
@@ -4017,6 +4090,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FrequencyDialog(ui: ConsoleUiState, onDismiss: () -> Unit) {
         val band = ui.snapshot.optString("band_name", "FM")
+        val isExtProto = ui.snapshot.optString("protocol_mode", "") == "extended"
         DialogFrame(title = stringResource(R.string.frequency_dialog_title), onDismiss = onDismiss) {
             OutlinedTextField(
                 value = ui.freqText,
@@ -4059,7 +4133,7 @@ class MainActivity : ComponentActivity() {
                 AccentButton(
                     text = stringResource(R.string.action_tune_freq),
                     onClick = {
-                        val hz = parseFrequencyInputToHz(ui.freqText, band)
+                        val hz = parseFrequencyInputToHz(ui.freqText, band, isExtProto)
                         if (hz != null) {
                             sessionService?.tuneHz(hz)
                             onDismiss()
@@ -4134,7 +4208,9 @@ class MainActivity : ComponentActivity() {
         val stepHz = snap.optInt("step_hz", 0).let {
             if (it > 0) it else ui.localStepHz.coerceAtLeast(1000)
         }
-        sessionService?.tuneHz((freqHz + direction * stepHz).coerceAtLeast(1000))
+        val band = snap.optString("band_name", "FM")
+        val isExt = snap.optString("protocol_mode", "") == "extended"
+        sessionService?.tuneHz(computeSteppedFrequencyHz(freqHz, direction, stepHz, band, isExt))
     }
 
     private fun formatFrequency(snapshot: JSONObject): String {

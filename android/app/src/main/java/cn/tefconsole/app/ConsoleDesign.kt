@@ -447,22 +447,80 @@ fun normalizeDbfLevel(levelDbf: Double): Float {
  * Smart MHz/kHz frequency parser.
  * LW/MW always parse as kHz (including decimal kHz like 531.5).
  * FM/OIRT/AIR or other bands with decimals interpret as MHz; integer values as kHz.
+ * In extended mode, rejects dead zones (1..4 kHz, 32.767..45.999 MHz, >327.1 MHz).
+ * In standard XDR mode, clamps to the rated broadcast band bounds.
  */
-fun parseFrequencyInputToHz(raw: String, bandName: String): Int? {
+fun parseFrequencyInputToHz(raw: String, bandName: String, extended: Boolean = true): Int? {
     val clean = raw.trim()
     val value = clean.toDoubleOrNull() ?: return null
     if (!value.isFinite() || value <= 0.0) return null
     val upperBand = bandName.uppercase(Locale.US)
     val isKhzBand = upperBand == "LW" || upperBand == "MW"
     val isMhzBand = upperBand == "FM" || upperBand == "OIRT" || upperBand == "AIR"
-    val hz = if (isKhzBand) {
-        (value * 1_000.0).roundToInt()
+    val hzDouble = if (isKhzBand) {
+        value * 1_000.0
     } else if (clean.contains('.') || (isMhzBand && value < 500.0)) {
-        (value * 1_000_000.0).roundToInt()
+        value * 1_000_000.0
     } else {
-        (value * 1_000.0).roundToInt()
+        value * 1_000.0
     }
-    return hz.coerceIn(1_000, 327_100_000)
+    if (!hzDouble.isFinite() || hzDouble <= 0.0 || hzDouble > Int.MAX_VALUE.toDouble()) return null
+    val hz = hzDouble.roundToInt()
+    if (extended) {
+        if (hz < 5_000 || (hz in 32_766_001..45_999_999) || hz > 327_100_000) {
+            return null
+        }
+        return hz
+    }
+    return when (upperBand) {
+        "LW" -> hz.coerceIn(144_000, 519_000)
+        "MW" -> hz.coerceIn(520_000, 1_710_000)
+        "SW" -> hz.coerceIn(1_711_000, 27_000_000)
+        "OIRT" -> hz.coerceIn(65_000_000, 74_000_000)
+        "AIR" -> hz.coerceIn(108_000_000, 137_000_000)
+        else -> hz.coerceIn(64_000_000, 108_000_000)
+    }
+}
+
+fun isExtendedFrequencyHz(freqHz: Int): Boolean {
+    return freqHz in 1..143_999 ||
+        freqHz in 27_000_001..32_766_000 ||
+        freqHz in 46_000_000..63_999_999 ||
+        freqHz > 137_000_000
+}
+
+/**
+ * Step a frequency by direction * stepHz while skipping hardware dead zones
+ * in extended mode and clamping to rated broadcast band bounds in standard XDR mode.
+ */
+fun computeSteppedFrequencyHz(
+    freqHz: Int,
+    direction: Int,
+    stepHz: Int,
+    bandName: String,
+    extended: Boolean,
+): Int {
+    val safeStep = stepHz.coerceAtLeast(1)
+    val delta = direction.toLong() * safeStep.toLong()
+    val raw = (freqHz.toLong() + delta)
+    if (extended) {
+        return when {
+            raw < 5_000L -> 5_000
+            raw > 327_100_000L -> 327_100_000
+            raw in 32_766_001L..45_999_999L -> if (direction >= 0) 46_000_000 else 32_766_000
+            else -> raw.toInt()
+        }
+    }
+    val upperBand = bandName.uppercase(Locale.US)
+    val (lo, hi) = when (upperBand) {
+        "LW" -> 144_000L to 519_000L
+        "MW" -> 520_000L to 1_710_000L
+        "SW" -> 1_711_000L to 27_000_000L
+        "OIRT" -> 65_000_000L to 74_000_000L
+        "AIR" -> 108_000_000L to 137_000_000L
+        else -> 64_000_000L to 108_000_000L
+    }
+    return raw.coerceIn(lo, hi).toInt()
 }
 
 /**

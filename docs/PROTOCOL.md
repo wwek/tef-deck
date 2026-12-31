@@ -8,7 +8,7 @@ This document specifies the wire protocol implemented by TEF Deck's shared C++17
 
 ## 1. Transport & Authentication Layer
 
-All transports exchange newline-delimited ASCII lines (`\n`; trailing `\r` is stripped on receipt). To protect host and mobile clients against malformed or noisy peers, `parseLine()` enforces strict input bounds: lines containing `NUL` (`\0`) are dropped, lines over `2048` bytes are truncated to `Raw` events, token/field parsing is capped at `64` items, and the receive line accumulator clears if an unterminated stream exceeds `4096` bytes.
+All transports exchange newline-delimited ASCII lines (`\n`; trailing `\r` is stripped on receipt). To protect host and mobile clients against malformed or noisy peers, `parseLine()` enforces strict input bounds: lines containing `NUL` (`\0`) are dropped, standard non-`U` lines over `2048` bytes are truncated to `Raw` events, token/field parsing on non-`U` commands is capped at `64` items, and the receive line accumulator clears if an unterminated non-`U` stream exceeds `4096` bytes. For Layer A `U` spectrum sweep lines (`U<freq>=<level>,...`), a dedicated streaming comma parser allows up to `65536` bytes per line (`65536`-byte RX buffer limit) and `8192` points per line so full 206-point / 411-point FM sweeps and wide AM/SW/AIR sweeps never truncate.
 
 ### 1.1 USB CDC / Serial vs. XDR-GTK TCP
 
@@ -56,7 +56,7 @@ Key protocol behaviors implemented in `RadioController::tcpSessionLoop()`:
    - Parsed into `state.online_auth` and `state.online_guest` and displayed in the connection status pill.
 5. **RTT & Log Redaction**:
    - Initial RTT is measured on TCP connect (`connectRttMs()`) and refined using the `x` → `OK` handshake round-trip.
-   - Outbound sensitive lines are redacted before hitting the diagnostic log ring buffer: `NP,<pw>` → `NP,<redacted>`, `WF,<ssid>,<pw>` → `WF,<ssid>,<redacted>`, `@SYS,tcp,pass,<pw>` → `@SYS,tcp,pass,<redacted>`, and `@SYS,wifi,sta,<ssid>,<pw>` → `@SYS,wifi,sta,<ssid>,<redacted>`.
+   - Outbound sensitive lines are redacted before hitting the diagnostic log ring buffer: `NP,<pw>` → `NP,<redacted>`, `WF,<ssid>,<pw>` → `WF,<ssid>,<redacted>`, `@SYS,tcp,pass,<pw>` / `@SYS,tcp,password,<pw>` (plus `pwd`/`psk`/`secret` variants) → `<prefix>,<redacted>`, and `@SYS,wifi,sta,<ssid>,<pw>` → `@SYS,wifi,sta,<ssid>,<redacted>`.
 
 ---
 
@@ -102,9 +102,9 @@ Legend:
 | `B<0\|1\|2>` | TX / RX | Audio output (`0`=Auto stereo, `1`=Forced mono, `2`=MPX) | ✅ (`0..1`) | ✅ | ✅ | MPX (`2`) depends on firmware/hardware output path. |
 | `Q<sq>` | TX / RX | Squelch threshold | ✅ | ✅ | ✅ | Standard squelch level. |
 | `Z<ant>` | TX / RX | Antenna input (`0..3`) | ✅ | ✅ | ✅ | Multi-antenna switching where hardware supports it. |
-| `G<eq><ims>[<nr>]` | TX / RX | 2 or 3 binary digits: EQ, IMS, optional NR (`0`/`1`) | ✅ (`G<eq><ims>`) | ✅ | ✅ (`G<eq><ims>`) | Parser accepts both 2-digit standard `G01` and 3-digit `G011` with NR; `tef6686-esp32-idf` accepts 2-digit `G<eq><ims>`. |
+| `G<eq><ims>` | TX / RX | Strictly 2 binary digits: EQ and IMS (`0`/`1`) | ✅ (`G<eq><ims>`) | ✅ | ✅ (`G<eq><ims>`) | 3-digit `G<eq><ims><nr>`, `GDFU`, and `G?` are rejected. |
 | `V<db>` | TX / RX | Alignment offset (`0..36 dB`, rounded to 6 dB steps) | ✅ (`V0` ack) | 🟡 | ✅ | `V0` emits `Alignment`; non-zero emits `AlignmentValue`. |
-| `I<ms>` | TX / RX | Signal quality push interval (`31..1000 ms`) | ✅ (`I<ms>`) | 🟡 | ✅ | Note: values `1..30` map to `scan_sensitivity` (see §2.4). |
+| `I<ms>` | TX / RX | Signal quality push interval (`31..1000 ms`) | ✅ (`I<ms>`) | 🟡 | ✅ | Strictly `31..1000 ms`; legacy `I<1..30>` dual semantics are removed. |
 
 ### 2.4 Band Scan & Seek
 
@@ -117,12 +117,10 @@ Legend:
 | `Sf<code>` / `Sz<ant>` | TX | Scan filter code / scan antenna | ✅ | 🟡 | ✅ | Optional scan configuration wrappers. |
 | `S` / `Sm` | TX | Start single (`S`) or repeat (`Sm`) scan | ✅ | ✅ | ✅ | Blocked in Guest mode (`a1`). |
 | `<empty>` + `x` | TX | Stop active scan / seek | ✅ | ✅ | ✅ | `stopScan()` sends an empty line followed by `x` for cross-firmware compatibility. |
-| `UB` / `UE` | RX | Scan sweep begin / end markers | 🟡 | ✅ | ❌ | `UB` resets sweep points unless Max-Hold is enabled; for firmware that emits batched `U...` without `UB`/`UE`, non-repeat scans auto-clear `scan_active` after the `U...` line. |
-| `U<f>=<lvl>[,...]` | RX | Scan data points (`freq_khz=level_dbf`, comma-separated) | ✅ | ✅ | ✅ | Supports single-point and batched multi-point `U` lines; capped at `16384` points. |
+| `U<f>=<lvl>[,...]` | RX | Scan data points (`freq_khz=level_dbf`, comma-separated) | ✅ | ✅ | ✅ | Streaming parser up to `65536` bytes / `8192` points per line (`16384` total points); legacy `UB`/`UE` framing is retired and treated as `Raw`. |
 | `C1` / `C2` / `C0` | TX / RX | Seek down (`C1`), seek up (`C2`), seek done (`C0`) | ❌ | 🟡 | ✅ | Inbound `C1`/`C2` sets `seeking = true`; `C0` clears it. |
-| `H` / `H<0\|1>` | TX / RX | Auto-squelch query/toggle | ❌ | 🟡 | ✅ | Echoed to `auto_squelch_enabled`. |
-| `I<1..30>` | TX / RX | Scan sensitivity (`1..30`) | ❌ | 🟡 | ✅ | Disambiguated from quality interval (`31..1000 ms`) by numeric range. |
-| `J` / `J<0\|1>` | TX / RX | DX scan mode query/toggle | ❌ | 🟡 | ✅ | Echoed to `dx_scan_enabled`. |
+| `H` / `H<0\|1>` | TX / RX | Auto-squelch query/toggle | ❌ | 🟡 | ✅ | Echoed to `auto_squelch_enabled`; non-numeric arguments are treated as `Raw`. |
+| `J` / `J<0\|1>` | TX / RX | DX scan mode query/toggle | ❌ | 🟡 | ✅ | Echoed to `dx_scan_enabled`; non-numeric arguments are treated as `Raw`. |
 | `K<0..30>` | TX / RX | Scan hold time (`0..30`) | ❌ | 🟡 | ✅ | Echoed to `scan_hold`. |
 
 ### 2.5 Signal Quality Telemetry & RDS
@@ -140,7 +138,7 @@ All `@` commands belong to the orthogonal Layer B `@` namespace. Standard `xdrd`
 
 | Wire Token | Direction | Parameters / Format | Standard XDR-GTK / `xdrd` | FMDX / PE5PVB | Extended (`@CAP,proto=1`) | Notes |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| `@CAP` | TX / RX | 5-line `proto=1` segmented snapshot + `@CAP,END` | ❌ | ❌ | ✅ | Auto-sent once after `OK` (Owner only); `400 ms` timeout falls back to `Standard XDR`. |
+| `@CAP` | TX / RX | 5-line `proto=1` segmented snapshot + `@CAP,END` | ❌ | ❌ | ✅ | Auto-sent once after `OK` (Owner only); RTT-aware timeout (`max(400 ms, min(2*RTT + 150 ms, 3000 ms))` on TCP, `400 ms` on serial/USB) falls back to `Standard XDR`. |
 | `@INFO` | TX / RX | `band=,mode=,freq=,bw=,sig=,fmt=,draft=[,stage=]` | ❌ | ❌ | ✅ | Auto-sent once after `@CAP,END`; dynamic runtime snapshot (request-response only). |
 | `@BAND,<band>[,<hz>]` | TX / RX | `FM`, `LW`, `MW`, `SW`, `OIRT`, `AIR` | ❌ | ❌ | ✅ | Disambiguates `OIRT` vs `FM` and `AIR` vs extended `FM`. |
 | `@MODE,<demod>` | TX / RX | `wfm`, `am`, `usb`, `lsb`, `cw`, `rtty`, `psk`, `sam`, `nfm` | ❌ | ❌ | ✅ | Pure demod only (`@MODE,iq` / `@MODE,disc` retired and rejected as `Raw`). |
@@ -148,13 +146,13 @@ All `@` commands belong to the orthogonal Layer B `@` namespace. Standard `xdrd`
 | `@BW,<hz>` | TX / RX | Direct IF bandwidth in Hz (`0`=auto) | ❌ | ❌ | ✅ | `setBandwidthSmart()` sends `@BW,<hz>` in Extended mode and `W<hz>` in Standard XDR mode. |
 | `@SIG,<kind>[,...]` | TX / RX | `off` \| `disc,<profile>` \| `if[,<bw_khz>]` \| `iq,<zero_if\|offset6\|offset8\|offset12>[,<bw_khz>]` | ❌ | ❌ | ✅ | Sole unified baseband entry (`@IQ`, `@DISC`, `@FILTER` retired). Open `bw_khz` comes from `@CAP` `sig_bw`. RX echo uses `fmt=`, `fs=`, `center=`, `bw=`, `draft=`. |
 | `@DIAG` | TX / RX | Optional `LOCAL_ADMIN` diagnostics snapshot | ❌ | ❌ | ✅ | Replaces retired `V?`/`VQ` UI calls; disabled on XDR TCP (`is_tcp`). |
-| `@SYS,<domain>,<op>[,...]` | TX | Optional `LOCAL_ADMIN` USB admin | ❌ | ❌ | ✅ | `@SYS,tcp,pass,` and `@SYS,wifi,sta,` passwords are strictly redacted in logs. |
-| `@OPT,<key>[,<val>]` | TX / RX | Unified optional runtime parameter entry (not persisted to NVS; use `@SYS` for persistent settings): `step,<hz>` \| `mute_tune,<0\|1>` \| `ssb_agc,<slow\|fast>` \| `sam_side,<both\|usb\|lsb>` \| `polar,<0\|1\|mono>` \| `fmsi[,<0\|1>]` \| `decoder,<off\|cw\|rtty\|psk>[,<rtty_mode>,<rev>,<pitch>]`; echo `@OPT,<key>,<applied_val>`; async decoder text push `@OPT,decoder_text,<mode>,<text>` | ❌ | ❌ | ✅ | Single consolidated runtime option command (`polar` gated by `feat=polar`, `fmsi` gated by `feat=fmsi`, `decoder`/`decoder_text` gated by `feat=dec`); disabled in Standard XDR mode. |
+| `@SYS,<domain>,<op>[,...]` | TX | Optional `LOCAL_ADMIN` USB admin | ❌ | ❌ | ✅ | `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `pwd` / `psk` / `secret` and `@SYS,wifi,sta,` passwords are strictly redacted in logs. |
+| `@OPT,<key>[,<val>]` | TX / RX | Unified optional runtime parameter entry (not persisted to NVS; use `@SYS` for persistent settings): `step,<hz>` \| `mute_tune,<0\|1>` \| `ssb_agc,<slow\|fast>` \| `sam_side,<both\|usb\|lsb>` \| `polar,<0\|1\|mono>` \| `fmsi[,<0\|1>]` \| `decoder,<off\|cw\|rtty\|psk>[,<rtty_mode>,<rev>,<pitch>]`; echo `@OPT,<key>,<applied_val>`; async decoder text push `@OPT,decoder_text,<mode>,<text>` (case-insensitive key, control chars stripped) | ❌ | ❌ | ✅ | Single consolidated runtime option command (`polar` gated by `feat=polar`, `fmsi` gated by `feat=fmsi`, `decoder`/`decoder_text` gated by `feat=dec`); disabled in Standard XDR mode. `@OPT,step` is only sent for supported fine steps (`0`, `10`, `100`, `1000`, `8330`, `8333` Hz). |
 | `@ERR,<code>[,<detail>]` | RX | Extended error with optional 3rd token detail | ❌ | ❌ | ✅ | Preserved in `last_error_code` / `last_error_detail`; `@ERR,unknown` during probing enters Standard XDR mode immediately. |
 
 ### 2.7 Retired Layer C Commands
 
-The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` commands have been removed from `core/` with zero aliases. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` and `@SYS,wifi,sta,` as defense-in-depth for manual raw commands.
+The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` commands have been removed from `core/` with zero aliases. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `@SYS,tcp,set,pass,` (and `pwd`/`psk`/`secret`/`sta` variants) and `@SYS,wifi,sta,` / `@SYS,wifi,set,sta,` as defense-in-depth for manual raw commands.
 
 ---
 
@@ -163,12 +161,12 @@ The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`,
 ### 3.1 Auto-Discovery Flow
 
 1. On connect, `RadioController` sends standard Layer A `x` and waits for `OK`.
-2. Right after `OK` (Owner only; skipped for Guest `a1`), `RadioController` sets `protocol_mode = Probing` and sends `@CAP` once with a **`400 ms` timeout**.
+2. Right after `OK` (Owner only; skipped for Guest `a1`), `RadioController` sets `protocol_mode = Probing` and sends `@CAP` once with an RTT-aware timeout (`max(400 ms, min(2*RTT + 150 ms, 3000 ms))` on TCP; `400 ms` on serial/USB).
 3. If `@CAP,proto=1,...` through `@CAP,END` arrives:
    - Transitions to **`Extended`** (`"Ready · TEF6686 (Ext)"`).
    - Dynamically enables features from `bands`, `demod`, `feat`, `paths` (`af|disc|if|iq`), `disc`, `iq_modes` (`zero_if|offset6|offset8|offset12`), `sig_bw` (open positive integer kHz list), and `iq_draft` (`0|1`).
    - Automatically sends one-shot `@INFO` to sync runtime state.
-4. If `400 ms` elapses with no `@CAP` reply, or the peer returns `@ERR,unknown`:
+4. If the probe timeout elapses (`max(400 ms, min(2*RTT + 150 ms, 3000 ms))` on TCP; `400 ms` on serial/USB) with no `@CAP` reply, or the peer returns `@ERR,unknown`:
    - Transitions to **`Standard XDR`** (`"Ready · Standard XDR"`).
    - Tolerates double-newline `\n\n` on `S` frames (e.g. PE5PVB v3.0.0).
    - Falls back to `W` for bandwidth and `T` / `M0` / `M1` for tuning and band/mode selection.

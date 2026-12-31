@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the TEF668X Console desktop app (macOS / Linux) and run host tests.
+# Build the TEFDeck desktop app (macOS / Linux) and run host tests.
 #
 # Usage:
 #   scripts/build_desktop.sh [build_dir]

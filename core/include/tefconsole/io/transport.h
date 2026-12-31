@@ -25,6 +25,16 @@ public:
     virtual std::string lastError() const = 0;
 };
 
+struct WindowsSerialPortEntry {
+    std::string device_key; // Registry value name under HARDWARE\DEVICEMAP\SERIALCOMM
+    std::string port_name;  // Registry string value such as "COM13"
+};
+
+// Normalize, deduplicate, and prioritize Windows COM port entries (USB/UART first,
+// Bluetooth virtual SPP ports last, natural numeric order within each priority tier).
+std::vector<std::string> sortWindowsSerialPorts(
+    const std::vector<WindowsSerialPortEntry>& entries);
+
 std::vector<std::string> listSerialPorts();
 
 } // namespace tefconsole::io

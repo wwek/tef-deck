@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TEF668X Console</string>
+    <string name="app_name">TEFDeck</string>
 
     <string name="action_connect">Connect</string>
     <string name="action_connect_device">Connect device</string>

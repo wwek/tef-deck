@@ -1,7 +1,10 @@
 #include "tefconsole/io/serial_transport.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -9,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <winreg.h>
 #else
 #include <fcntl.h>
 #ifndef __ANDROID__
@@ -20,6 +24,116 @@
 #endif
 
 namespace tefconsole::io {
+
+namespace {
+
+std::string toLowerAscii(std::string text)
+{
+    for (char& ch : text) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return text;
+}
+
+std::string trimPortName(const std::string& raw)
+{
+    size_t start = 0;
+    while (start < raw.size() &&
+           (raw[start] == '\0' || std::isspace(static_cast<unsigned char>(raw[start])))) {
+        ++start;
+    }
+    size_t end = raw.size();
+    while (end > start &&
+           (raw[end - 1] == '\0' || std::isspace(static_cast<unsigned char>(raw[end - 1])))) {
+        --end;
+    }
+    return raw.substr(start, end - start);
+}
+
+int parseComNumber(const std::string& port_name)
+{
+    const std::string lo = toLowerAscii(port_name);
+    if (lo.rfind("com", 0) != 0 || lo.size() <= 3) {
+        return 1000000;
+    }
+    int num = 0;
+    for (size_t i = 3; i < lo.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(lo[i]))) {
+            return 1000000;
+        }
+        if (num > 100000) {
+            return 1000000;
+        }
+        num = num * 10 + (lo[i] - '0');
+    }
+    return num > 0 ? num : 1000000;
+}
+
+int windowsSerialPortTier(const std::string& device_key)
+{
+    const std::string lo = toLowerAscii(device_key);
+    if (lo.find("bth") != std::string::npos || lo.find("bluetooth") != std::string::npos) {
+        return 2;
+    }
+    if (lo.find("usb") != std::string::npos || lo.find("vcp") != std::string::npos ||
+        lo.find("silab") != std::string::npos || lo.find("ftdi") != std::string::npos ||
+        lo.find("ch34") != std::string::npos || lo.find("prolific") != std::string::npos ||
+        lo.find("cdc") != std::string::npos) {
+        return 0;
+    }
+    return 1;
+}
+
+} // namespace
+
+std::vector<std::string> sortWindowsSerialPorts(
+    const std::vector<WindowsSerialPortEntry>& entries)
+{
+    struct Candidate {
+        std::string port_name;
+        std::string lower_name;
+        int tier = 1;
+        int com_num = 1000000;
+    };
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(entries.size());
+    std::unordered_set<std::string> seen;
+
+    for (const auto& entry : entries) {
+        const std::string cleaned = trimPortName(entry.port_name);
+        if (cleaned.empty()) {
+            continue;
+        }
+        const std::string lower = toLowerAscii(cleaned);
+        if (!seen.insert(lower).second) {
+            continue;
+        }
+        Candidate c;
+        c.port_name = cleaned;
+        c.lower_name = lower;
+        c.tier = windowsSerialPortTier(entry.device_key);
+        c.com_num = parseComNumber(cleaned);
+        candidates.push_back(std::move(c));
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.tier != b.tier) {
+            return a.tier < b.tier;
+        }
+        if (a.com_num != b.com_num) {
+            return a.com_num < b.com_num;
+        }
+        return a.lower_name < b.lower_name;
+    });
+
+    std::vector<std::string> result;
+    result.reserve(candidates.size());
+    for (auto& c : candidates) {
+        result.push_back(std::move(c.port_name));
+    }
+    return result;
+}
 
 #ifdef _WIN32
 
@@ -137,18 +251,50 @@ int SerialTransport::write(const uint8_t* data, size_t len)
 
 std::vector<std::string> listSerialPorts()
 {
-    std::vector<std::string> ports;
-    for (int i = 1; i <= 32; ++i) {
-        std::string name = "COM" + std::to_string(i);
-        std::string device = "\\\\.\\" + name;
-        HANDLE h = CreateFileA(device.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                               OPEN_EXISTING, 0, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-            ports.push_back(name);
+    // Read active COM ports from the kernel registry map without calling CreateFile().
+    // Blindly opening COM ports hangs for tens of seconds on offline Bluetooth virtual
+    // SPP ports and can toggle DTR/RTS on attached USB microcontrollers.
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ,
+                      &hkey) != ERROR_SUCCESS) {
+        return {};
+    }
+
+    DWORD value_count = 0;
+    DWORD max_name_len = 0;
+    DWORD max_data_len = 0;
+    std::vector<WindowsSerialPortEntry> entries;
+    if (RegQueryInfoKeyA(hkey, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &value_count,
+                         &max_name_len, &max_data_len, nullptr, nullptr) == ERROR_SUCCESS &&
+        value_count > 0) {
+        const size_t name_cap = std::max<size_t>(static_cast<size_t>(max_name_len) + 2U, 260U);
+        const size_t data_cap = std::max<size_t>(static_cast<size_t>(max_data_len) + 2U, 260U);
+        std::vector<char> name_buf(name_cap, '\0');
+        std::vector<BYTE> data_buf(data_cap, 0);
+        entries.reserve(value_count);
+
+        for (DWORD i = 0; i < value_count; ++i) {
+            DWORD name_len = static_cast<DWORD>(name_buf.size() - 1U);
+            DWORD data_len = static_cast<DWORD>(data_buf.size() - 1U);
+            DWORD value_type = 0;
+            const LONG rc = RegEnumValueA(hkey, i, name_buf.data(), &name_len, nullptr,
+                                          &value_type, data_buf.data(), &data_len);
+            if (rc != ERROR_SUCCESS) {
+                continue;
+            }
+            if (value_type != REG_SZ && value_type != REG_EXPAND_SZ) {
+                continue;
+            }
+            name_buf[name_len] = '\0';
+            data_buf[data_len] = '\0';
+            const std::string device_key(name_buf.data(), name_len);
+            const std::string port_name(reinterpret_cast<const char*>(data_buf.data()), data_len);
+            entries.push_back({device_key, port_name});
         }
     }
-    return ports;
+
+    RegCloseKey(hkey);
+    return sortWindowsSerialPorts(entries);
 }
 
 #else

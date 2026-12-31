@@ -41,6 +41,10 @@ public:
     AudioEngine(const AudioEngine&) = delete;
     AudioEngine& operator=(const AudioEngine&) = delete;
 
+    // Enumerate capture and playback devices using a single audio context init.
+    // Thread-safe and stateless so UI callers can invoke it on a background worker.
+    static void listDevices(std::vector<AudioDeviceInfo>* inputs,
+                            std::vector<AudioDeviceInfo>* outputs);
     std::vector<AudioDeviceInfo> listInputDevices();
     std::vector<AudioDeviceInfo> listOutputDevices();
 

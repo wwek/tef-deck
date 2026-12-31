@@ -2865,20 +2865,22 @@ void testOperatingModePresets()
     using decode::DecoderMode;
 
     const auto& signals = signalPresets();
-    check(signals.size() == 8 && std::string(signals[0].label) == "WFM" &&
+    check(signals.size() == 9 && std::string(signals[0].label) == "WFM" &&
               std::string(signals[1].label) == "NFM" &&
               std::string(signals[2].label) == "AM" &&
               std::string(signals[3].label) == "SAM" &&
               std::string(signals[4].label) == "USB" &&
               std::string(signals[5].label) == "LSB" &&
-              std::string(signals[6].label) == "DISC" &&
-              std::string(signals[7].label) == "IQ",
-          "signal presets exclude flat data modes");
+              std::string(signals[6].label) == "CW" &&
+              std::string(signals[7].label) == "DISC" &&
+              std::string(signals[8].label) == "IQ",
+          "signal presets include CW and exclude RTTY/PSK31 flat modes");
     check(signalPresetIndex(protocol::RawMode::Off, protocol::Demod::USB) == 4 &&
-              signalPresetIndex(protocol::RawMode::DISC, protocol::Demod::WFM) == 6 &&
-              signalPresetIndex(protocol::RawMode::IQ, protocol::Demod::USB) == 7 &&
-              signalPresetIndex(protocol::RawMode::Off, protocol::Demod::CW) == -1,
-          "signal preset index maps raw/data modes");
+              signalPresetIndex(protocol::RawMode::Off, protocol::Demod::CW) == 6 &&
+              signalPresetIndex(protocol::RawMode::DISC, protocol::Demod::WFM) == 7 &&
+              signalPresetIndex(protocol::RawMode::IQ, protocol::Demod::USB) == 8 &&
+              signalPresetIndex(protocol::RawMode::Off, protocol::Demod::RTTY) == -1,
+          "signal preset index maps CW and raw/data modes");
 
     const auto* cw = findDecoderPreset(DecoderMode::CW);
     const auto* rtty = findDecoderPreset(DecoderMode::RTTY);
@@ -6470,6 +6472,163 @@ void testWindowsSerialPortSortingAndAudioEnum()
           "AudioEngine::listDevices returns capture and playback lists in one context init");
 }
 
+void testWinDualBoardQaRegressions()
+{
+    // Bug 4 (P2-F): bandwidth formatting and exact option matching.
+    check(protocol::formatBandwidthLabel(0) == "Auto" &&
+              protocol::formatBandwidthLabel(500) == "500 Hz" &&
+              protocol::formatBandwidthLabel(1800) == "1.8 kHz" &&
+              protocol::formatBandwidthLabel(2000) == "2 kHz" &&
+              protocol::formatBandwidthLabel(2400) == "2.4 kHz" &&
+              protocol::formatBandwidthLabel(3500) == "3.5 kHz" &&
+              protocol::formatBandwidthLabel(2350) == "2.35 kHz" &&
+              protocol::formatBandwidthLabel(72000) == "72 kHz",
+          "formatBandwidthLabel preserves fractional kHz without rounding 2400 to 2 kHz");
+    const auto am_opts = protocol::bandwidthOptionsForDemod(protocol::Demod::AM);
+    const auto sam_opts = protocol::bandwidthOptionsForDemod(protocol::Demod::SAM);
+    check(protocol::findBandwidthOptionIndex(am_opts, 2400) >= 0 &&
+              protocol::findBandwidthOptionIndex(sam_opts, 2000) == -1 &&
+              protocol::findBandwidthOptionIndex(sam_opts, 4000) >= 0,
+          "findBandwidthOptionIndex returns -1 instead of falling back to Default 4 kHz");
+
+    // Bug 3 (P2-6): band default step mapping.
+    check(engine::defaultStepHzForBand(protocol::Band::LW) == 9000U &&
+              engine::defaultStepHzForBand(protocol::Band::MW) == 9000U &&
+              engine::defaultStepHzForBand(protocol::Band::SW) == 5000U &&
+              engine::defaultStepHzForBand(protocol::Band::AIR) == 8330U &&
+              engine::defaultStepHzForBand(protocol::Band::FM) == 100000U &&
+              engine::defaultStepHzForBand(protocol::Band::OIRT) == 100000U,
+          "defaultStepHzForBand returns expected per-band step");
+
+    // Bug 5 (P2-8): dynamic raw signal label.
+    check(engine::formatRawSignalLabel(protocol::RawMode::IQ, protocol::SignalFormat::RealIf,
+                                         17000, 12, "if") == "IF 17 kHz" &&
+              engine::formatRawSignalLabel(protocol::RawMode::IQ, protocol::SignalFormat::RealIf,
+                                           0, 12, "if") == "IF 12 kHz" &&
+              engine::formatRawSignalLabel(protocol::RawMode::IQ, protocol::SignalFormat::ComplexIq,
+                                           40000, 0, "zero_if") == "IQ 40 kHz" &&
+              engine::formatRawSignalLabel(protocol::RawMode::DISC, protocol::SignalFormat::RealDisc,
+                                           28000, 0, "off") == "Disc 28 kHz" &&
+              engine::formatRawSignalLabel(protocol::RawMode::Off, protocol::SignalFormat::Unknown,
+                                           0, 0, "off") == "Disc / IF",
+          "formatRawSignalLabel reflects live sig mode and bandwidth instead of hardcoded 12 kHz");
+
+    // Bug 7 (P2-I): deterministic local audio input classification.
+    check(engine::classifyLocalInputDataPlane("Network Audio", protocol::TriState::Unknown) ==
+                  engine::DataPlane::None &&
+              engine::classifyLocalInputDataPlane("USB Microphone", protocol::TriState::False) ==
+                  engine::DataPlane::LocalSoundCard &&
+              engine::classifyLocalInputDataPlane("USB Microphone", protocol::TriState::Unknown) ==
+                  engine::DataPlane::LocalSoundCard &&
+              engine::classifyLocalInputDataPlane("TEF6686 USB Audio", protocol::TriState::Unknown) ==
+                  engine::DataPlane::UsbUac &&
+              engine::classifyLocalInputDataPlane("USB Audio Device", protocol::TriState::True) ==
+                  engine::DataPlane::UsbUac &&
+              engine::classifyLocalInputDataPlane("Realtek Line-In", protocol::TriState::True) ==
+                  engine::DataPlane::LocalSoundCard,
+          "classifyLocalInputDataPlane prevents false USB UAC badges on control-only boards");
+
+    // Bug 1 (P1-C), Bug 2 (P2-7), Bug 3 (P2-6), Bug 4 (P2-F), Bug 6 (P2-G), Bug 8 (P3-L):
+    // Full controller switch from COM12-like session to COM13-like session.
+    engine::RadioController controller;
+    // Bug 8: disconnected IQ request returns false instead of silently succeeding.
+    check(!controller.enterSigIf(12) && !controller.enterSigIq("zero_if", 40),
+          "enterSigIf/enterSigIq return false when disconnected");
+
+    auto com12 = std::make_shared<LoopbackTransport>();
+    controller.setSharedTransport(com12);
+    check(controller.connect("COM12", 115200), "connect COM12 mock");
+    com12->queueRx("OK");
+    com12->queueRx("@CAP,proto=1,fw=b903c00,board=esp32s3");
+    com12->queueRx("@CAP,rx,bands=FM|LW|MW|SW|AIR,demod=wfm|nfm|am|sam|usb|lsb|cw");
+    com12->queueRx("@CAP,sig,i2s=0,paths=af|if,sig_bw=12");
+    com12->queueRx("@CAP,END");
+    com12->queueRx("@INFO,band=SW,mode=nfm,freq=7050000,bw=2000,sig=off");
+    com12->queueRx("U7000=30,7050=65,7100=25");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.has_info && s.cap_cw && s.has_scan_peak && s.freq_khz == 7050U;
+          }),
+          "COM12 session populates SW/NFM/7050/BW2k/CW/scan peak");
+    auto s12 = controller.snapshot();
+    check(s12.cap_cw && s12.cap_has_i2s == protocol::TriState::False &&
+              s12.scan_points.size() == 3 && s12.bw_khz == 2,
+          "COM12 snapshot tracks cap_cw, i2s=0, scan points, and bw_khz");
+
+    // Bug 4: @BW,2400 survives rounded S-frame bw_khz=2, then clears on @MODE change.
+    com12->queueRx("@BW,2400");
+    com12->queueRx("Ss45,0,0,2");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.has_level && s.bw_khz == 2 && s.bandwidth_hz == 2400;
+          }),
+          "@BW,2400 preserved over rounded S-frame 2 kHz");
+    com12->queueRx("@MODE,usb");
+    com12->queueRx("Ss45,0,0,4");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.demod == protocol::Demod::USB && s.bandwidth_hz == 4000;
+          }),
+          "@MODE,usb clears stale 2400 Hz and adopts S-frame 4 kHz");
+
+    // Bug 3: AIR 8.33k resets when switching back to FM.
+    com12->queueRx("@BAND,AIR,121500000");
+    com12->queueRx("@OPT,step,8330");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.band == protocol::Band::AIR && s.step_hz == 8330U;
+          }),
+          "AIR band applies 8330 Hz step");
+    (void)com12->takeTx();
+    check(controller.setExtBand(protocol::Band::FM), "send @BAND,FM from AIR");
+    const std::string band_tx = com12->takeTx();
+    check(band_tx.find("@BAND,FM\n") != std::string::npos &&
+              band_tx.find("@OPT,step,0\n") != std::string::npos,
+          "leaving AIR emits @OPT,step,0 after @BAND,FM", band_tx);
+    com12->queueRx("@BAND,FM,87500000");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.band == protocol::Band::FM && s.step_hz == 0U && s.step_khz == 100U;
+          }),
+          "@BAND,FM clears AIR 8330 Hz step back to 100 kHz default");
+
+    // Bug 2: disconnect clears scan curve and peak.
+    controller.disconnect();
+    auto s_disc = controller.snapshot();
+    check(s_disc.scan_points.empty() && !s_disc.has_scan_peak,
+          "disconnect clears stale band scan points and peak");
+
+    // Bug 1 + Bug 6 (missing cw in @CAP): switch to COM13 without cw, verify zero COM12 carryover.
+    auto com13 = std::make_shared<LoopbackTransport>();
+    controller.setSharedTransport(com13);
+    check(controller.connect("COM13", 115200), "connect COM13 mock");
+    com13->queueRx("OK");
+    com13->queueRx("@CAP,proto=1,fw=auto-full,board=stm32f072");
+    com13->queueRx("@CAP,rx,bands=FM|LW|MW|SW,demod=wfm|nfm|am|sam|usb|lsb");
+    com13->queueRx("@CAP,sig,paths=af|if,sig_bw=17");
+    com13->queueRx("@CAP,END");
+    com13->queueRx("@INFO,band=FM,mode=wfm,freq=87500000,bw=72000,sig=off");
+    check(waitUntil([&]() {
+              auto s = controller.snapshot();
+              return s.has_info && s.band == protocol::Band::FM &&
+                     s.demod == protocol::Demod::WFM && s.freq_hz == 87500000U &&
+                     s.bandwidth_hz == 72000 && s.bw_khz == 72;
+          }),
+          "COM13 @INFO cleanly syncs FM/WFM/87.5MHz/72kHz with no COM12 carryover");
+    auto s13 = controller.snapshot();
+    check(!s13.cap_cw && s13.scan_points.empty() && !s13.has_scan_peak &&
+              s13.raw_mode == protocol::RawMode::Off &&
+              s13.cap_has_i2s == protocol::TriState::Unknown,
+          "COM13 snapshot has fresh cap_cw=false, empty scan, and reset i2s");
+
+    // Bug 5 + Bug 8: Extended mode emits @SIG,if,17 and formats as IF 17 kHz.
+    (void)com13->takeTx();
+    check(controller.enterSigIf(17), "enterSigIf(17) succeeds in Extended mode");
+    check(com13->takeTx().find("@SIG,if,17\n") != std::string::npos,
+          "enterSigIf(17) writes @SIG,if,17");
+    controller.disconnect();
+}
+
 } // namespace
 
 int main()
@@ -6521,6 +6680,7 @@ int main()
     testMalformedInputHardening();
     testReconnectStress();
     testWindowsSerialPortSortingAndAudioEnum();
+    testWinDualBoardQaRegressions();
 
     std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks
               << " passed\n";

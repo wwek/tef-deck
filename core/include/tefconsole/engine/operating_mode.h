@@ -81,5 +81,7 @@ int narrowPitchForDemod(protocol::Demod demod, int cw_tone_hz, int rtty_mark_hz,
 
 // AIR band 8.33 kHz channel spacing: firmware @OPT,step uses 8330 Hz.
 uint32_t airBandStepHz();
+// Default host UI tune step (in Hz) for each band.
+uint32_t defaultStepHzForBand(protocol::Band band);
 
 } // namespace tefconsole::engine

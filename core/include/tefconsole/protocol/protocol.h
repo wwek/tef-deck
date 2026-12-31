@@ -281,6 +281,10 @@ struct BandwidthOption {
 
 std::vector<BandwidthOption> bandwidthOptions(TunerMode mode);
 std::vector<BandwidthOption> bandwidthOptionsForDemod(Demod demod);
+// Format IF bandwidth in Hz cleanly (e.g. 500 -> "500 Hz", 2000 -> "2 kHz", 2400 -> "2.4 kHz").
+std::string formatBandwidthLabel(int bw_hz);
+// Return exact matching option index, or -1 if bw_hz is not listed.
+int findBandwidthOptionIndex(const std::vector<BandwidthOption>& options, int bw_hz);
 
 // Frequency helpers.
 uint32_t defaultFrequencyKhz(TunerMode mode);

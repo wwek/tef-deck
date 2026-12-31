@@ -1788,6 +1788,38 @@ std::vector<BandwidthOption> bandwidthOptionsForDemod(Demod demod)
     }
 }
 
+std::string formatBandwidthLabel(int bw_hz)
+{
+    if (bw_hz <= 0) {
+        return "Auto";
+    }
+    char buf[32];
+    if (bw_hz < 1000) {
+        std::snprintf(buf, sizeof(buf), "%d Hz", bw_hz);
+        return std::string(buf);
+    }
+    if (bw_hz % 1000 == 0) {
+        std::snprintf(buf, sizeof(buf), "%d kHz", bw_hz / 1000);
+        return std::string(buf);
+    }
+    if (bw_hz % 100 == 0) {
+        std::snprintf(buf, sizeof(buf), "%.1f kHz", static_cast<double>(bw_hz) / 1000.0);
+        return std::string(buf);
+    }
+    std::snprintf(buf, sizeof(buf), "%.2f kHz", static_cast<double>(bw_hz) / 1000.0);
+    return std::string(buf);
+}
+
+int findBandwidthOptionIndex(const std::vector<BandwidthOption>& options, int bw_hz)
+{
+    for (int i = 0; i < static_cast<int>(options.size()); ++i) {
+        if (options[static_cast<size_t>(i)].value == bw_hz) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 uint32_t defaultFrequencyKhz(TunerMode mode)
 {
     switch (mode) {

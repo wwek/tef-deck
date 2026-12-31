@@ -79,7 +79,7 @@ std::vector<QuickTunePreset> quickTunePresets(protocol::Band band);
 int narrowPitchForDemod(protocol::Demod demod, int cw_tone_hz, int rtty_mark_hz,
                         int rtty_space_hz, int psk_tone_hz);
 
-// AIR band 8.33 kHz channel spacing: firmware @STEP uses 8330 Hz.
+// AIR band 8.33 kHz channel spacing: firmware @CFG,step uses 8330 Hz.
 uint32_t airBandStepHz();
 
 } // namespace tefconsole::engine

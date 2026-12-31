@@ -2921,8 +2921,8 @@ void DesktopApp::drawHeroDeck()
         ImGui::EndDisabled();
         if (is_std_xdr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("%s",
-                              tr("Custom @STEP requires Extended @CAP firmware",
-                                 "自定义步进 @STEP 需要支持 @CAP 扩展协议的固件"));
+                              tr("Custom @CFG,step requires Extended @CAP firmware",
+                                 "自定义步进 @CFG,step 需要支持 @CAP 扩展协议的固件"));
         }
         ImGui::SameLine(0, 4);
         if (ImGui::Button("+", ImVec2(30, 26))) stepTune(1);

@@ -149,19 +149,14 @@ All `@` commands belong to the orthogonal Layer B `@` namespace. Standard `xdrd`
 | `@SIG,<kind>[,...]` | TX / RX | `off` \| `disc,<profile>` \| `if[,<bw_khz>]` \| `iq,<zero_if\|offset6\|offset8\|offset12>[,<bw_khz>]` | ❌ | ❌ | ✅ | Sole unified baseband entry (`@IQ`, `@DISC`, `@FILTER` retired). Open `bw_khz` comes from `@CAP` `sig_bw`. RX echo uses `fmt=`, `fs=`, `center=`, `bw=`, `draft=`. |
 | `@DIAG` | TX / RX | Optional `LOCAL_ADMIN` diagnostics snapshot | ❌ | ❌ | ✅ | Replaces retired `V?`/`VQ` UI calls; disabled on XDR TCP (`is_tcp`). |
 | `@SYS,<domain>,<op>[,...]` | TX | Optional `LOCAL_ADMIN` USB admin | ❌ | ❌ | ✅ | `@SYS,tcp,pass,` and `@SYS,wifi,sta,` passwords are strictly redacted in logs. |
-| `@STEP,<hz>` | TX / RX | Tuning step in Hz (e.g. `8330` for Airband) | ❌ | ❌ | ✅ | Disabled in Standard XDR mode. |
-| `@MUTE_TUNE,<0\|1>` | TX / RX | `1`=keep audio unmuted while tuning, `0`=mute | ❌ | ❌ | ✅ | Updates `no_mute_tuning`. |
-| `@SSB_AGC,<slow\|fast>` | TX / RX | SSB AGC speed (no `L0`/`L1` fallback in Standard XDR) | ❌ | ❌ | ✅ | Updates `ssb_agc_fast`. |
-| `@SAM_SIDE,<both\|usb\|lsb>` | TX / RX | Synchronous AM sideband selector | ❌ | ❌ | ✅ | Updates `sam_side`. |
-| `@POLAR,<0\|1\|mono>` | TX / RX | OIRT polar stereo (`0`=off, `1`=stereo, `mono`=mono) | ❌ | ❌ | ✅ | Gated by `@CAP` `feat=polar`. |
-| `@FMSI[,0\|1]` | TX / RX | Query or toggle FMSI | ❌ | ❌ | ✅ | Gated by `@CAP` `feat=fmsi`. |
+| `@CFG,<key>[,<val>]` | TX / RX | Unified optional parameter entry: `step,<hz>` \| `mute_tune,<0\|1>` \| `ssb_agc,<slow\|fast>` \| `sam_side,<both\|usb\|lsb>` \| `polar,<0\|1\|mono>` \| `fmsi[,<0\|1>]`; echo `@CFG,<key>,<applied_val>` | ❌ | ❌ | ✅ | Single consolidated config command (`polar` gated by `feat=polar`, `fmsi` gated by `feat=fmsi`); disabled in Standard XDR mode. |
 | `@DECODER,<mode>[,<rtty>,<rev>,<pitch>]` | TX / RX | Optional on-device decoder control | ❌ | ❌ | ✅ | Gated by `@CAP` `feat=dec`. |
 | `@DEC,<mode>,<text>` | RX | Optional on-device decoded text line | ❌ | ❌ | ✅ | Appended to `state.decoder_text`. |
 | `@ERR,<code>[,<detail>]` | RX | Extended error with optional 3rd token detail | ❌ | ❌ | ✅ | Preserved in `last_error_code` / `last_error_detail`; `@ERR,unknown` during probing enters Standard XDR mode immediately. |
 
 ### 2.7 Retired Layer C Commands
 
-The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` commands have been removed from `core/`. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` and `@SYS,wifi,sta,` as defense-in-depth for manual raw commands.
+The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` commands have been removed from `core/` with zero aliases. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` and `@SYS,wifi,sta,` as defense-in-depth for manual raw commands.
 
 ---
 

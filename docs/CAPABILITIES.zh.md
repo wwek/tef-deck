@@ -10,7 +10,7 @@
 | S 表（`dBf` / `dBµV` 75 Ω / `dBm`）、WAM、USN、立体声指示 | ✅ | ✅ | ✅ |
 | RDS（`PI / PS / RT / PTY / TP / TA / AF / RT+ / ECC / CT`） | ✅ | ✅ | ✅ |
 | 频段扫描（`UB / U / UE`） | ✅ | ✅ | 🔒 自动拦截 |
-| V3 `@` 扩展（`@CAP`、`@MODE`、`@IQ`、`@FMSI`） | ✅（取决于固件） | ✅（服务端透传时） | 🔒 只读 |
+| V3 `@` 扩展（`@CAP`、`@MODE`、`@SIG`、`@OPT,fmsi`） | ✅（取决于固件） | ✅（服务端透传时） | 🔒 只读 |
 | 48 kHz 音频采集与远程伴随网络音频 | ✅ 本地 USB UAC | ✅ 本地或 HTTP Pull / RTP Push（`:5004`） | ✅ 本地或 HTTP Pull / RTP Push（`:5004`） |
 | 固件底层管理指令（`WI/WF/NP/RI/...`） | ✅ | ⚠️ 仅限本地 USB | 🔒 自动拦截 |
 
@@ -27,7 +27,7 @@
 | 7 | **WEFAX** | 单声道音频（USB） | 60/120/240 LPM、IOC 576 灰度传真图库 |
 | 8 | **WSPR** | 单声道音频（USB） | 4-FSK 同步与卷积解码、2 分钟 UTC 偶数时隙调度 |
 | 9 | **FT8** | 单声道音频（USB） | 内置 MIT `ft8_lib`、Costas 同步、LDPC/CRC、15 秒 UTC 时隙 |
-| 10 | **DRM30** | **立体声 IQ / 12 kHz Low-IF**（`@IQ,lowif12,12`） | Mode B OFDM 前端、FAC、4/16-QAM SDC、16-QAM EEP/UEP MSC |
+| 10 | **DRM30** | **立体声 IQ / 12 kHz Low-IF**（`@SIG,if,12`） | Mode B OFDM 前端、FAC、4/16-QAM SDC、16-QAM EEP/UEP MSC |
 
 ## 各解码器推荐接收模式与带宽参数表（串口与纯音频模式通用）
 
@@ -44,7 +44,7 @@
 | **WSPR** | USB | `2.4 – 2.7 kHz` | 关 | `-20 至 -8 dBFS` | 需本机对时（误差 ≤ 1 秒）；2 分钟偶数 UTC 时隙自动打点至离线地图 |
 | **SSTV** | USB（短波）/ FM（VHF） | `2.7 kHz`（HF）/ `12–15 kHz`（VHF） | 关（HF）/ 正常（VHF） | `-16 至 -6 dBFS` | 自动检测 VIS 同步头识别 Martin M1/M2 与 Scottie S1/S2 |
 | **APRS** | NFM / FM | `12 – 17 kHz` | 关 / 平直 | `-16 至 -6 dBFS` | `144.640`（中国）/ `144.800`（欧）/ `144.390`（美）；适当调低静噪避免切头 |
-| **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / 立体声 IQ | 关 | `-18 至 -6 dBFS` | 需 48 kHz 立体声 IQ 或 12 kHz Low-IF 信号通路（普通单声道音频不可用） |
+| **DRM30** | `@SIG,if,12` | `12 kHz Low-IF` / 立体声 IQ | 关 | `-18 至 -6 dBFS` | 需 48 kHz 立体声 IQ 或 12 kHz Low-IF 信号通路（普通单声道音频不可用） |
 
 ### 「控制面 × 数据面」双平面架构与 3 档信号形态
 

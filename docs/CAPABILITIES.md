@@ -10,7 +10,7 @@
 | Signal S-Meter (`dBf` / `dBµV` 75 Ω / `dBm`), WAM, USN, Stereo | ✅ | ✅ | ✅ |
 | RDS (`PI / PS / RT / PTY / TP / TA / AF / RT+ / ECC / CT`) | ✅ | ✅ | ✅ |
 | Band Scan (`UB / U / UE`) | ✅ | ✅ | 🔒 Blocked |
-| V3 `@` Extensions (`@CAP`, `@MODE`, `@IQ`, `@FMSI`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
+| V3 `@` Extensions (`@CAP`, `@MODE`, `@SIG`, `@OPT,fmsi`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
 | 48 kHz Audio Capture & Companion Network Audio | ✅ Local USB UAC | ✅ Local or HTTP Pull / RTP Push (`:5004`) | ✅ Local or HTTP Pull / RTP Push (`:5004`) |
 | Firmware Admin Commands (`WI/WF/NP/RI/...`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
 
@@ -27,7 +27,7 @@
 | 7 | **WEFAX** | Mono AF (USB) | 60/120/240 LPM, IOC 576, grayscale image gallery |
 | 8 | **WSPR** | Mono AF (USB) | 4-FSK sync & convolutional decode, 2-minute UTC slot scheduler |
 | 9 | **FT8** | Mono AF (USB) | Vendored MIT `ft8_lib`, Costas sync, LDPC/CRC, 15 s UTC slots |
-| 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@IQ,lowif12,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
+| 10 | **DRM30** | **Stereo IQ / 12 kHz Low-IF** (`@SIG,if,12`) | Mode B OFDM front-end, FAC, 4/16-QAM SDC, 16-QAM EEP/UEP MSC |
 
 ## Recommended Receiver Parameters per Decoder (Serial & Audio-Only Mode)
 
@@ -44,7 +44,7 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 | **WSPR** | USB | `2.4 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Sync system clock (NTP ≤ 1 s); 2-minute even UTC slots auto-plot onto Offline Map |
 | **SSTV** | USB (HF) / FM (VHF) | `2.7 kHz` (HF) / `12–15 kHz` (VHF) | Off (HF) / Normal (VHF) | `-16 to -6 dBFS` | VIS header auto-selects Martin M1/M2 or Scottie S1/S2 |
 | **APRS** | NFM / FM | `12 – 17 kHz` | Off / Flat | `-16 to -6 dBFS` | `144.800` (EU/CN) / `144.390` (NA) / `144.640` (CN); disable squelch tail clipping |
-| **DRM30** | `@IQ,lowif12,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
+| **DRM30** | `@SIG,if,12` | `12 kHz Low-IF` / Stereo IQ | Off | `-18 to -6 dBFS` | Requires stereo 48 kHz IQ or 12 kHz Low-IF feed (not plain mono audio) |
 
 ### Dual-Plane Architecture (Control Plane × Data Plane) & 3-Tier Signal Modes
 

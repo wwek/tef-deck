@@ -8,14 +8,10 @@
 
 namespace tefconsole::protocol {
 
-// Legacy M<mode> selector used by FMDX / reference web consoles.
+// Layer A M<mode> selector strictly supports M0 (FM) and M1 (AM).
 enum class TunerMode : int {
     FM = 0,
     AM = 1,
-    USB = 2,
-    LSB = 3,
-    NFM = 4,
-    SAM = 5,
 };
 
 // Full FMDX/XDR + V3 demod modes (@MODE / @CAP named modes).
@@ -238,7 +234,6 @@ std::string commandScanStart(bool repeat);
 std::string commandScanStop();
 std::string commandSeek(int direction);
 std::string commandAutoSquelch(std::optional<bool> enabled = std::nullopt);
-std::string commandScanSensitivity(int sensitivity);
 std::string commandDxScan(std::optional<bool> enabled = std::nullopt);
 std::string commandScanHold(int hold);
 std::string commandScanFilter(int filter_code);

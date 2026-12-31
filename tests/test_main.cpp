@@ -179,8 +179,7 @@ void testProtocolEncoding()
 {
     using namespace protocol;
     check(commandMode(TunerMode::FM) == "M0", "encode M0");
-    check(commandMode(TunerMode::AM) == "M1" && commandMode(TunerMode::SAM) == "M1",
-          "encode M1 (M2..M5 retired)");
+    check(commandMode(TunerMode::AM) == "M1", "encode M1 (M2..M5 retired)");
     check(commandTune(87500) == "T87500", "encode tune");
     check(commandTune(7000, 42) == "T7000,42", "encode tune with fine");
     check(commandBandwidth(2700) == "W2700", "encode bandwidth");
@@ -204,7 +203,6 @@ void testProtocolEncoding()
     check(commandSeek(1) == "C1" && commandSeek(2) == "C2", "encode seek C1/C2");
     check(commandAutoSquelch() == "H" && commandAutoSquelch(true) == "H1" &&
               commandAutoSquelch(false) == "H0", "encode auto squelch H");
-    check(commandScanSensitivity(12).empty(), "I<1..30> dual semantics removed");
     check(commandQualityInterval(200) == "I200", "encode quality interval I200");
     check(commandDxScan(true) == "J1" && commandDxScan() == "J", "encode dx scan J");
     check(commandScanHold(5) == "K5", "encode scan hold K");
@@ -301,7 +299,7 @@ void testProtocolParsing()
           "reject 3-digit G, GDFU, and G?");
 
     ev = parseLine("UB");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ScanBegin, "parse UB");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "retired UB rejected as Raw");
 
     ev = parseLine("U87000=12.34");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ScanPoint &&
@@ -312,7 +310,55 @@ void testProtocolParsing()
               ev[0].freq_khz == 87000 && ev[1].freq_khz == 87100, "parse comma scan pass");
 
     ev = parseLine("UE");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ScanEnd, "parse UE");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "retired UE rejected as Raw");
+
+    // P0-2 regression: full 206-point (100 kHz) and 411-point (50 kHz) FM U sweep lines.
+    {
+        std::string u206 = "U";
+        for (uint32_t f = 87500; f <= 108000; f += 100) {
+            if (f > 87500) u206.push_back(',');
+            u206 += std::to_string(f) + "=23.5";
+        }
+        auto pts206 = parseLine(u206);
+        check(pts206.size() == 206 && pts206.front().type == WireEvent::Type::ScanPoint &&
+                  pts206.front().freq_khz == 87500 && pts206.back().freq_khz == 108000,
+              "P0-2 parse full 206-point FM U sweep line");
+
+        std::string u411 = "U";
+        for (uint32_t f = 87500; f <= 108000; f += 50) {
+            if (f > 87500) u411.push_back(',');
+            u411 += std::to_string(f) + "=18.2";
+        }
+        auto pts411 = parseLine(u411);
+        check(pts411.size() == 411 && pts411.front().type == WireEvent::Type::ScanPoint &&
+                  pts411.front().freq_khz == 87500 && pts411.back().freq_khz == 108000,
+              "P0-2 parse full 411-point FM U sweep line");
+    }
+
+    // P1-12 regressions: X trailing junk, H/J/F non-numeric, decoder_text case/control chars.
+    ev = parseLine("Xjunk");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "P1-12 reject X with trailing junk as Raw");
+    ev = parseLine("Habc");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "P1-12 reject non-numeric H as Raw");
+    ev = parseLine("Jabc");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "P1-12 reject non-numeric J as Raw");
+    ev = parseLine("Fabc");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "P1-12 reject non-numeric F as Raw");
+    ev = parseLine("@OPT,DECODER,cw,0,0,700");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoder && ev[0].text == "cw",
+          "P1-12 @OPT,decoder key is case-insensitive");
+    ev = parseLine(std::string("@OPT,DECODER_TEXT,cw,HI\x07\x1b""THERE"));
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
+              ev[0].text == "cw" && ev[0].text2 == "HITHERE",
+          "P1-12 @OPT,decoder_text case-insensitive and strips control chars");
+    check(minFreqHz(Band::AIR, true) == 108000000U,
+          "P1-12 AIR extended minFreqHz is 108 MHz");
+    check(classifyFrequencyHz(108000000U, Band::FM).suggested_band == Band::FM,
+          "P1-12 108.000 MHz stays FM when current_band is FM");
 
     ev = parseLine("C0");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::SeekDone, "parse C0");
@@ -2674,9 +2720,9 @@ void testModeContext()
     const auto psk_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::PSK);
     const auto lsb_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::LSB);
     const auto sam_bw = protocol::bandwidthOptionsForDemod(protocol::Demod::SAM);
-    check(usb_bw.size() == 5 && usb_bw[1].value == 200 &&
-              cw_bw.size() == 5 && rtty_bw.size() == 5 && psk_bw.size() == 5 &&
-              lsb_bw.size() == 5 && sam_bw.size() == 5 &&
+    check(usb_bw.size() == 7 && usb_bw[1].value == 500 &&
+              cw_bw.size() == 7 && rtty_bw.size() == 7 && psk_bw.size() == 7 &&
+              lsb_bw.size() == 7 && sam_bw.size() == 5 &&
               protocol::bandwidthOptionsForDemod(protocol::Demod::WFM).size() > 5 &&
               protocol::bandwidthOptionsForDemod(protocol::Demod::AM).size() == 15,
           "bandwidth lists per demod");
@@ -3185,11 +3231,7 @@ void testScanInteractions()
     controller.startScan(87000, 87300, 100, 0, false);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     raw->takeTx();
-    raw->queueRx("UB");
-    raw->queueRx("U87000=10.5");
-    raw->queueRx("U87100=25.0");
-    raw->queueRx("U87200=15.0");
-    raw->queueRx("UE");
+    raw->queueRx("U87000=10.5,87100=25.0,87200=15.0");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     auto snap = controller.snapshot();
     check(snap.scan_points.size() == 3 && !snap.scan_active &&
@@ -3203,11 +3245,7 @@ void testScanInteractions()
     controller.startScan(87000, 87300, 100, 0, false);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     raw->takeTx();
-    raw->queueRx("UB");
-    raw->queueRx("U87000=15.0");
-    raw->queueRx("U87100=5.0");
-    raw->queueRx("U87300=30.0");
-    raw->queueRx("UE");
+    raw->queueRx("U87000=15.0,87100=5.0,87300=30.0");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     snap = controller.snapshot();
     bool merged_ok = snap.scan_points.size() == 4;
@@ -3244,10 +3282,7 @@ void testControllerLoopback()
     raw->queueRx("M0");
     raw->queueRx("Ss-12.3,15,20,236");
     raw->queueRx("P1A2B");
-    raw->queueRx("UB");
-    raw->queueRx("U87000=12.3");
-    raw->queueRx("U87100=45.6");
-    raw->queueRx("UE");
+    raw->queueRx("U87000=12.3,87100=45.6");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     check(raw->takeTx() == "@CAP\n", "controller auto-requests @CAP after OK");
     auto basic = controller.snapshot();
@@ -3416,14 +3451,22 @@ void testMalformedInputHardening()
               ev[0].text.size() <= 128,
           "oversized line returns bounded Raw event");
 
-    // Huge token/field counts are capped.
+    // Oversized U sweep lines (>64 KB) remain bounded while 2000-point sweeps parse cleanly.
     std::string many_commas = "U";
     for (int i = 0; i < 2000; ++i) {
-        many_commas += ",1=2";
+        if (i > 0) many_commas.push_back(',');
+        many_commas += "1=2";
     }
     ev = parseLine(many_commas);
-    check(ev.size() <= 64, "comma pass token count capped",
+    check(ev.size() == 2000 && ev[0].type == WireEvent::Type::ScanPoint,
+          "2000-point U sweep line parses without 64-token truncation",
           "events=" + std::to_string(ev.size()));
+    std::string huge_u = "U";
+    huge_u.append(70000, '9');
+    ev = parseLine(huge_u);
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw &&
+              ev[0].text.size() <= 128,
+          "oversized >64KB U sweep line returns bounded Raw event");
     std::string cap_line = "@CAP";
     for (int i = 0; i < 120; ++i) {
         cap_line += ",k" + std::to_string(i) + "=v";
@@ -3873,7 +3916,13 @@ private:
                     }
                 } else if (line == "@CAP") {
                     if (mode_ != Mode::StandardXdrNoCap) {
-                        (void)sendStr(fd, "@CAP,version=3.0.0,chip_model=TEF6686,air=1,ssb=1\n");
+                        (void)sendStr(
+                            fd,
+                            "@CAP,proto=1,fw=3.0.0,board=mock,chip=TEF6686,patch=205,rtc=none\n"
+                            "@CAP,rx,bands=fm|lw|mw|sw|air,demod=wfm|am|usb|lsb,am_flt=14,fm_flt=5\n"
+                            "@CAP,sig,i2s=1,fs=48000,paths=af\n"
+                            "@CAP,net,http_port=0\n"
+                            "@CAP,END\n");
                     }
                 } else if (line == "X") {
                     saw_x_.store(true);
@@ -5465,26 +5514,95 @@ void testDualPlaneSignalRoutingAndPresets()
         check(controller.connect("loop", 115200), "i2s @CAP test connects");
         raw->queueRx("OK");
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        // Omitted i2s field (e.g. PE5PVB / xdrd / legacy firmware) -> Unknown.
-        raw->queueRx("@CAP,version=3.1,chip_model=TEF6686,iq_supported=1");
+        // Omitted i2s field (e.g. third-party firmware) -> Unknown.
+        raw->queueRx("@CAP,proto=1,fw=3.1,board=test,chip=TEF6686");
+        raw->queueRx("@CAP,sig,fs=48000,paths=af|iq");
+        raw->queueRx("@CAP,END");
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         auto st = controller.snapshot();
         check(st.has_capabilities && st.cap_has_i2s == protocol::TriState::Unknown,
               "@CAP omitting i2s parses as TriState::Unknown");
 
         // Explicit i2s=0 (e.g. DP-666 without digital audio) -> False.
-        raw->queueRx("@CAP,version=3.2,chip_model=TEF6686,i2s=0,disc_supported=1");
+        raw->queueRx("@CAP,proto=1,fw=3.2,board=test,chip=TEF6686");
+        raw->queueRx("@CAP,sig,i2s=0,fs=48000,paths=af|disc");
+        raw->queueRx("@CAP,END");
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         st = controller.snapshot();
         check(st.cap_has_i2s == protocol::TriState::False && st.cap_disc_supported,
               "@CAP i2s=0 parses as TriState::False");
 
         // Explicit i2s=1 -> True.
-        raw->queueRx("@CAP,version=3.2,chip_model=TEF6686,i2s=1,iq_supported=1");
+        raw->queueRx("@CAP,proto=1,fw=3.2,board=test,chip=TEF6686");
+        raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|iq");
+        raw->queueRx("@CAP,END");
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         st = controller.snapshot();
         check(st.cap_has_i2s == protocol::TriState::True && st.cap_iq_supported,
               "@CAP i2s=1 parses as TriState::True");
+
+        // P1-3 regression: @MODE / M echoes reset sig_format and @SIG metadata.
+        raw->queueRx("@SIG,if,12,fmt=real_if,fs=48000,center=12000,bw=12000,draft=0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        st = controller.snapshot();
+        check(st.raw_mode == protocol::RawMode::IQ &&
+                  st.sig_format == protocol::SignalFormat::RealIf,
+              "P1-3 setup active @SIG,if state");
+
+        // P1-10 regression: @BAND / @TUNE emit @SIG,off before tuning while @SIG is active.
+        raw->takeTx();
+        check(controller.setExtBand(protocol::Band::MW), "P1-10 setExtBand succeeds");
+        check(raw->takeTx() == "@SIG,off\n@BAND,MW\n",
+              "P1-10 @BAND sends @SIG,off before switching while @SIG active");
+        check(controller.setExtTuneHz(7000000U), "P1-10 setExtTuneHz succeeds");
+        check(raw->takeTx() == "@SIG,off\n@TUNE,7000000\n",
+              "P1-10 @TUNE sends @SIG,off before tuning while @SIG active");
+
+        raw->queueRx("@MODE,usb");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        st = controller.snapshot();
+        check(st.raw_mode == protocol::RawMode::Off &&
+                  st.sig_format == protocol::SignalFormat::RealAf &&
+                  st.iq_mode == "off" &&
+                  st.disc_profile == protocol::DiscProfile::Off &&
+                  st.iq_offset_hz == 0 && st.iq_bw_khz == 0,
+              "P1-3 @MODE echo resets sig_format and @SIG metadata");
+
+        raw->queueRx("@SIG,disc,fm28,fmt=real_disc,fs=48000,center=0,bw=28000,draft=0");
+        raw->queueRx("M0");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        st = controller.snapshot();
+        check(st.raw_mode == protocol::RawMode::Off &&
+                  st.sig_format == protocol::SignalFormat::RealAf &&
+                  st.iq_mode == "off" &&
+                  st.disc_profile == protocol::DiscProfile::Off &&
+                  st.iq_offset_hz == 0 && st.iq_bw_khz == 0,
+              "P1-3 M echo resets sig_format and @SIG metadata");
+
+        // P1-8 regression: @SYS,tcp,password and other credential variants are redacted.
+        controller.clearLogs();
+        check(controller.sendRaw("@SYS,tcp,password,TopSecretPw99"),
+              "P1-8 sendRaw @SYS,tcp,password");
+        check(controller.sendRaw("@SYS,tcp,pwd,AnotherSecret"),
+              "P1-8 sendRaw @SYS,tcp,pwd");
+        check(controller.sendRaw("@SYS,wifi,sta,MySsid,WifiSecret123"),
+              "P1-8 sendRaw @SYS,wifi,sta");
+        bool sys_leaked = false;
+        for (const auto& entry : controller.logs()) {
+            if (entry.text.find("TopSecretPw99") != std::string::npos ||
+                entry.text.find("AnotherSecret") != std::string::npos ||
+                entry.text.find("WifiSecret123") != std::string::npos) {
+                sys_leaked = true;
+            }
+        }
+        check(!sys_leaked, "P1-8 @SYS credential variants strictly redacted in logs");
+
+        // P1-9 regression: unsupported @OPT,step values (9000/5000) are not emitted.
+        raw->takeTx();
+        check(!controller.setExtStep(9000U) && !controller.setExtStep(5000U),
+              "P1-9 rejects invalid @OPT,step 9000/5000");
+        check(raw->takeTx().empty(), "P1-9 nothing transmitted for invalid @OPT,step");
+
         controller.disconnect();
     }
 

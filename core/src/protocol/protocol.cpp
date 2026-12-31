@@ -28,11 +28,37 @@ std::string trim(const std::string& s)
 // these limits; oversized or hyper-fragmented lines are rejected/skipped so
 // a noisy or misbehaving device cannot exhaust host memory.
 constexpr size_t kMaxLineLength = 2048;
+constexpr size_t kMaxScanLineLength = 65536;
+constexpr size_t kMaxScanPointsPerLine = 8192;
 constexpr size_t kMaxTokens = 64;
 constexpr size_t kMaxExtFields = 64;
 constexpr size_t kMaxFieldKey = 48;
 constexpr size_t kMaxFieldValue = 256;
 constexpr size_t kMaxExtText = 1024;
+
+std::string stripControlChars(const std::string& input)
+{
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char ch : input) {
+        if (ch >= 0x01U && ch <= 0x1FU) {
+            continue;
+        }
+        out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
+bool isScanSweepLine(const std::string& raw_line)
+{
+    for (unsigned char ch : raw_line) {
+        if (std::isspace(ch)) {
+            continue;
+        }
+        return ch == 'U';
+    }
+    return false;
+}
 
 std::vector<std::string> split(const std::string& s, char delimiter)
 {
@@ -179,10 +205,6 @@ const char* modeName(TunerMode mode)
     switch (mode) {
     case TunerMode::FM: return "FM";
     case TunerMode::AM: return "AM";
-    case TunerMode::USB: return "USB";
-    case TunerMode::LSB: return "LSB";
-    case TunerMode::NFM: return "NFM";
-    case TunerMode::SAM: return "SAM";
     default: return "?";
     }
 }
@@ -483,8 +505,8 @@ bool parseDiscProfile(const std::string& name, DiscProfile* out)
 
 std::string commandMode(TunerMode mode)
 {
-    // Layer A strictly emits M0 (FM) or M1 (AM); M2..M5 are retired per spec.
-    const int code = (mode == TunerMode::FM || mode == TunerMode::NFM) ? 0 : 1;
+    // Layer A strictly emits M0 (FM) or M1 (AM).
+    const int code = (mode == TunerMode::FM) ? 0 : 1;
     return "M" + std::to_string(code);
 }
 
@@ -592,12 +614,6 @@ std::string commandAutoSquelch(std::optional<bool> enabled)
         return "H";
     }
     return std::string("H") + (*enabled ? "1" : "0");
-}
-
-std::string commandScanSensitivity(int /*sensitivity*/)
-{
-    // I<1..30> dual semantics removed per Layer A spec (I is strictly 31..1000 ms).
-    return {};
 }
 
 std::string commandDxScan(std::optional<bool> enabled)
@@ -1120,7 +1136,11 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         //   @OPT,decoder,<off|cw|rtty|psk>[,<rtty_mode>,<reverse>,<pitch_hz>]
         //   @OPT,decoder_text,<mode>,<text>
         //   @OPT,<key>[,<applied_val>]
-        if (tokens.size() >= 2 && tokens[1] == "decoder") {
+        std::string opt_key_lower = tokens.size() >= 2 ? tokens[1] : std::string();
+        for (char& ch : opt_key_lower) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (tokens.size() >= 2 && opt_key_lower == "decoder") {
             ev.type = WireEvent::Type::ExtDecoder;
             if (tokens.size() >= 3 && !tokens[2].empty()) {
                 ev.text = clampText(tokens[2], kMaxFieldValue);
@@ -1134,18 +1154,18 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             events.push_back(std::move(ev));
             return events;
         }
-        if (tokens.size() >= 2 && tokens[1] == "decoder_text") {
+        if (tokens.size() >= 2 && opt_key_lower == "decoder_text") {
             ev.type = WireEvent::Type::ExtDecoderText;
             const size_t first = line.find(',');
             const size_t second = first == std::string::npos ? std::string::npos : line.find(',', first + 1);
             const size_t third = second == std::string::npos ? std::string::npos : line.find(',', second + 1);
             if (second != std::string::npos) {
                 ev.text = third == std::string::npos
-                              ? clampText(line.substr(second + 1), kMaxExtText)
-                              : clampText(line.substr(second + 1, third - second - 1), kMaxExtText);
+                              ? clampText(stripControlChars(line.substr(second + 1)), kMaxExtText)
+                              : clampText(stripControlChars(line.substr(second + 1, third - second - 1)), kMaxExtText);
                 ev.text2 = third == std::string::npos
                                ? std::string()
-                               : clampText(line.substr(third + 1), kMaxExtText);
+                               : clampText(stripControlChars(line.substr(third + 1)), kMaxExtText);
             }
             events.push_back(std::move(ev));
             return events;
@@ -1300,7 +1320,8 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
     if (raw_line.find('\0') != std::string::npos) {
         return events;
     }
-    if (raw_line.size() > kMaxLineLength) {
+    const size_t max_len = isScanSweepLine(raw_line) ? kMaxScanLineLength : kMaxLineLength;
+    if (raw_line.size() > max_len) {
         WireEvent ev = eventOf(WireEvent::Type::Raw);
         ev.text = clampText(raw_line, 128);
         events.push_back(std::move(ev));
@@ -1324,7 +1345,13 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
 
     switch (code) {
     case 'X':
-        events.push_back(eventOf(WireEvent::Type::Disconnect));
+        if (trimmed_rest.empty()) {
+            events.push_back(eventOf(WireEvent::Type::Disconnect));
+        } else {
+            WireEvent ev = eventOf(WireEvent::Type::Raw);
+            ev.text = line;
+            events.push_back(std::move(ev));
+        }
         return events;
 
     case 'a': {
@@ -1470,10 +1497,13 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
 
     case 'H': {
         int v = 0;
-        WireEvent ev = eventOf(WireEvent::Type::AutoSquelch);
         if (!parseInt(trimmed_rest, &v)) {
-            v = 0;
+            WireEvent ev = eventOf(WireEvent::Type::Raw);
+            ev.text = line;
+            events.push_back(std::move(ev));
+            return events;
         }
+        WireEvent ev = eventOf(WireEvent::Type::AutoSquelch);
         ev.value = v != 0 ? 1 : 0;
         events.push_back(ev);
         return events;
@@ -1481,10 +1511,13 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
 
     case 'J': {
         int v = 0;
-        WireEvent ev = eventOf(WireEvent::Type::DxScan);
         if (!parseInt(trimmed_rest, &v)) {
-            v = 0;
+            WireEvent ev = eventOf(WireEvent::Type::Raw);
+            ev.text = line;
+            events.push_back(std::move(ev));
+            return events;
         }
+        WireEvent ev = eventOf(WireEvent::Type::DxScan);
         ev.value = v != 0 ? 1 : 0;
         events.push_back(ev);
         return events;
@@ -1542,12 +1575,16 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
     }
 
     case 'F': {
+        int v = 0;
+        if (!parseInt(trimmed_rest, &v)) {
+            WireEvent ev = eventOf(WireEvent::Type::Raw);
+            ev.text = line;
+            events.push_back(std::move(ev));
+            return events;
+        }
         WireEvent ev = eventOf(WireEvent::Type::Filter);
         ev.text = trimmed_rest;
-        int v = 0;
-        if (parseInt(trimmed_rest, &v)) {
-            ev.value = v;
-        }
+        ev.value = v;
         events.push_back(ev);
         return events;
     }
@@ -1649,30 +1686,39 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
     }
 
     case 'U': {
-        if (trimmed_rest == "B") {
-            events.push_back(eventOf(WireEvent::Type::ScanBegin));
-            return events;
-        }
-        if (trimmed_rest == "E") {
-            events.push_back(eventOf(WireEvent::Type::ScanEnd));
-            return events;
-        }
-        auto parts = split(trimmed_rest, ',');
-        for (const auto& part : parts) {
-            size_t eq = part.find('=');
-            if (eq == std::string::npos || eq == 0) {
-                continue;
+        // Legacy UB/UE markers are retired per Layer C; only parse U<freq>=<level> streams.
+        // Stream directly across commas without split()'s kMaxTokens=64 cap so 206/411+
+        // point FM sweeps and wide AM/SW/AIR sweeps never truncate.
+        size_t start = 0;
+        size_t parsed_count = 0;
+        while (start <= trimmed_rest.size() && parsed_count < kMaxScanPointsPerLine) {
+            const size_t comma = trimmed_rest.find(',', start);
+            const size_t part_len = (comma == std::string::npos)
+                                        ? (trimmed_rest.size() - start)
+                                        : (comma - start);
+            const std::string part = trimmed_rest.substr(start, part_len);
+            const size_t eq = part.find('=');
+            if (eq != std::string::npos && eq > 0) {
+                uint32_t freq = 0;
+                double level = 0.0;
+                if (parseUint(trim(part.substr(0, eq)), &freq) &&
+                    parseDouble(trim(part.substr(eq + 1)), &level)) {
+                    WireEvent ev = eventOf(WireEvent::Type::ScanPoint);
+                    ev.freq_khz = freq;
+                    ev.level = level;
+                    events.push_back(ev);
+                    ++parsed_count;
+                }
             }
-            uint32_t freq = 0;
-            double level = 0.0;
-            if (!parseUint(trim(part.substr(0, eq)), &freq) ||
-                !parseDouble(trim(part.substr(eq + 1)), &level)) {
-                continue;
+            if (comma == std::string::npos) {
+                break;
             }
-            WireEvent ev = eventOf(WireEvent::Type::ScanPoint);
-            ev.freq_khz = freq;
-            ev.level = level;
-            events.push_back(ev);
+            start = comma + 1;
+        }
+        if (parsed_count == 0 && (trimmed_rest == "B" || trimmed_rest == "E")) {
+            WireEvent ev = eventOf(WireEvent::Type::Raw);
+            ev.text = line;
+            events.push_back(std::move(ev));
         }
         return events;
     }
@@ -1703,25 +1749,12 @@ std::vector<BandwidthOption> bandwidthOptions(TunerMode mode)
             {28000, "28 kHz (narrow)"},
         };
     case TunerMode::AM:
-    case TunerMode::NFM:
         return {
             {0, "Auto"},
             {3000, "3 kHz"}, {4000, "4 kHz"}, {6000, "6 kHz"}, {8000, "8 kHz"},
             {1800, "1.8 kHz"}, {2000, "2 kHz"}, {2400, "2.4 kHz"},
             {3500, "3.5 kHz"}, {4700, "4.7 kHz"}, {5100, "5.1 kHz"},
             {7000, "7 kHz"}, {10000, "10 kHz"}, {12000, "12 kHz"}, {17000, "17 kHz"},
-        };
-    case TunerMode::USB:
-    case TunerMode::LSB:
-        return {
-            {0, "Wide (W0)"}, {200, "200 Hz CW/RTTY (W200)"},
-            {1500, "1.5 kHz (W1500)"}, {2100, "2.1 kHz (W2100)"},
-            {2700, "2.7 kHz (W2700)"},
-        };
-    case TunerMode::SAM:
-        return {
-            {0, "Default 4 kHz"}, {3000, "3 kHz (W3000)"}, {4000, "4 kHz (W4000)"},
-            {6000, "6 kHz (W6000)"}, {8000, "8 kHz (W8000)"},
         };
     }
     return {};
@@ -1733,18 +1766,23 @@ std::vector<BandwidthOption> bandwidthOptionsForDemod(Demod demod)
     case Demod::WFM:
         return bandwidthOptions(TunerMode::FM);
     case Demod::AM:
-        return bandwidthOptions(TunerMode::AM);
     case Demod::NFM:
-        return bandwidthOptions(TunerMode::NFM);
+        return bandwidthOptions(TunerMode::AM);
     case Demod::USB:
+    case Demod::LSB:
     case Demod::CW:
     case Demod::RTTY:
     case Demod::PSK:
-        return bandwidthOptions(TunerMode::USB);
-    case Demod::LSB:
-        return bandwidthOptions(TunerMode::LSB);
+        return {
+            {0, "Wide (Auto)"}, {500, "500 Hz CW"},
+            {1800, "1.8 kHz"}, {2000, "2 kHz"}, {2400, "2.4 kHz"},
+            {3000, "3 kHz"}, {3500, "3.5 kHz"},
+        };
     case Demod::SAM:
-        return bandwidthOptions(TunerMode::SAM);
+        return {
+            {0, "Default 4 kHz"}, {3000, "3 kHz"}, {4000, "4 kHz"},
+            {6000, "6 kHz"}, {8000, "8 kHz"},
+        };
     default:
         return {};
     }
@@ -1755,10 +1793,6 @@ uint32_t defaultFrequencyKhz(TunerMode mode)
     switch (mode) {
     case TunerMode::FM: return 87500;
     case TunerMode::AM:
-    case TunerMode::USB:
-    case TunerMode::LSB:
-    case TunerMode::NFM:
-    case TunerMode::SAM:
     default: return 7000;
     }
 }
@@ -1789,15 +1823,14 @@ uint32_t defaultScanStepKhz(TunerMode mode)
 {
     switch (mode) {
     case TunerMode::FM: return 100;
-    case TunerMode::AM:
-    case TunerMode::SAM: return 9;
+    case TunerMode::AM: return 9;
     default: return 5;
     }
 }
 
 uint32_t minFreqKhz(TunerMode mode, bool extended)
 {
-    if (mode == TunerMode::FM || mode == TunerMode::NFM) {
+    if (mode == TunerMode::FM) {
         return extended ? 46000U : 64000U;
     }
     return extended ? 5U : 144U;
@@ -1805,7 +1838,7 @@ uint32_t minFreqKhz(TunerMode mode, bool extended)
 
 uint32_t maxFreqKhz(TunerMode mode, bool extended)
 {
-    if (mode == TunerMode::FM || mode == TunerMode::NFM) {
+    if (mode == TunerMode::FM) {
         return extended ? 327100U : 108000U;
     }
     return extended ? 32766U : 27000U;
@@ -1823,7 +1856,7 @@ uint32_t minFreqHz(Band band, bool extended)
     case Band::OIRT:
         return extended ? 46000000U : 65000000U;
     case Band::AIR:
-        return extended ? 46000000U : 108000000U;
+        return 108000000U;
     case Band::FM:
     default:
         return extended ? 46000000U : 64000000U;
@@ -1898,7 +1931,7 @@ FreqClassification classifyFrequencyHz(uint32_t freq_hz, Band current_band)
         res.sub_band_label = (current_band == Band::OIRT) ? "OIRT" : "FM";
         return res;
     }
-    if (freq_hz < 108000000U) {
+    if (freq_hz < 108000000U || (freq_hz == 108000000U && current_band == Band::FM)) {
         res.is_ext = false;
         res.suggested_band = Band::FM;
         res.sub_band_label = "FM";
@@ -2001,16 +2034,10 @@ std::optional<uint32_t> parseFrequencyInputHz(const std::string& raw, Band band,
 
 bool fineTuneSupported(TunerMode mode, uint32_t freq_khz)
 {
-    switch (mode) {
-    case TunerMode::USB:
-    case TunerMode::LSB:
-    case TunerMode::SAM:
+    if (mode == TunerMode::AM) {
         return true;
-    case TunerMode::NFM:
-        return freq_khz >= 108000;
-    default:
-        return false;
     }
+    return mode == TunerMode::FM && freq_khz >= 108000;
 }
 
 } // namespace tefconsole::protocol

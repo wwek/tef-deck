@@ -5941,6 +5941,7 @@ int DesktopApp::run()
 {
     bool running = true;
     while (running) {
+        const Uint32 frame_start_ms = SDL_GetTicks();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL2_ProcessEvent(&event);
@@ -5968,6 +5969,12 @@ int DesktopApp::run()
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window_);
+
+        // Fallback frame cap (~60 Hz) when VSync is disabled/ignored (e.g. RDP or software GL).
+        const Uint32 frame_elapsed_ms = SDL_GetTicks() - frame_start_ms;
+        if (frame_elapsed_ms < 10U) {
+            SDL_Delay(16U - frame_elapsed_ms);
+        }
     }
     return 0;
 }

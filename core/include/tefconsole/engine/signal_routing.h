@@ -125,6 +125,21 @@ std::string buildCompanionHttpAudioUrl(const std::string& host, const RadioState
 // Resolve preferred companion RTP Push port from @CAP,net (falls back to 5004).
 uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback = 5004);
 
+// Classify an active local audio capture input deterministically.
+// Returns DataPlane::None for empty monitor-only placeholders ("Network Audio"),
+// never promotes generic USB devices to UsbUac when firmware reports i2s=0,
+// and requires explicit TEF/UAC/ESP32/FMDX markers (or i2s=1 + "usb").
+DataPlane classifyLocalInputDataPlane(const std::string& active_input_name,
+                                      protocol::TriState cap_has_i2s);
+
+// Format an active raw baseband signal label dynamically from firmware state
+// (e.g. "IF 17 kHz", "IQ 40 kHz", "Disc 28 kHz", or "Disc / IF" when unspecified).
+std::string formatRawSignalLabel(protocol::RawMode raw_mode,
+                                 protocol::SignalFormat sig_format,
+                                 int sig_bw_hz,
+                                 int iq_bw_khz,
+                                 const std::string& iq_mode);
+
 // Curated frequency + mode quick preset for digital decoders.
 struct DecoderQuickPreset {
     decode::DecoderMode decoder = decode::DecoderMode::Off;

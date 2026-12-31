@@ -218,7 +218,13 @@ private:
     bool ssb_agc_fast_ = false;
     int bandwidth_value_ = 0;
     int last_mode_for_options_ = -1;
+    int last_demod_for_options_ = -1;
+    int last_band_for_options_ = -1;
+    int last_bw_for_options_ = -1;
     int bandwidth_index_ = 0;
+    bool was_has_info_ = false;
+    std::string last_endpoint_label_;
+    std::string last_surfaced_error_code_;
 
     // S-Meter peak hold.
     float smeter_peak_dbf_ = -20.0f;

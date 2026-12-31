@@ -493,6 +493,58 @@ uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback)
     return fallback;
 }
 
+DataPlane classifyLocalInputDataPlane(const std::string& active_input_name,
+                                      protocol::TriState cap_has_i2s)
+{
+    if (active_input_name == "Network Audio") {
+        return DataPlane::None;
+    }
+    if (cap_has_i2s == protocol::TriState::False) {
+        return DataPlane::LocalSoundCard;
+    }
+    const std::string lower = toLowerAscii(active_input_name);
+    const bool explicit_tef_uac = lower.find("tef") != std::string::npos ||
+                                lower.find("uac") != std::string::npos ||
+                                lower.find("esp32") != std::string::npos ||
+                                lower.find("fmdx") != std::string::npos;
+    if (explicit_tef_uac ||
+        (cap_has_i2s == protocol::TriState::True &&
+         lower.find("usb") != std::string::npos)) {
+        return DataPlane::UsbUac;
+    }
+    return DataPlane::LocalSoundCard;
+}
+
+std::string formatRawSignalLabel(protocol::RawMode raw_mode,
+                                 protocol::SignalFormat sig_format,
+                                 int sig_bw_hz,
+                                 int iq_bw_khz,
+                                 const std::string& iq_mode)
+{
+    const int bw_hz = sig_bw_hz > 0 ? sig_bw_hz : (iq_bw_khz > 0 ? iq_bw_khz * 1000 : 0);
+    const std::string bw_str = bw_hz > 0 ? protocol::formatBandwidthLabel(bw_hz) : "";
+    const std::string mode_lower = toLowerAscii(iq_mode);
+    if (sig_format == protocol::SignalFormat::ComplexIq ||
+        (raw_mode == protocol::RawMode::IQ &&
+         sig_format != protocol::SignalFormat::RealIf &&
+         mode_lower != "if" && mode_lower != "off" && !mode_lower.empty())) {
+        return bw_str.empty() ? "IQ Raw" : ("IQ " + bw_str);
+    }
+    if (sig_format == protocol::SignalFormat::RealIf ||
+        (raw_mode == protocol::RawMode::IQ &&
+         (mode_lower == "if" || mode_lower.empty()))) {
+        return bw_str.empty() ? "IF Raw" : ("IF " + bw_str);
+    }
+    if (sig_format == protocol::SignalFormat::RealDisc ||
+        raw_mode == protocol::RawMode::DISC) {
+        return bw_str.empty() ? "Disc Raw" : ("Disc " + bw_str);
+    }
+    if (!bw_str.empty()) {
+        return "IF " + bw_str;
+    }
+    return "Disc / IF";
+}
+
 const std::vector<DecoderQuickPreset>& decoderQuickPresets()
 {
     using decode::DecoderMode;

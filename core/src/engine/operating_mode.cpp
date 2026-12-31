@@ -15,6 +15,7 @@ const std::vector<SignalPreset>& signalPresets()
         {"SAM", "Broadcast", protocol::Demod::SAM, protocol::RawMode::Off},
         {"USB", "Sideband", protocol::Demod::USB, protocol::RawMode::Off},
         {"LSB", "Sideband", protocol::Demod::LSB, protocol::RawMode::Off},
+        {"CW", "Sideband", protocol::Demod::CW, protocol::RawMode::Off},
         {"DISC", "Raw", protocol::Demod::WFM, protocol::RawMode::DISC},
         {"IQ", "Raw", protocol::Demod::WFM, protocol::RawMode::IQ},
     };
@@ -243,6 +244,23 @@ int narrowPitchForDemod(protocol::Demod demod, int cw_tone_hz, int rtty_mark_hz,
 uint32_t airBandStepHz()
 {
     return 8330U;
+}
+
+uint32_t defaultStepHzForBand(protocol::Band band)
+{
+    switch (band) {
+    case protocol::Band::LW:
+    case protocol::Band::MW:
+        return 9000U;
+    case protocol::Band::SW:
+        return 5000U;
+    case protocol::Band::AIR:
+        return airBandStepHz();
+    case protocol::Band::OIRT:
+    case protocol::Band::FM:
+    default:
+        return 100000U;
+    }
 }
 
 } // namespace tefconsole::engine

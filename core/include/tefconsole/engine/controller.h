@@ -174,6 +174,7 @@ struct RadioState {
     bool cap_air = false;
     bool cap_oirt = false;
     bool cap_ssb = false;
+    bool cap_cw = false;
     bool cap_sam = false;
     bool cap_nfm = false;
     bool cap_polar = false;
@@ -393,6 +394,8 @@ private:
     void handleExtCapabilityLocked(const protocol::WireEvent& event);
     void checkCapProbeTimeoutLocked(uint64_t now_ms, bool* notify_needed);
     void resetCapabilitiesLocked();
+    void clearScanStateLocked();
+    void resetSessionStateLocked();
     void syncRdsLocked();
     bool sendCommand(const std::string& command, bool log_tx = true);
     bool sendExtCommand(const std::string& command);

@@ -1730,21 +1730,72 @@ void DesktopApp::pollEngine()
         audio_history_.pop_front();
     }
 
-    if (has_last_snapshot_freq_ && static_cast<int>(radio_.freq_khz) != last_snapshot_freq_) {
+    const bool endpoint_changed =
+        (!radio_.endpoint_label.empty() && radio_.endpoint_label != last_endpoint_label_);
+    const bool session_disconnected = (!radio_.connected && was_connected_);
+    const bool session_newly_ready = (radio_.session_ready && !was_session_ready_);
+    if (endpoint_changed || session_disconnected) {
+        has_synced_remote_controls_ = false;
+        has_last_snapshot_freq_ = false;
+        synced_step_hz_ = 0;
+        last_mode_for_options_ = -1;
+        last_demod_for_options_ = -1;
+        last_band_for_options_ = -1;
+        last_bw_for_options_ = -1;
+        was_has_info_ = false;
+        scan_hover_freq_khz_ = -1.0;
+        scan_viewport_.reset();
+        signal_history_.clear();
+        smeter_peak_dbf_ = -20.0f;
+        smeter_peak_ms_ = 0;
+        last_surfaced_error_code_.clear();
+        if (!radio_.endpoint_label.empty()) {
+            last_endpoint_label_ = radio_.endpoint_label;
+        }
+    } else if (session_newly_ready) {
+        has_synced_remote_controls_ = false;
+        has_last_snapshot_freq_ = false;
+        last_mode_for_options_ = -1;
+        last_demod_for_options_ = -1;
+        last_band_for_options_ = -1;
+        last_bw_for_options_ = -1;
+        last_surfaced_error_code_.clear();
+    }
+
+    const bool info_newly_arrived = (radio_.has_info && !was_has_info_);
+    if (info_newly_arrived ||
+        (has_last_snapshot_freq_ && static_cast<int>(radio_.freq_khz) != last_snapshot_freq_)) {
         freq_khz_ = static_cast<int>(radio_.freq_khz);
         last_snapshot_freq_ = freq_khz_;
+        has_last_snapshot_freq_ = true;
     } else if (!has_last_snapshot_freq_) {
         freq_khz_ = static_cast<int>(radio_.freq_khz);
         last_snapshot_freq_ = freq_khz_;
         has_last_snapshot_freq_ = true;
     }
+    const bool band_changed = (static_cast<int>(radio_.band) != last_band_for_options_);
     band_index_ = static_cast<int>(radio_.band);
     demod_index_ = engine::signalPresetIndex(radio_.raw_mode, radio_.demod);
     if (radio_.step_hz != synced_step_hz_) {
         synced_step_hz_ = radio_.step_hz;
         if (radio_.step_hz > 0) {
             ext_step_hz_ = static_cast<int>(radio_.step_hz);
+        } else {
+            ext_step_hz_ = static_cast<int>(engine::defaultStepHzForBand(radio_.band));
         }
+    } else if (band_changed && radio_.step_hz == 0) {
+        ext_step_hz_ = static_cast<int>(engine::defaultStepHzForBand(radio_.band));
+    }
+    if (!radio_.last_error_code.empty() &&
+        radio_.last_error_code != last_surfaced_error_code_) {
+        last_surfaced_error_code_ = radio_.last_error_code;
+        status_message_ = std::string(tr("Device error: @ERR,", "设备返回错误：@ERR,")) +
+                          radio_.last_error_code +
+                          (radio_.last_error_detail.empty()
+                               ? ""
+                               : ("," + radio_.last_error_detail));
+    } else if (radio_.last_error_code.empty()) {
+        last_surfaced_error_code_.clear();
     }
     // Mirror remote echoed receiver settings back into UI widgets when values change on the wire.
     if (radio_.session_ready) {
@@ -1792,17 +1843,24 @@ void DesktopApp::pollEngine()
     } else {
         has_synced_remote_controls_ = false;
     }
-    if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_)) {
+    const int effective_bw_hz =
+        radio_.bandwidth_hz > 0
+            ? radio_.bandwidth_hz
+            : (radio_.bandwidth > 0 ? radio_.bandwidth : radio_.bw_khz * 1000);
+    if (radio_.mode != static_cast<protocol::TunerMode>(last_mode_for_options_) ||
+        static_cast<int>(radio_.demod) != last_demod_for_options_ ||
+        static_cast<int>(radio_.band) != last_band_for_options_ ||
+        effective_bw_hz != last_bw_for_options_ ||
+        info_newly_arrived) {
         last_mode_for_options_ = static_cast<int>(radio_.mode);
-        auto options = protocol::bandwidthOptions(radio_.mode);
-        bandwidth_index_ = 0;
-        for (int i = 0; i < static_cast<int>(options.size()); ++i) {
-            if (options[static_cast<size_t>(i)].value == radio_.bandwidth) {
-                bandwidth_index_ = i;
-                break;
-            }
-        }
+        last_demod_for_options_ = static_cast<int>(radio_.demod);
+        last_band_for_options_ = static_cast<int>(radio_.band);
+        last_bw_for_options_ = effective_bw_hz;
+        const auto options = protocol::bandwidthOptionsForDemod(radio_.demod);
+        const int matched = protocol::findBandwidthOptionIndex(options, effective_bw_hz);
+        bandwidth_index_ = matched >= 0 ? matched : 0;
     }
+    was_has_info_ = radio_.has_info;
 
     if (radio_.session_ready && !was_session_ready_) {
         applyHandshakeDefaults();
@@ -1883,21 +1941,15 @@ engine::RoutingContext DesktopApp::buildRoutingContext() const
                              ? engine::DataPlane::RtpPush
                              : engine::DataPlane::HttpPull;
     } else if (audio_snap.running) {
-        ctx.data_running = true;
-        std::string dev_name;
-        if (input_index_ >= 0 && input_index_ < static_cast<int>(inputs_.size())) {
-            dev_name = inputs_[static_cast<size_t>(input_index_)].name;
+        const engine::DataPlane dp =
+            engine::classifyLocalInputDataPlane(audio_snap.input_name, radio_.cap_has_i2s);
+        if (dp == engine::DataPlane::None) {
+            ctx.data_running = false;
+            ctx.data_plane = engine::DataPlane::None;
+        } else {
+            ctx.data_running = true;
+            ctx.data_plane = dp;
         }
-        std::string lower = dev_name;
-        for (char& ch : lower) {
-            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        }
-        const bool looks_uac = lower.find("usb") != std::string::npos ||
-                               lower.find("tef") != std::string::npos ||
-                               lower.find("uac") != std::string::npos ||
-                               lower.find("esp32") != std::string::npos;
-        ctx.data_plane =
-            looks_uac ? engine::DataPlane::UsbUac : engine::DataPlane::LocalSoundCard;
     } else {
         ctx.data_running = false;
         ctx.data_plane = engine::DataPlane::None;
@@ -2182,6 +2234,8 @@ void DesktopApp::drawToolbar()
                 const std::string port_copy(port_input_);
                 const int baud_copy = baud_;
                 status_message_.clear();
+                scan_hover_freq_khz_ = -1.0;
+                scan_viewport_.reset();
                 enqueueConnTask([this, port_copy, baud_copy]() {
                     engine_.radio().setTransport(nullptr);
                     (void)engine_.radio().connect(port_copy, baud_copy);
@@ -2189,6 +2243,8 @@ void DesktopApp::drawToolbar()
             }
         } else {
             if (ImGui::Button(tr("Disconnect", "断开"))) {
+                scan_hover_freq_khz_ = -1.0;
+                scan_viewport_.reset();
                 enqueueConnTask([this]() { engine_.radio().disconnect(); });
             }
         }
@@ -2673,6 +2729,7 @@ void DesktopApp::drawHeroDeck()
                  !radio_.cap_bands.empty());
             ImGui::BeginDisabled(band_disabled);
             if (segmentButton(kBandNames[i], band_index_ == i, pal, ImVec2(bw_btn, 25.0f))) {
+                const protocol::Band prev_band = radio_.band;
                 band_index_ = i;
                 engine_.radio().setBandSmart(nb);
                 const engine::ScanContext ctx =
@@ -2691,17 +2748,15 @@ void DesktopApp::drawHeroDeck()
                         engine_.radio().setExtStep(engine::airBandStepHz());
                     }
                 } else {
-                    if (is_ext_mode && radio_.step_hz > 0) {
-                        // Reset hardware fine step so standard band stepping never locks out.
+                    const bool had_air_step =
+                        prev_band == protocol::Band::AIR ||
+                        radio_.step_hz > 0 ||
+                        ext_step_hz_ == static_cast<int>(engine::airBandStepHz());
+                    if (is_ext_mode && had_air_step) {
+                        // Reset hardware fine step so standard band stepping never locks at 8.33k.
                         engine_.radio().setExtStep(0U);
                     }
-                    if (nb == protocol::Band::MW || nb == protocol::Band::LW) {
-                        ext_step_hz_ = 9000;
-                    } else if (nb == protocol::Band::SW) {
-                        ext_step_hz_ = 5000;
-                    } else {
-                        ext_step_hz_ = 100000;
-                    }
+                    ext_step_hz_ = static_cast<int>(engine::defaultStepHzForBand(nb));
                 }
             }
             ImGui::EndDisabled();
@@ -2714,9 +2769,9 @@ void DesktopApp::drawHeroDeck()
 
         ImGui::Spacing();
         const auto& signal_presets = engine::signalPresets();
-        const float dw_btn = compact ? 57.0f : 72.0f;
+        const float dw_btn = compact ? 45.0f : 56.0f;
         for (int i = 0; i < static_cast<int>(signal_presets.size()); ++i) {
-            if (i > 0 && i % 4 != 0) ImGui::SameLine(0, 4);
+            if (i > 0 && i % 5 != 0) ImGui::SameLine(0, 4);
             const auto& preset = signal_presets[static_cast<size_t>(i)];
             bool mode_disabled = false;
             if (is_std_xdr) {
@@ -2732,6 +2787,7 @@ void DesktopApp::drawHeroDeck()
                 } else if (!radio_.cap_demods.empty()) {
                     if (preset.demod == protocol::Demod::NFM) mode_disabled = !radio_.cap_nfm;
                     else if (preset.demod == protocol::Demod::SAM) mode_disabled = !radio_.cap_sam;
+                    else if (preset.demod == protocol::Demod::CW) mode_disabled = !radio_.cap_cw;
                     else if (preset.demod == protocol::Demod::USB ||
                              preset.demod == protocol::Demod::LSB) {
                         mode_disabled = !radio_.cap_ssb;
@@ -2740,37 +2796,64 @@ void DesktopApp::drawHeroDeck()
             }
             ImGui::BeginDisabled(mode_disabled);
             if (segmentButton(preset.label, demod_index_ == i, pal, ImVec2(dw_btn, 26.0f))) {
-                demod_index_ = i;
                 if (preset.raw_mode == protocol::RawMode::DISC) {
-                    auto disc_prof = protocol::DiscProfile::Fm28;
-                    bool has_fm28 = false;
-                    std::optional<protocol::DiscProfile> first_valid;
-                    for (const std::string& tok : radio_.cap_disc_profiles) {
-                        protocol::DiscProfile parsed = protocol::DiscProfile::Off;
-                        if (protocol::parseDiscProfile(tok, &parsed) &&
-                            parsed != protocol::DiscProfile::Off &&
-                            parsed != protocol::DiscProfile::Auto) {
-                            if (!first_valid.has_value()) first_valid = parsed;
-                            if (parsed == protocol::DiscProfile::Fm28) {
-                                has_fm28 = true;
-                                break;
+                    if (!radio_.session_ready) {
+                        status_message_ =
+                            tr("Connect a device first to enable DISC mode.",
+                               "请先连接设备后再启用 DISC 模式。");
+                    } else {
+                        auto disc_prof = protocol::DiscProfile::Fm28;
+                        bool has_fm28 = false;
+                        std::optional<protocol::DiscProfile> first_valid;
+                        for (const std::string& tok : radio_.cap_disc_profiles) {
+                            protocol::DiscProfile parsed = protocol::DiscProfile::Off;
+                            if (protocol::parseDiscProfile(tok, &parsed) &&
+                                parsed != protocol::DiscProfile::Off &&
+                                parsed != protocol::DiscProfile::Auto) {
+                                if (!first_valid.has_value()) first_valid = parsed;
+                                if (parsed == protocol::DiscProfile::Fm28) {
+                                    has_fm28 = true;
+                                    break;
+                                }
                             }
                         }
+                        if (!has_fm28 && first_valid.has_value()) disc_prof = *first_valid;
+                        if (!engine_.radio().enterSigDisc(disc_prof)) {
+                            status_message_ =
+                                tr("Failed to send @SIG,disc command (requires Extended @CAP firmware).",
+                                   "发送 @SIG,disc 失败（需要支持 @CAP 扩展协议的固件）。");
+                        }
                     }
-                    if (!has_fm28 && first_valid.has_value()) disc_prof = *first_valid;
-                    (void)engine_.radio().enterSigDisc(disc_prof);
                 } else if (preset.raw_mode == protocol::RawMode::IQ) {
-                    std::optional<int> bw_opt;
-                    if (!radio_.cap_sig_bw_options.empty()) {
-                        bw_opt = *std::max_element(radio_.cap_sig_bw_options.begin(),
-                                                   radio_.cap_sig_bw_options.end());
-                    }
-                    if (radio_.cap_iq_complex_supported && !radio_.cap_iq_modes_list.empty()) {
-                        (void)engine_.radio().enterSigIq(radio_.cap_iq_modes_list.front(), bw_opt);
+                    if (!radio_.session_ready) {
+                        status_message_ =
+                            tr("Connect a device first to enable IQ / IF mode.",
+                               "请先连接设备后再启用 IQ / IF 模式。");
                     } else {
-                        (void)engine_.radio().enterSigIf(bw_opt);
+                        std::optional<int> bw_opt;
+                        if (!radio_.cap_sig_bw_options.empty()) {
+                            bw_opt = *std::max_element(radio_.cap_sig_bw_options.begin(),
+                                                       radio_.cap_sig_bw_options.end());
+                        }
+                        const bool sent =
+                            (radio_.cap_iq_complex_supported && !radio_.cap_iq_modes_list.empty())
+                                ? engine_.radio().enterSigIq(radio_.cap_iq_modes_list.front(),
+                                                             bw_opt)
+                                : engine_.radio().enterSigIf(bw_opt);
+                        if (!sent) {
+                            status_message_ =
+                                tr("Failed to send @SIG command (IQ/IF requires Extended @CAP firmware).",
+                                   "发送 @SIG 指令失败（IQ/IF 需要支持 @CAP 扩展协议的固件）。");
+                        } else if (radio_.demod == protocol::Demod::WFM) {
+                            status_message_ =
+                                tr("Requested IF/IQ mode in WFM; if the receiver ignores it, switch to AM or SW first.",
+                                   "已在 WFM 下请求 IF/IQ 模式；若设备未响应，请先切换到 AM 或 SW 波段。");
+                        } else {
+                            status_message_.clear();
+                        }
                     }
                 } else {
+                    demod_index_ = i;
                     engine_.radio().setDemodSmart(preset.demod);
                     const engine::ScanContext ctx =
                         engine::scanContextFor(preset.demod, radio_.band, radio_.raw_mode);
@@ -2998,13 +3081,21 @@ void DesktopApp::drawHeroDeck()
         ImGui::SameLine(0, 8);
         ImGui::TextColored(is_stereo ? pal.good : pal.text_secondary, "%s",
                            is_stereo ? tr("STEREO", "立体声") : tr("MONO", "单声道"));
-        if (radio_.bw_khz > 0) {
+        const int header_bw_hz =
+            radio_.bandwidth_hz > 0
+                ? radio_.bandwidth_hz
+                : (radio_.bandwidth > 0 ? radio_.bandwidth : radio_.bw_khz * 1000);
+        if (header_bw_hz > 0) {
             ImGui::SameLine(0, 10);
-            ImGui::TextColored(pal.text_secondary, "BW %d kHz", radio_.bw_khz);
+            ImGui::TextColored(pal.text_secondary, "BW %s",
+                               protocol::formatBandwidthLabel(header_bw_hz).c_str());
         }
         if (radio_.raw_mode != protocol::RawMode::Off) {
             ImGui::SameLine(0, 8);
-            ImGui::TextColored(pal.warn, "RAW:%s", protocol::rawModeName(radio_.raw_mode));
+            const std::string raw_lbl = engine::formatRawSignalLabel(
+                radio_.raw_mode, radio_.sig_format, radio_.sig_bw_hz,
+                radio_.iq_bw_khz, radio_.iq_mode);
+            ImGui::TextColored(pal.warn, "RAW:%s", raw_lbl.c_str());
         }
 
         drawSMeter(static_cast<float>(radio_.level_dbf), radio_.has_level, smeter_peak_dbf_,
@@ -3221,31 +3312,41 @@ void DesktopApp::drawReceiverControlsPanel()
     ImGui::TextColored(pal.text_secondary, "%s", tr("RECEIVER CONTROLS", "接收机控制"));
     ImGui::BeginDisabled(read_only);
 
-    // Bandwidth selector (demod-aware).
+    // Bandwidth selector (demod-aware, always reflects authoritative active BW).
     if (radio_.raw_mode == protocol::RawMode::Off) {
         const auto bw_options = protocol::bandwidthOptionsForDemod(radio_.demod);
         if (!bw_options.empty()) {
-            int bw_idx = 0;
-            for (int i = 0; i < static_cast<int>(bw_options.size()); ++i) {
-                if (bw_options[static_cast<size_t>(i)].value == radio_.bandwidth) {
-                    bw_idx = i;
-                    break;
-                }
+            const int effective_bw_hz =
+                radio_.bandwidth_hz > 0
+                    ? radio_.bandwidth_hz
+                    : (radio_.bandwidth > 0 ? radio_.bandwidth : radio_.bw_khz * 1000);
+            const int matched_idx =
+                protocol::findBandwidthOptionIndex(bw_options, effective_bw_hz);
+            std::string bw_preview;
+            if (matched_idx >= 0) {
+                bw_preview = bw_options[static_cast<size_t>(matched_idx)].label;
+            } else if (effective_bw_hz > 0) {
+                bw_preview = protocol::formatBandwidthLabel(effective_bw_hz);
+            } else {
+                bw_preview = bw_options.front().label;
             }
             if (font_label_ != nullptr) ImGui::PushFont(font_label_);
             ImGui::TextColored(pal.text_secondary, "%s", tr("Bandwidth", "中频带宽"));
             if (font_label_ != nullptr) ImGui::PopFont();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::Combo("##bw", &bw_idx, [](void* data, int idx) {
-                    auto* list = static_cast<std::vector<protocol::BandwidthOption>*>(data);
-                    return idx >= 0 && idx < static_cast<int>(list->size())
-                               ? (*list)[static_cast<size_t>(idx)].label
-                               : "";
-                }, const_cast<std::vector<protocol::BandwidthOption>*>(&bw_options),
-                static_cast<int>(bw_options.size()))) {
-                radio.setBandwidthSmart(bw_options[static_cast<size_t>(bw_idx)].value);
+            if (ImGui::BeginCombo("##bw", bw_preview.c_str())) {
+                for (int i = 0; i < static_cast<int>(bw_options.size()); ++i) {
+                    const bool selected = (i == matched_idx);
+                    if (ImGui::Selectable(bw_options[static_cast<size_t>(i)].label, selected)) {
+                        radio.setBandwidthSmart(bw_options[static_cast<size_t>(i)].value);
+                    }
+                    if (selected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
             }
-            if (radio_.bandwidth == 500) {
+            if (effective_bw_hz == 500) {
                 const int suggested = engine::narrowPitchForDemod(
                     radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
                 ImGui::TextColored(pal.text_secondary, "Pitch %d Hz", suggested);
@@ -3589,10 +3690,19 @@ void DesktopApp::drawSpectrumTab()
         setSignalMode(engine::SignalMode::DiscIf);
     }
     if (signal_mode_ == engine::SignalMode::DiscIf) {
+        const std::string raw_lbl = engine::formatRawSignalLabel(
+            radio_.raw_mode, radio_.sig_format, radio_.sig_bw_hz,
+            radio_.iq_bw_khz, radio_.iq_mode);
         ImGui::SameLine(0, 8);
-        ImGui::TextColored(pal.warn, "%s",
-                           tr("Unfiltered 12 kHz IF / Disc passthrough (wideband spectrum & raw WAV for Dream DRM)",
-                              "无语音滤波宽带直通（12 kHz 中频观察 + 原始 WAV 录制，可供外部 Dream 解 DRM）"));
+        if (ui_chinese_) {
+            ImGui::TextColored(pal.warn,
+                               "无语音滤波宽带直通（%s 观察 + 原始 WAV 录制，可供外部 Dream 解 DRM）",
+                               raw_lbl.c_str());
+        } else {
+            ImGui::TextColored(pal.warn,
+                               "Unfiltered %s passthrough (wideband spectrum & raw WAV for Dream DRM)",
+                               raw_lbl.c_str());
+        }
     }
     if (signal_mode_ == engine::SignalMode::Iq40k) {
         static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
@@ -5906,7 +6016,13 @@ void DesktopApp::drawDataPlaneModal()
             setSignalMode(engine::SignalMode::Iq40k);
         }
         ImGui::SameLine(0, 6);
-        if (segmentButton(tr("Disc / IF (12 kHz Raw)", "Disc / IF (12 kHz 中频直通)"),
+        const std::string dp_raw_lbl = engine::formatRawSignalLabel(
+            radio_.raw_mode, radio_.sig_format, radio_.sig_bw_hz,
+            radio_.iq_bw_khz, radio_.iq_mode);
+        const std::string dp_disc_btn =
+            ui_chinese_ ? ("Disc / IF (" + dp_raw_lbl + " 直通)")
+                        : ("Disc / IF (" + dp_raw_lbl + " Raw)");
+        if (segmentButton(dp_disc_btn.c_str(),
                           signal_mode_ == engine::SignalMode::DiscIf, pal)) {
             setSignalMode(engine::SignalMode::DiscIf);
         }
@@ -5931,10 +6047,17 @@ void DesktopApp::drawDataPlaneModal()
                 setSignalMode(engine::SignalMode::Iq40k);
             }
         } else {
-            ImGui::TextColored(
-                pal.warn, "%s",
-                tr("Unfiltered discriminator / 12 kHz IF passthrough: full 0-24 kHz wideband spectrum & raw WAV recording for Dream DRM.",
-                   "鉴频 / 12 kHz 中频无滤波直通：宽带频谱观察 + 原始无滤波 WAV 录制（供外部 Dream 等软件解 DRM）。"));
+            if (ui_chinese_) {
+                ImGui::TextColored(
+                    pal.warn,
+                    "鉴频 / %s 无滤波直通：宽带频谱观察 + 原始无滤波 WAV 录制（供外部 Dream 等软件解 DRM）。",
+                    dp_raw_lbl.c_str());
+            } else {
+                ImGui::TextColored(
+                    pal.warn,
+                    "Unfiltered %s passthrough: full 0-24 kHz wideband spectrum & raw WAV recording for Dream DRM.",
+                    dp_raw_lbl.c_str());
+            }
         }
 
         // Current flow chain preview.

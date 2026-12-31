@@ -386,7 +386,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDecoder(JNIEnv*, jobject, jlong han
         const auto st = session->controller.snapshot();
         if (st.connected && st.auth_role != tefconsole::engine::AuthRole::Guest) {
             // Data presets also route the firmware signal path (e.g. @MODE,rtty or
-            // @IQ,lowif12,12 for DRM30) so demod and decoder stay consistent.
+            // @SIG,if,12 for DRM30) so demod and decoder stay consistent.
             (void)tefconsole::engine::applyDecoderPreset(session->controller, modes[mode]);
         }
     }
@@ -1206,6 +1206,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     }
 
     root["has_capabilities"] = state.has_capabilities;
+    root["protocol_mode"] = tefconsole::protocol::protocolModeName(state.protocol_mode);
     root["cap_proto_version"] = state.cap_proto_version;
     root["board_id"] = state.board_id;
     root["rtc_chip"] = state.rtc_chip;
@@ -1745,16 +1746,12 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetDemodName(JNIEnv* env, jobject, jlo
     }
     const std::string value = jstringToUtf8(env, name);
     if (value == "disc") {
-        return session->controller.sendRaw(
-                   tefconsole::protocol::commandExtModeRaw(tefconsole::protocol::RawMode::DISC))
+        return session->controller.enterSigDisc(tefconsole::protocol::DiscProfile::Fm28)
                    ? JNI_TRUE
                    : JNI_FALSE;
     }
     if (value == "iq") {
-        return session->controller.sendRaw(
-                   tefconsole::protocol::commandExtModeRaw(tefconsole::protocol::RawMode::IQ))
-                   ? JNI_TRUE
-                   : JNI_FALSE;
+        return session->controller.enterSigIf(12) ? JNI_TRUE : JNI_FALSE;
     }
     tefconsole::protocol::Demod demod = tefconsole::protocol::Demod::WFM;
     if (!tefconsole::protocol::parseDemod(value, &demod)) {
@@ -1841,17 +1838,17 @@ Java_cn_tefconsole_app_NativeBridge_nativeSetSsbAgc(JNIEnv*, jobject, jlong hand
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_cn_tefconsole_app_NativeBridge_nativeSetNarrowPitch(JNIEnv*, jobject, jlong handle, jint hz)
+Java_cn_tefconsole_app_NativeBridge_nativeSetNarrowPitch(JNIEnv*, jobject, jlong, jint)
 {
-    AndroidSession* session = sessionFrom(handle);
-    return session != nullptr && session->controller.setNarrowPitch(hz) ? JNI_TRUE : JNI_FALSE;
+    // Ghost single-letter command 'N' is retired per XDR clean-slate spec.
+    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_cn_tefconsole_app_NativeBridge_nativeSetCalibrationPpm(JNIEnv*, jobject, jlong handle, jint ppm)
+Java_cn_tefconsole_app_NativeBridge_nativeSetCalibrationPpm(JNIEnv*, jobject, jlong, jint)
 {
-    AndroidSession* session = sessionFrom(handle);
-    return session != nullptr && session->controller.setCalibrationPpm(ppm) ? JNI_TRUE : JNI_FALSE;
+    // Ghost single-letter command 'O' is retired per XDR clean-slate spec.
+    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

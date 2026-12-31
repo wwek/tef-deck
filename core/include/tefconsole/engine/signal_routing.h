@@ -112,7 +112,7 @@ struct IqDecoderRecommendation {
 
 IqDecoderRecommendation recommendedIqForDecoder(decode::DecoderMode decoder);
 
-// Map firmware-reported baseband SignalFormat (@SIG/@IQ/@DISC fmt=...) to the
+// Map firmware-reported baseband SignalFormat (@SIG fmt=...) to the
 // matching host SignalMode. Real 12 kHz IF / Disc routes to DiscIf; only
 // ComplexIq routes to Iq40k.
 std::optional<SignalMode> recommendedSignalModeForFormat(protocol::SignalFormat fmt);

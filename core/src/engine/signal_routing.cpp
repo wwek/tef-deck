@@ -682,11 +682,11 @@ void applyDecoderQuickPresetRadio(RadioController* radio,
     (void)radio->tuneSmartKhz(preset.freq_khz);
 
     if (preset.prefer_disc_if) {
-        if (st.has_capabilities) {
+        if (st.protocol_mode == protocol::ProtocolMode::Extended) {
             if (st.cap_iq_lowif12 || st.cap_iq_supported) {
-                (void)radio->enterIqLowif12(12);
+                (void)radio->enterSigIf(12);
             } else if (st.cap_disc_supported) {
-                (void)radio->sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC));
+                (void)radio->enterSigDisc(protocol::DiscProfile::Fm28);
             }
         }
     } else if (active_signal_mode != SignalMode::Iq40k) {

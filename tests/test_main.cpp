@@ -182,7 +182,6 @@ void testProtocolEncoding()
     check(commandMode(TunerMode::SAM) == "M5", "encode M5");
     check(commandTune(87500) == "T87500", "encode tune");
     check(commandTune(7000, 42) == "T7000,42", "encode tune with fine");
-    check(commandFine(99) == "E99", "encode fine");
     check(commandBandwidth(2700) == "W2700", "encode bandwidth");
     check(commandVolume(75) == "Y75", "encode volume");
     check(commandDeemphasis(1) == "D1", "encode deemphasis");
@@ -191,9 +190,6 @@ void testProtocolEncoding()
     check(commandSquelch(-1) == "Q-1", "encode squelch");
     check(commandAntenna(1) == "Z1", "encode antenna");
     check(commandEqIms(true, false, true) == "G101", "encode eq/ims/nr");
-    check(commandSsbAgc(true) == "L1", "encode ssb agc");
-    check(commandNarrowPitch(700) == "N700", "encode narrow pitch");
-    check(commandCalibrationPpm(-12) == "O-12", "encode calibration");
     check(commandScanFrom(87500) == "Sa87500", "encode scan from");
     check(commandScanTo(108000) == "Sb108000", "encode scan to");
     check(commandScanStep(100) == "Sc100", "encode scan step");
@@ -202,7 +198,7 @@ void testProtocolEncoding()
     check(commandScanStart(true) == "Sm", "encode scan repeat");
     check(commandScanStop().empty(), "encode scan stop (empty line)");
 
-    // FMDX/XDR legacy extensions.
+    // FMDX/XDR Layer A extensions.
     check(commandSeek(1) == "C1" && commandSeek(2) == "C2", "encode seek C1/C2");
     check(commandAutoSquelch() == "H" && commandAutoSquelch(true) == "H1" &&
               commandAutoSquelch(false) == "H0", "encode auto squelch H");
@@ -213,19 +209,16 @@ void testProtocolEncoding()
           "encode scan filter/antenna Sf/Sz");
     check(commandFilterIndex(3) == "F3", "encode filter index F");
     check(commandAlignmentDb(12) == "V12", "encode alignment V");
-    check(commandStatusDump() == "V?" && commandDebugSnapshot() == "VQ",
-          "encode status/debug V?/VQ");
 
-    // Phase 2C @ extension namespace.
+    // Layer B Clean Slate @ extension namespace (7 Core + Optional).
     check(commandExtCap() == "@CAP", "encode @CAP");
+    check(commandExtInfo() == "@INFO", "encode @INFO");
+    check(commandExtDiag() == "@DIAG", "encode @DIAG");
     check(commandExtMode(Demod::WFM) == "@MODE,wfm", "encode @MODE wfm");
     check(commandExtMode(Demod::USB) == "@MODE,usb", "encode @MODE usb");
     check(commandExtMode(Demod::PSK) == "@MODE,psk", "encode @MODE psk");
-    check(commandExtDisc(DiscProfile::Fm28) == "@DISC,fm28", "encode @DISC");
     check(commandExtBand(Band::AIR) == "@BAND,AIR", "encode @BAND AIR");
     check(commandExtTuneHz(87500000) == "@TUNE,87500000", "encode @TUNE");
-    check(commandExtFilterAm(7) == "@FILTER,am:7", "encode @FILTER am");
-    check(commandExtFilterFm(32) == "@FILTER,fm:32", "encode @FILTER fm");
     check(commandExtBandwidth(6000) == "@BW,6000", "encode @BW");
     check(commandExtStep(1000) == "@STEP,1000", "encode @STEP");
     check(commandExtMuteTune(true) == "@MUTE_TUNE,1", "encode @MUTE_TUNE");
@@ -236,30 +229,15 @@ void testProtocolEncoding()
           "encode @FMSI");
     check(commandExtDecoder("cw", 1, true, 800) == "@DECODER,cw,1,1,800",
           "encode @DECODER");
-    check(commandExtIqLowif12(17) == "@IQ,lowif12,17", "encode @IQ lowif12");
-    check(commandExtIqOffset(8000, 17) == "@IQ,offset,8000,17", "encode @IQ offset");
-    check(commandExtIqZeroIf() == "@IQ,iq0" && commandExtIqOff() == "@IQ,off",
-          "encode @IQ zero/off");
-
-    // Pre-handshake management commands.
-    check(commandVersionInfo() == "VI" && commandAudioInfo() == "AI" &&
-              commandTefConfigInfo() == "TI" && commandSettingsInfo() == "SI" &&
-              commandWifiInfo() == "WI" && commandBleInfo() == "BI" &&
-              commandTcpInfo() == "NI" && commandNetAudioInfo() == "OI" &&
-              commandRtspInfo() == "RI", "encode management queries");
-    check(commandWifiPower(0) == "WE,0" && commandWifiMode("APSTA") == "WM,APSTA" &&
-              commandWifiCredentials("ssid", "pass") == "WF,ssid,pass" &&
-              commandWifiClear() == "WC", "encode Wi-Fi management");
-    check(commandAudioProfileSet("tef-digital-i2s") == "AS,tef-digital-i2s" &&
-              commandTefXtalSet(1) == "TS,1", "encode profile/crystal management");
-    check(commandBleEnable(true) == "BE,1" && commandTcpEnable(true) == "NE,1" &&
-              commandTcpPassword("secret") == "NP,secret" && commandTcpPort(7373) == "NT,7373",
-          "encode BLE/TCP management");
-    check(commandNetAudioEnable(true) == "OE,1" && commandNetAudioHost("1.2.3.4") == "OH,1.2.3.4" &&
-              commandNetAudioPort(5004) == "OP,5004" && commandNetAudioTestTone(true) == "OT,1",
-          "encode network audio management");
-    check(commandRtspEnable(true) == "RE,1" && commandRtspPort(8554) == "RP,8554",
-          "encode RTSP management");
+    check(commandExtSigOff() == "@SIG,off", "encode @SIG,off");
+    check(commandExtSigDisc(DiscProfile::Fm28) == "@SIG,disc,fm28", "encode @SIG,disc");
+    check(commandExtSigIf() == "@SIG,if" && commandExtSigIf(17) == "@SIG,if,17",
+          "encode @SIG,if");
+    check(commandExtSigIq("zero_if") == "@SIG,iq,zero_if" &&
+              commandExtSigIq("offset6", 12) == "@SIG,iq,offset6,12" &&
+              commandExtSigIq("offset8", 12) == "@SIG,iq,offset8,12" &&
+              commandExtSigIq("offset12", 17) == "@SIG,iq,offset12,17",
+          "encode @SIG,iq");
 }
 
 void testProtocolParsing()
@@ -274,8 +252,15 @@ void testProtocolParsing()
     ev = parseLine("E_BUSY");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Error && ev[0].error == "BUSY", "parse E_BUSY");
 
+    // Ghost single-letter commands E<num>, L, N, O are retired -> Raw.
     ev = parseLine("E42");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Fine && ev[0].fine_10hz == 42, "parse fine E42");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "ghost E42 rejected as Raw");
+    ev = parseLine("L1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "ghost L1 rejected as Raw");
+    ev = parseLine("N700");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "ghost N700 rejected as Raw");
+    ev = parseLine("O-12");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "ghost O-12 rejected as Raw");
 
     ev = parseLine("M5");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::Mode &&
@@ -340,31 +325,30 @@ void testProtocolParsing()
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::QualityInterval && ev[0].value == 20,
           "parse I scan sensitivity");
 
-    // Phase 2C @ extension lines.
+    // Layer B Clean Slate @ extension lines.
     ev = parseLine("@MODE,usb");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
               ev[0].raw_mode == RawMode::Off && ev[0].demod == Demod::USB, "parse @MODE usb");
+    // Obsolete @MODE,disc / @MODE,iq / @DISC / @IQ / @FILTER are rejected as Raw.
     ev = parseLine("@MODE,disc");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
-              ev[0].raw_mode == RawMode::DISC, "parse @MODE disc");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @MODE,disc -> Raw");
     ev = parseLine("@MODE,iq,17");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtMode &&
-              ev[0].raw_mode == RawMode::IQ && ev[0].bw_khz == 17, "parse @MODE iq bw");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @MODE,iq -> Raw");
     ev = parseLine("@DISC,fm28");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDisc &&
-              ev[0].disc_profile == DiscProfile::Fm28, "parse @DISC fm28");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @DISC -> Raw");
+    ev = parseLine("@FILTER,am:7");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @FILTER am -> Raw");
+    ev = parseLine("@FILTER,fm:32");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @FILTER fm -> Raw");
+    ev = parseLine("@IQ,lowif12,offset=12000,experimental=0,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @IQ -> Raw");
+
     ev = parseLine("@BAND,AIR,118008000");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtBand &&
               ev[0].band == Band::AIR && ev[0].freq_hz == 118008000U, "parse @BAND AIR");
     ev = parseLine("@TUNE,7000000");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtTune &&
               ev[0].freq_hz == 7000000U && ev[0].freq_khz == 7000U, "parse @TUNE");
-    ev = parseLine("@FILTER,am:7");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtFilter &&
-              ev[0].text == "am" && ev[0].value == 7, "parse @FILTER am");
-    ev = parseLine("@FILTER,fm:32");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtFilter &&
-              ev[0].text == "fm" && ev[0].value == 32, "parse @FILTER fm");
     ev = parseLine("@BW,6000");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtBandwidth && ev[0].value == 6000,
           "parse @BW");
@@ -393,24 +377,77 @@ void testProtocolParsing()
     ev = parseLine("@DEC,cw,CQ DE TEF");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
               ev[0].text == "cw" && ev[0].text2 == "CQ DE TEF", "parse @DEC");
-    ev = parseLine("@IQ,lowif12,offset=12000,experimental=0,draft=0");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
-              ev[0].raw_mode == RawMode::IQ && ev[0].offset_hz == 12000 &&
-              !ev[0].flag && !ev[0].flag2, "parse @IQ lowif12");
-    ev = parseLine("@IQ,off,offset=0,experimental=0,draft=0");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
-              ev[0].raw_mode == RawMode::Off, "parse @IQ off");
+
+    // Unified flat @SIG parsing.
+    ev = parseLine("@SIG,off,fmt=off,fs=48000,center=0,bw=0,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].raw_mode == RawMode::Off &&
+              ev[0].signal_format == SignalFormat::RealAf, "parse @SIG,off");
+    ev = parseLine("@SIG,disc,fm28,fmt=real_disc,fs=48000,center=0,bw=28000,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].raw_mode == RawMode::DISC &&
+              ev[0].disc_profile == DiscProfile::Fm28 &&
+              ev[0].signal_format == SignalFormat::RealDisc &&
+              ev[0].bw_hz == 28000, "parse @SIG,disc,fm28");
+    ev = parseLine("@SIG,if,17,fmt=real_if,fs=48000,center=12000,bw=17000,draft=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].raw_mode == RawMode::IQ &&
+              ev[0].signal_format == SignalFormat::RealIf &&
+              ev[0].center_hz == 12000 && ev[0].bw_khz == 17 &&
+              ev[0].bw_hz == 17000 && !ev[0].flag2, "parse @SIG,if,17");
+    ev = parseLine("@SIG,iq,offset12,17,fmt=complex_iq,fs=48000,center=12000,bw=17000,draft=1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].raw_mode == RawMode::IQ &&
+              ev[0].signal_format == SignalFormat::ComplexIq &&
+              ev[0].text2 == "offset12" && ev[0].bw_khz == 17 &&
+              ev[0].center_hz == 12000 && ev[0].flag2, "parse @SIG,iq,offset12,17");
+
+    // @INFO and @DIAG parsing.
+    ev = parseLine("@INFO,band=SW,mode=usb,freq=14074000,bw=2700,sig=off,fmt=off,draft=0,stage=2");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtInfo &&
+              ev[0].band == Band::SW && ev[0].demod == Demod::USB &&
+              ev[0].freq_hz == 14074000U && ev[0].bw_hz == 2700 &&
+              ev[0].raw_mode == RawMode::Off &&
+              ev[0].signal_format == SignalFormat::RealAf &&
+              ev[0].value == 2, "parse @INFO");
+    ev = parseLine("@DIAG,i2c_err=0,i2s=1,tef_status=2");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDiag &&
+              ev[0].fields.size() == 3, "parse @DIAG");
+
+    // @ERR preserves 3rd token detail.
     ev = parseLine("@ERR,busy");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtError &&
-              ev[0].error == "busy", "parse @ERR");
-    ev = parseLine("@CAP,version=0.1.4,chip_version=205,air=1,ssb=1,sam=1,nfm=1,"
-                   "polar=1,am_filters=14,fm_own_filters=5,decoder=1,iq_supported=1,"
-                   "iq_lowif12=1,iq_stereo_offset=1,iq_zero_if=1,iq_draft_q=1,"
-                   "iq_modes=off|lowif12|stereo_offset|zero_if,iq_offset_choices=6000|8000|12000,"
-                   "disc_supported=1,mode_parallel_disc_iq=1,iq_bw_options=12|17,"
-                   "disc_bw_options=nfm12|nfm17|fm28|fm32|fm36|fm42|fm48");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtCapability &&
-              ev[0].fields.size() >= 20, "parse @CAP key=value fields");
+              ev[0].error == "busy" && ev[0].text.empty(), "parse @ERR without detail");
+    ev = parseLine("@ERR,band,iq_am_band_only");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtError &&
+              ev[0].error == "band" && ev[0].text == "iq_am_band_only",
+          "parse @ERR preserves 3rd token detail");
+
+    // Full-range EXT clamps and sub-band classification.
+    check(minFreqKhz(TunerMode::FM, false) == 64000U &&
+              maxFreqKhz(TunerMode::FM, false) == 108000U &&
+              minFreqKhz(TunerMode::FM, true) == 46000U &&
+              maxFreqKhz(TunerMode::FM, true) == 327100U &&
+              minFreqKhz(TunerMode::AM, false) == 144U &&
+              maxFreqKhz(TunerMode::AM, false) == 27000U &&
+              minFreqKhz(TunerMode::AM, true) == 5U &&
+              maxFreqKhz(TunerMode::AM, true) == 32766U,
+          "full-range Extended vs Standard XDR min/max clamps");
+    auto c_vlf = classifyFrequencyHz(100000U);
+    auto c_10m = classifyFrequencyHz(28500000U);
+    auto c_6m = classifyFrequencyHz(50313000U);
+    auto c_fm = classifyFrequencyHz(98500000U);
+    auto c_air = classifyFrequencyHz(121500000U);
+    auto c_2m = classifyFrequencyHz(145500000U);
+    auto c_uhf = classifyFrequencyHz(243000000U);
+    check(c_vlf.is_ext && std::string(c_vlf.sub_band_label) == "VLF / Sub-LW" &&
+              c_10m.is_ext && std::string(c_10m.sub_band_label) == "10m Ham" &&
+              c_6m.is_ext && std::string(c_6m.sub_band_label) == "6m Ham" &&
+              !c_fm.is_ext && c_fm.suggested_band == Band::FM &&
+              !c_air.is_ext && c_air.suggested_band == Band::AIR &&
+              c_2m.is_ext && std::string(c_2m.sub_band_label) == "2m VHF" &&
+              c_uhf.is_ext && std::string(c_uhf.sub_band_label) == "UHF Mil",
+          "full-range EXT sub-band classification");
 }
 
 void testRdsDecoder()
@@ -3152,17 +3189,13 @@ void testControllerLoopback()
               std::fabs(basic.level_dbf + 12.3) < 1e-6, "controller signal state");
     check(basic.rds.pi == 0x1A2B, "controller RDS PI");
     check(basic.scan_points.size() == 2 && !basic.scan_active, "controller scan points");
-    raw->queueRx("@CAP,version=0.1.4,chip_version=205,chip_model=TEF6687,air=1,ssb=1,sam=1,"
-                 "nfm=1,polar=1,fmsi=1,fmsi_unlocked=0,mpx_spectrum=1,band_sweep=1,deviation=1,"
-                 "am_filters=14,fm_own_filters=5,decoder=1,iq_supported=1,iq_lowif12=1,"
-                 "iq_stereo_offset=1,iq_zero_if=1,iq_draft_q=1,"
-                 "iq_modes=off|lowif12|stereo_offset|zero_if,iq_offset_choices=6000|8000|12000,"
-                 "disc_supported=1,mode_parallel_disc_iq=1,iq_bw_options=12|17,"
-                 "disc_bw_options=nfm12|nfm17|fm28|fm32|fm36|fm42|fm48");
+    raw->queueRx("@CAP,proto=1,fw=0.2.0,board=headless_esp32,chip=TEF6687,patch=205,rtc=RX8010SJ");
+    raw->queueRx("@CAP,rx,bands=fm|lw|mw|sw|oirt|air,demod=wfm|nfm|am|sam|usb|lsb|cw|rtty|psk,am_flt=14,fm_flt=5,feat=fmsi|polar|dec");
+    raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|disc|if|iq,disc=nfm12|nfm17|fm28|fm32|fm36|fm42|fm48,iq_modes=zero_if|offset6|offset8|offset12,sig_bw=12|17,iq_draft=1");
+    raw->queueRx("@CAP,END");
     raw->queueRx("@MODE,usb");
     raw->queueRx("@BAND,MW,7000000");
     raw->queueRx("@TUNE,7000000");
-    raw->queueRx("@FILTER,am:7");
     raw->queueRx("@BW,6000");
     raw->queueRx("@STEP,1000");
     raw->queueRx("@MUTE_TUNE,1");
@@ -3170,38 +3203,52 @@ void testControllerLoopback()
     raw->queueRx("@SAM_SIDE,lsb");
     raw->queueRx("@POLAR,mono");
     raw->queueRx("@FMSI,1");
-    raw->queueRx("@DISC,nfm17");
-    raw->queueRx("@MODE,iq,17");
-    raw->queueRx("@IQ,lowif12,offset=12000,experimental=0,draft=0");
+    raw->queueRx("@SIG,disc,nfm17,fmt=real_disc,fs=48000,center=0,bw=17000,draft=0");
+    raw->queueRx("@SIG,if,17,fmt=real_if,fs=48000,center=12000,bw=17000,draft=0");
     raw->queueRx("@DECODER,cw,0,0,700");
     raw->queueRx("@DEC,cw,CQ DE TEF");
+    raw->queueRx("@DIAG,i2c_err=0,i2s=1");
+    raw->queueRx("@ERR,band,iq_am_band_only");
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     auto snap = controller.snapshot();
-    check(snap.has_capabilities && snap.chip_version == 205 &&
-              snap.cap_iq_draft_q && snap.cap_fmsi && snap.cap_am_filters == 14,
-          "controller @CAP fields");
+    check(snap.protocol_mode == protocol::ProtocolMode::Extended &&
+              snap.has_capabilities && snap.chip_version == 205 &&
+              snap.cap_iq_draft_q && snap.cap_fmsi && snap.cap_am_filters == 14 &&
+              snap.cap_sig_bw_options.size() == 2 &&
+              snap.cap_sig_bw_options[0] == 12 && snap.cap_sig_bw_options[1] == 17,
+          "controller @CAP proto=1 fields and sig_bw");
     check(snap.demod == protocol::Demod::USB && snap.mode == protocol::TunerMode::AM,
           "controller @MODE keeps last normal demod baseline");
     check(snap.freq_hz == 7000000U && snap.freq_khz == 7000U &&
               snap.band == protocol::Band::MW, "controller @BAND/@TUNE state");
-    check(snap.am_filter == 7 && snap.bandwidth_hz == 6000 && snap.step_hz == 1000 &&
-              snap.step_khz == 1, "controller filter/bw/step state");
+    check(snap.bandwidth_hz == 6000 && snap.step_hz == 1000 &&
+              snap.step_khz == 1, "controller bw/step state");
     check(snap.no_mute_tuning && snap.ssb_agc_fast && snap.sam_side == 2 &&
               snap.polar_mode == 2 && snap.fmsi_enabled, "controller ext control state");
-    check(snap.raw_mode == protocol::RawMode::IQ && snap.iq_mode == "lowif12" &&
-              snap.iq_offset_hz == 12000 && snap.iq_bw_khz == 17 &&
+    check(snap.raw_mode == protocol::RawMode::IQ && snap.iq_mode == "if" &&
+              snap.sig_format == protocol::SignalFormat::RealIf &&
+              snap.sig_center_hz == 12000 && snap.iq_bw_khz == 17 &&
               snap.disc_profile == protocol::DiscProfile::Nfm17,
-          "controller DISC/IQ state");
+          "controller @SIG DISC/IF state");
     check(snap.decoder_mode == "cw" && snap.decoder_text == "CQ DE TEF\n",
           "controller @DECODER/@DEC text");
+    check(snap.last_diag.find("i2c_err=0") != std::string::npos &&
+              snap.last_error_code == "band" &&
+              snap.last_error_detail == "iq_am_band_only",
+          "controller @DIAG and @ERR detail");
+    const std::string auto_info_tx = raw->takeTx();
+    check(auto_info_tx.find("@INFO\n") != std::string::npos,
+          "controller auto-requests @INFO after @CAP,END", auto_info_tx);
     controller.tune(87600);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     check(raw->takeTx() == "T87600\n", "controller tune command");
     controller.setExtMode(protocol::Demod::LSB);
     controller.setExtBand(protocol::Band::AIR);
-    controller.setExtDisc(protocol::DiscProfile::Fm28);
+    controller.enterSigDisc(protocol::DiscProfile::Fm28);
     controller.setExtDecoder("rtty", 2, true, 900);
-    controller.enterIqOffset(8000, 17);
+    controller.enterSigIq("offset8", 17);
+    controller.setBandwidthSmart(6000);
+    controller.requestDiag();
     controller.seek(1);
     controller.setAutoSquelch(true);
     controller.setDxScan(true);
@@ -3213,9 +3260,11 @@ void testControllerLoopback()
     std::string tx = raw->takeTx();
     check(tx.find("@MODE,lsb\n") != std::string::npos &&
               tx.find("@BAND,AIR\n") != std::string::npos &&
-              tx.find("@DISC,fm28\n") != std::string::npos &&
+              tx.find("@SIG,disc,fm28\n") != std::string::npos &&
               tx.find("@DECODER,rtty,2,1,900\n") != std::string::npos &&
-              tx.find("@IQ,offset,8000,17\n") != std::string::npos &&
+              tx.find("@SIG,iq,offset8,17\n") != std::string::npos &&
+              tx.find("@BW,6000\n") != std::string::npos &&
+              tx.find("@DIAG\n") != std::string::npos &&
               tx.find("C1\n") != std::string::npos &&
               tx.find("H1\n") != std::string::npos &&
               tx.find("J1\n") != std::string::npos &&
@@ -3223,15 +3272,15 @@ void testControllerLoopback()
               tx.find("Sf2\n") != std::string::npos &&
               tx.find("Sz1\n") != std::string::npos &&
               tx.find("V12\n") != std::string::npos,
-          "controller FMDX command methods", tx);
+          "controller FMDX/Layer B command methods", tx);
     auto route = engine::applyDecoderPreset(controller, decode::DecoderMode::RTTY);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     check(route.ok && raw->takeTx() == "@MODE,rtty\n",
           "decoder preset routes RTTY @MODE", route.message);
     route = engine::applyDecoderPreset(controller, decode::DecoderMode::DRM);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    check(route.ok && raw->takeTx() == "@IQ,lowif12,12\n",
-          "decoder preset routes DRM30 @IQ", route.message);
+    check(route.ok && raw->takeTx() == "@SIG,if,12\n",
+          "decoder preset routes DRM30 @SIG,if,12", route.message);
     route = engine::applyDecoderPreset(controller, decode::DecoderMode::Off);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     check(route.ok && raw->takeTx().empty(), "decoder preset Off sends nothing");
@@ -3316,16 +3365,16 @@ void testMalformedInputHardening()
               ev[0].fields.size() == 1 && ev[0].fields[0].first == "ok",
           "overlong @CAP key skipped");
     ev = parseLine("@MODE,iq,999999");
-    check(ev.size() == 1 && ev[0].bw_khz == 0, "out-of-range @MODE iq bw ignored");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw, "obsolete @MODE,iq rejected as Raw");
     ev = parseLine("@DEC,cw," + std::string(1500, 'x'));
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDecoderText &&
               ev[0].text2.size() <= 1024,
           "oversized @DEC text truncated",
           "size=" + std::to_string(ev.empty() ? 0 : ev[0].text2.size()));
-    ev = parseLine("@IQ,lowif12," + std::string(60, 'k') + "=1");
-    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIq &&
+    ev = parseLine("@SIG,if," + std::string(60, 'k') + "=1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
               ev[0].fields.empty(),
-          "overlong @IQ key skipped");
+          "overlong @SIG key skipped");
 
     // Deterministic fuzz-ish sweep: no crashes / unbounded growth.
     uint32_t rng = 0x12345678U;
@@ -5604,7 +5653,7 @@ void testExtendedXdrProtocolUpgrades()
         // Start proto=1 block: has_capabilities remains false until @CAP,END.
         raw->queueRx("@CAP,proto=1,fw=0.2.0,board=headless_esp32s3,chip=TEF6686,patch=205,rtc=ds3231");
         raw->queueRx("@CAP,rx,bands=fm|lw|mw|sw|oirt|air,demod=wfm|nfm|am|sam|usb|lsb|cw,feat=fmsi_unlocked|mpx|polar|dec,am_flt=14,fm_flt=5");
-        raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|disc|if12,disc=nfm12|fm28,iq_draft=stereo_offset|zero_if,iq_off=6000|12000,iq_bw=12|17");
+        raw->queueRx("@CAP,sig,i2s=1,fs=48000,paths=af|disc|if,disc=nfm12|fm28,iq_modes=zero_if|offset6|offset12,sig_bw=12|17,iq_draft=0");
         raw->queueRx("@CAP,net,http_port=8080,audio_ws=/ws/audio,audio_http=/pcm,rtsp_port=8554,rtp_push=1,rtp_port=5010,rtp_fmt=l16_48k_2ch");
         raw->queueRx("@CAP,future_ext,unknown_key=999");
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
@@ -5701,24 +5750,46 @@ void testExtendedXdrProtocolUpgrades()
                   "size=" + std::to_string(flooded.capabilities.size()));
         }
 
-        // 3. P0-5 + P1-1: With has_capabilities == true, smart helpers emit @ commands and requestStateDump sends 'x'.
+        // 3. P0-5 + P1-1: With Extended mode active, smart helpers emit @ commands and requestStateDump sends @INFO.
         raw->takeTx();
         check(controller.setBandSmart(protocol::Band::SW) &&
                   controller.tuneSmartHz(14074000U) &&
                   controller.setDemodSmart(protocol::Demod::USB) &&
+                  controller.setBandwidthSmart(2700) &&
                   controller.setSsbAgcSmart(true) &&
                   controller.requestStateDump(),
-              "Smart helpers and requestStateDump succeed with @CAP");
+              "Smart helpers and requestStateDump succeed in Extended mode");
         const std::string ext_tx = raw->takeTx();
         check(ext_tx.find("@BAND,SW") != std::string::npos &&
                   ext_tx.find("@TUNE,14074000") != std::string::npos &&
                   ext_tx.find("@MODE,usb") != std::string::npos &&
+                  ext_tx.find("@BW,2700") != std::string::npos &&
                   ext_tx.find("@SSB_AGC,fast") != std::string::npos &&
+                  ext_tx.find("@INFO\n") != std::string::npos &&
                   ext_tx.find("M?") == std::string::npos &&
-                  ext_tx.find("T?") == std::string::npos &&
-                  ext_tx.find("\nx\n") != std::string::npos,
-              "With @CAP, smart helpers send @BAND/@TUNE/@MODE/@SSB_AGC and requestStateDump sends x",
+                  ext_tx.find("T?") == std::string::npos,
+              "In Extended mode, smart helpers send @BAND/@TUNE/@MODE/@BW/@SSB_AGC/@INFO",
               "tx=" + ext_tx);
+
+        // Log redaction check for @SYS,tcp,pass, and @SYS,wifi,sta, alongside NP,/WF,.
+        controller.sendRaw("@SYS,tcp,pass,TcpSecret999");
+        controller.sendRaw("@SYS,wifi,sta,HomeSSID,WifiSecret888");
+        controller.sendRaw("NP,LegacyTcpPw");
+        controller.sendRaw("WF,LegacySsid,LegacyWifiPw");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::string combined_logs;
+        for (const auto& entry : controller.logs()) {
+            combined_logs += entry.text + "\n";
+        }
+        check(combined_logs.find("TcpSecret999") == std::string::npos &&
+                  combined_logs.find("WifiSecret888") == std::string::npos &&
+                  combined_logs.find("LegacyTcpPw") == std::string::npos &&
+                  combined_logs.find("LegacyWifiPw") == std::string::npos &&
+                  combined_logs.find("@SYS,tcp,pass,<redacted>") != std::string::npos &&
+                  combined_logs.find("@SYS,wifi,sta,HomeSSID,<redacted>") != std::string::npos &&
+                  combined_logs.find("NP,<redacted>") != std::string::npos &&
+                  combined_logs.find("WF,LegacySsid,<redacted>") != std::string::npos,
+              "@SYS,tcp,pass / @SYS,wifi,sta / NP / WF passwords are strictly redacted in logs");
 
         // 4. P1-2: Non-repeat batched U line without UB/UE auto-clears scan_active.
         check(controller.startScan(87500, 88000, 100, 0, false),
@@ -5732,36 +5803,59 @@ void testExtendedXdrProtocolUpgrades()
         controller.disconnect();
     }
 
-    // 5. P0-5: Without @CAP (third-party PE5PVB / xdrd / FM-DX-Tuner), smart helpers degrade to T/M/L.
+    // 5a. Dual-mode negotiation: 400ms @CAP timeout -> Standard XDR mode (PE5PVB v3.0.0).
     {
         auto transport = std::make_unique<LoopbackTransport>();
         LoopbackTransport* raw = transport.get();
         RadioController controller(std::move(transport));
-        check(controller.connect("loop", 115200), "Non-@CAP legacy firmware loopback connects");
+        check(controller.connect("loop", 115200), "Standard XDR timeout loopback connects");
         raw->queueRx("OK");
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        raw->takeTx(); // drain initial @CAP probe that third-party peer ignores
+        // Send PE5PVB v3.0.0 S frame with double newline \n\n and no @CAP reply.
+        raw->queueRx("Ss45.5,12,8,150\n\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(480));
+        raw->takeTx(); // drain initial x + @CAP probe
 
-        check(!controller.hasCapabilities() &&
+        auto std_st = controller.snapshot();
+        check(std_st.protocol_mode == protocol::ProtocolMode::StandardXdr &&
+                  !std_st.has_capabilities &&
+                  std_st.has_level && std::fabs(std_st.level_dbf - 45.5) < 1e-6,
+              "400ms @CAP timeout enters Standard XDR mode and tolerates double-newline S frames");
+
+        check(!controller.isExtendedMode() && controller.isStandardXdrMode() &&
                   controller.setBandSmart(protocol::Band::SW) &&
                   controller.tuneSmartHz(98100000U) &&
                   controller.tuneSmartKhz(7074U) &&
                   controller.setDemodSmart(protocol::Demod::WFM) &&
                   controller.setDemodSmart(protocol::Demod::USB) &&
-                  controller.setSsbAgcSmart(true),
-              "Smart helpers succeed on non-@CAP third-party firmware");
+                  controller.setBandwidthSmart(56000) &&
+                  !controller.setSsbAgcSmart(true) &&
+                  !controller.enterSigIf(12) &&
+                  !controller.requestDiag(),
+              "Standard XDR mode falls back to M/T/W and blocks @ commands");
         const std::string legacy_tx = raw->takeTx();
-        check(legacy_tx.find("@BAND") == std::string::npos &&
-                  legacy_tx.find("@TUNE") == std::string::npos &&
-                  legacy_tx.find("@MODE") == std::string::npos &&
-                  legacy_tx.find("@SSB_AGC") == std::string::npos &&
+        check(legacy_tx.find('@') == std::string::npos &&
                   legacy_tx.find("M1\n") != std::string::npos &&
                   legacy_tx.find("T98100\n") != std::string::npos &&
                   legacy_tx.find("T7074\n") != std::string::npos &&
                   legacy_tx.find("M0\n") != std::string::npos &&
-                  legacy_tx.find("L1\n") != std::string::npos,
-              "Non-@CAP peers receive pure standard M0/M1/T<khz>/L1 with zero @ commands",
+                  legacy_tx.find("W56000\n") != std::string::npos,
+              "Standard XDR mode emits pure Layer A M0/M1/T/W with zero @ commands",
               "tx=" + legacy_tx);
+        controller.disconnect();
+    }
+
+    // 5b. Dual-mode negotiation: immediate @ERR,unknown -> Standard XDR mode.
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "@ERR,unknown fallback loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        raw->queueRx("@ERR,unknown");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(controller.isStandardXdrMode() && !controller.hasCapabilities(),
+              "@ERR,unknown immediately transitions probing session to Standard XDR mode");
         controller.disconnect();
     }
 
@@ -5776,7 +5870,7 @@ void testExtendedXdrProtocolUpgrades()
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
 
         // Firmware echoes 12 kHz real Low-IF -> MUST route to DiscIf (NOT Iq40k).
-        raw->queueRx("@SIG,if12,fmt=real_if,fs=48000,center=12000,bw=12000,draft=0");
+        raw->queueRx("@SIG,if,12,fmt=real_if,fs=48000,center=12000,bw=12000,draft=0");
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         eng.poll();
         auto rs1 = eng.radio().snapshot();
@@ -5786,7 +5880,7 @@ void testExtendedXdrProtocolUpgrades()
               "fmt=real_if routes ConsoleEngine to SignalMode::DiscIf (never complex IQ)");
 
         // Firmware echoes true complex IQ -> routes to Iq40k.
-        raw->queueRx("@SIG,iq,sub=zero_if,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=0");
+        raw->queueRx("@SIG,iq,zero_if,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=0");
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         eng.poll();
         auto rs2 = eng.radio().snapshot();
@@ -5795,21 +5889,11 @@ void testExtendedXdrProtocolUpgrades()
               "fmt=complex_iq routes ConsoleEngine to SignalMode::Iq40k");
 
         // Firmware echoes @SIG,off -> returns to Audio.
-        raw->queueRx("@SIG,off");
+        raw->queueRx("@SIG,off,fmt=off,fs=48000,center=0,bw=0,draft=0");
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         eng.poll();
         check(eng.signalMode() == SignalMode::Audio && !eng.iqDemodulator().enabled(),
               "@SIG,off returns ConsoleEngine to SignalMode::Audio");
-
-        // Legacy @IQ,lowif12,offset=12000,bw=12 (without explicit fmt) still routes to DiscIf.
-        raw->queueRx("@IQ,lowif12,offset=12000,bw=12,experimental=0,draft=0");
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        eng.poll();
-        auto rs3 = eng.radio().snapshot();
-        check(rs3.sig_format == protocol::SignalFormat::RealIf &&
-                  rs3.iq_bw_khz == 12 &&
-                  eng.signalMode() == SignalMode::DiscIf,
-              "@IQ,lowif12 with bw=12 infers real_if and routes to DiscIf");
         eng.radio().disconnect();
     }
 }

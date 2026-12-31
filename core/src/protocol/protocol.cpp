@@ -164,6 +164,16 @@ WireEvent eventOf(WireEvent::Type type)
 
 } // namespace
 
+const char* protocolModeName(ProtocolMode mode)
+{
+    switch (mode) {
+    case ProtocolMode::StandardXdr: return "standard_xdr";
+    case ProtocolMode::Extended: return "extended";
+    case ProtocolMode::Probing:
+    default: return "probing";
+    }
+}
+
 const char* modeName(TunerMode mode)
 {
     switch (mode) {
@@ -246,7 +256,7 @@ SignalFormat parseSignalFormat(const std::string& value)
     for (char ch : t) {
         lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
-    if (lower == "real_af" || lower == "af" || lower == "audio") {
+    if (lower == "real_af" || lower == "af" || lower == "audio" || lower == "off") {
         return SignalFormat::RealAf;
     }
     if (lower == "real_disc" || lower == "disc") {
@@ -484,26 +494,6 @@ std::string commandTune(uint32_t freq_khz, std::optional<int> fine_10hz)
     return line;
 }
 
-std::string commandFine(int fine_10hz)
-{
-    return "E" + std::to_string(fine_10hz);
-}
-
-std::string commandSsbAgc(bool fast)
-{
-    return std::string("L") + (fast ? "1" : "0");
-}
-
-std::string commandCalibrationPpm(int ppm)
-{
-    return "O" + std::to_string(ppm);
-}
-
-std::string commandNarrowPitch(int hz)
-{
-    return "N" + std::to_string(hz);
-}
-
 std::string commandBandwidth(int value)
 {
     return "W" + std::to_string(value);
@@ -654,19 +644,19 @@ std::string commandAlignmentDb(int db)
     return "V" + std::to_string(db);
 }
 
-std::string commandStatusDump()
-{
-    return "V?";
-}
-
-std::string commandDebugSnapshot()
-{
-    return "VQ";
-}
-
 std::string commandExtCap()
 {
     return "@CAP";
+}
+
+std::string commandExtInfo()
+{
+    return "@INFO";
+}
+
+std::string commandExtDiag()
+{
+    return "@DIAG";
 }
 
 std::string commandExtMode(Demod demod)
@@ -674,55 +664,39 @@ std::string commandExtMode(Demod demod)
     return std::string("@MODE,") + demodAtom(demod);
 }
 
-std::string commandExtDisc(DiscProfile profile)
+std::string commandExtSigOff()
 {
-    return std::string("@DISC,") + discProfileName(profile);
+    return "@SIG,off";
 }
 
-std::string commandExtModeRaw(RawMode raw_mode, const std::string& disc_profile)
+std::string commandExtSigDisc(DiscProfile profile)
 {
-    if (raw_mode == RawMode::DISC) {
-        if (!disc_profile.empty() && disc_profile != "off" && disc_profile != "auto") {
-            return "@MODE,disc," + disc_profile;
-        }
-        return "@MODE,disc";
+    if (profile == DiscProfile::Off) {
+        return "@SIG,off";
     }
-    if (raw_mode == RawMode::IQ) {
-        return "@MODE,iq";
+    if (profile == DiscProfile::Auto) {
+        return "@SIG,disc,fm28";
     }
-    return "@MODE,am";
+    return std::string("@SIG,disc,") + discProfileName(profile);
 }
 
-std::string commandExtIqLowif12(std::optional<int> bw_khz)
+std::string commandExtSigIf(std::optional<int> bw_khz)
 {
-    std::string line = "@IQ,lowif12";
-    if (bw_khz.has_value()) {
+    std::string line = "@SIG,if";
+    if (bw_khz.has_value() && *bw_khz > 0) {
         line += "," + std::to_string(*bw_khz);
     }
     return line;
 }
 
-std::string commandExtIqOffset(int offset_hz, std::optional<int> bw_khz)
+std::string commandExtSigIq(const std::string& submode, std::optional<int> bw_khz)
 {
-    std::string line = "@IQ,offset," + std::to_string(offset_hz);
-    if (bw_khz.has_value()) {
+    const std::string sub = submode.empty() ? "zero_if" : submode;
+    std::string line = "@SIG,iq," + sub;
+    if (bw_khz.has_value() && *bw_khz > 0) {
         line += "," + std::to_string(*bw_khz);
     }
     return line;
-}
-
-std::string commandExtIqZeroIf(std::optional<int> bw_khz)
-{
-    std::string line = "@IQ,iq0";
-    if (bw_khz.has_value()) {
-        line += "," + std::to_string(*bw_khz);
-    }
-    return line;
-}
-
-std::string commandExtIqOff()
-{
-    return "@IQ,off";
 }
 
 std::string commandExtBand(Band band)
@@ -733,16 +707,6 @@ std::string commandExtBand(Band band)
 std::string commandExtTuneHz(uint32_t freq_hz)
 {
     return "@TUNE," + std::to_string(freq_hz);
-}
-
-std::string commandExtFilterAm(int choice)
-{
-    return "@FILTER,am:" + std::to_string(choice);
-}
-
-std::string commandExtFilterFm(int bw_khz)
-{
-    return "@FILTER,fm:" + std::to_string(bw_khz);
 }
 
 std::string commandExtBandwidth(uint32_t hz)
@@ -796,7 +760,6 @@ std::string commandExtDecoder(const std::string& mode, int rtty_mode, bool rever
     return line;
 }
 
-std::string commandVersionInfo() { return "VI"; }
 std::string commandDisconnect() { return "X"; }
 
 namespace {
@@ -1018,80 +981,6 @@ std::vector<uint16_t> utf8ToUtf16(const std::string& input)
     return out;
 }
 
-std::string commandAudioInfo() { return "AI"; }
-std::string commandAudioDiagnostics() { return "AD"; }
-std::string commandAudioProfileSet(const std::string& profile, bool clear)
-{
-    return clear ? "AS," : "AS," + profile;
-}
-std::string commandTefConfigInfo() { return "TI"; }
-std::string commandTefXtalSet(int xtal_type, bool clear)
-{
-    return clear ? "TS," : "TS," + std::to_string(xtal_type);
-}
-std::string commandAuthStatus() { return "PI"; }
-std::string commandAuthResetPassword() { return "PR"; }
-std::string commandSettingsInfo() { return "SI"; }
-std::string commandSettingsReset() { return "SR"; }
-std::string commandWifiInfo() { return "WI"; }
-std::string commandWifiPower(int mode)
-{
-    return "WE," + std::to_string(mode);
-}
-std::string commandWifiMode(const std::string& mode)
-{
-    return "WM," + mode;
-}
-std::string commandWifiCredentials(const std::string& ssid, const std::string& password)
-{
-    return "WF," + ssid + "," + password;
-}
-std::string commandWifiClear() { return "WC"; }
-std::string commandBleInfo() { return "BI"; }
-std::string commandBleEnable(bool enabled)
-{
-    return std::string("BE,") + (enabled ? "1" : "0");
-}
-std::string commandNetAudioInfo() { return "OI"; }
-std::string commandTcpInfo() { return "NI"; }
-std::string commandTcpEnable(bool enabled)
-{
-    return std::string("NE,") + (enabled ? "1" : "0");
-}
-std::string commandTcpPassword(const std::string& password)
-{
-    return "NP," + password;
-}
-std::string commandTcpPort(uint16_t port)
-{
-    return "NT," + std::to_string(port);
-}
-std::string commandNetAudioEnable(bool enabled)
-{
-    return std::string("OE,") + (enabled ? "1" : "0");
-}
-std::string commandNetAudioHost(const std::string& host)
-{
-    return "OH," + host;
-}
-std::string commandNetAudioPort(uint16_t port)
-{
-    return "OP," + std::to_string(port);
-}
-std::string commandNetAudioTestTone(bool enabled)
-{
-    return std::string("OT,") + (enabled ? "1" : "0");
-}
-std::string commandRtspInfo() { return "RI"; }
-std::string commandRtspEnable(bool enabled)
-{
-    return std::string("RE,") + (enabled ? "1" : "0");
-}
-std::string commandRtspPort(uint16_t port)
-{
-    return "RP," + std::to_string(port);
-}
-
 namespace {
 
 std::vector<WireEvent> parseExtLine(const std::string& line)
@@ -1126,70 +1015,87 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         events.push_back(std::move(ev));
         return events;
     }
-    if (cmd == "@MODE") {
-        ev.type = WireEvent::Type::ExtMode;
-        if (tokens.size() >= 2) {
-            ev.text = clampText(tokens[1], kMaxFieldValue);
-            if (tokens[1] == "disc" || tokens[1] == "DISC") {
-                ev.raw_mode = RawMode::DISC;
-                if (tokens.size() >= 3) {
-                    DiscProfile profile = DiscProfile::Auto;
-                    if (parseDiscProfile(tokens[2], &profile)) {
-                        ev.disc_profile = profile;
-                    }
+    if (cmd == "@INFO") {
+        // @INFO,band=<BAND>,mode=<demod>,freq=<hz>,bw=<hz>,sig=<off|disc|if|iq>,
+        //       fmt=<off|real_disc|real_if|complex_iq>,draft=<0|1>[,stage=<n>]
+        ev.type = WireEvent::Type::ExtInfo;
+        ev.text = clampText(line, kMaxExtText);
+        for (size_t i = 1; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+            size_t eq = tokens[i].find('=');
+            if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                continue;
+            }
+            std::string key = tokens[i].substr(0, eq);
+            std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
+            ev.fields.emplace_back(key, val);
+            if (key == "band") {
+                Band b = Band::FM;
+                if (parseBand(val, &b)) ev.band = b;
+            } else if (key == "mode") {
+                Demod d = Demod::WFM;
+                if (parseDemod(val, &d)) ev.demod = d;
+            } else if (key == "freq") {
+                uint32_t hz = 0;
+                if (parseUint(val, &hz)) {
+                    ev.freq_hz = hz;
+                    ev.freq_khz = hz / 1000U;
                 }
-            } else if (tokens[1] == "iq" || tokens[1] == "IQ") {
-                ev.raw_mode = RawMode::IQ;
-                if (tokens.size() >= 3) {
-                    int bw = 0;
-                    if (parseInt(tokens[2], &bw) && bw > 0 && bw <= 1000) {
-                        ev.bw_khz = bw;
-                    }
+            } else if (key == "bw") {
+                int bw = 0;
+                if (parseInt(val, &bw) && bw >= 0) {
+                    ev.bw_hz = bw;
                 }
-            } else {
-                ev.raw_mode = RawMode::Off;
-                Demod demod = Demod::WFM;
-                if (parseDemod(tokens[1], &demod)) {
-                    ev.demod = demod;
+            } else if (key == "sig") {
+                if (val == "off") {
+                    ev.raw_mode = RawMode::Off;
+                } else if (val == "disc") {
+                    ev.raw_mode = RawMode::DISC;
+                } else if (val == "if" || val == "iq") {
+                    ev.raw_mode = RawMode::IQ;
                 }
+            } else if (key == "fmt") {
+                const SignalFormat sf = parseSignalFormat(val);
+                if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+            } else if (key == "draft") {
+                int v = 0;
+                if (parseInt(val, &v)) ev.flag2 = (v != 0);
+            } else if (key == "stage") {
+                int v = 0;
+                if (parseInt(val, &v)) ev.value = v;
             }
         }
         events.push_back(std::move(ev));
         return events;
     }
-    if (cmd == "@DISC") {
-        ev.type = WireEvent::Type::ExtDisc;
-        if (tokens.size() >= 2) {
-            ev.text = tokens[1];
-            DiscProfile profile = DiscProfile::Off;
-            if (parseDiscProfile(tokens[1], &profile)) {
-                ev.disc_profile = profile;
-                ev.raw_mode = profile == DiscProfile::Off ? RawMode::Off : RawMode::DISC;
-                ev.signal_format =
-                    profile == DiscProfile::Off ? SignalFormat::RealAf : SignalFormat::RealDisc;
+    if (cmd == "@DIAG") {
+        ev.type = WireEvent::Type::ExtDiag;
+        ev.text = clampText(line, kMaxExtText);
+        for (size_t i = 1; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+            size_t eq = tokens[i].find('=');
+            if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                continue;
             }
-            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
-                size_t eq = tokens[i].find('=');
-                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
-                    continue;
-                }
-                std::string key = tokens[i].substr(0, eq);
-                std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
-                ev.fields.emplace_back(key, val);
-                int v = 0;
-                if (key == "fmt") {
-                    const SignalFormat sf = parseSignalFormat(val);
-                    if (sf != SignalFormat::Unknown) ev.signal_format = sf;
-                } else if (key == "fs" && parseInt(val, &v) && v > 0) {
-                    ev.sample_rate_hz = v;
-                } else if (key == "bw" && parseInt(val, &v) && v > 0) {
-                    ev.bw_hz = v <= 100 ? v * 1000 : v;
-                    ev.bw_khz = v <= 100 ? v : v / 1000;
-                } else if (key == "draft" && parseInt(val, &v)) {
-                    ev.flag2 = v != 0;
-                }
+            ev.fields.emplace_back(tokens[i].substr(0, eq),
+                                   clampText(tokens[i].substr(eq + 1), kMaxFieldValue));
+        }
+        events.push_back(std::move(ev));
+        return events;
+    }
+    if (cmd == "@MODE") {
+        // Pure demod only; obsolete @MODE,iq|disc are rejected as Raw.
+        if (tokens.size() >= 2) {
+            Demod demod = Demod::WFM;
+            if (parseDemod(tokens[1], &demod)) {
+                ev.type = WireEvent::Type::ExtMode;
+                ev.text = clampText(tokens[1], kMaxFieldValue);
+                ev.raw_mode = RawMode::Off;
+                ev.demod = demod;
+                events.push_back(std::move(ev));
+                return events;
             }
         }
+        ev.type = WireEvent::Type::Raw;
+        ev.text = clampText(line, kMaxExtText);
         events.push_back(std::move(ev));
         return events;
     }
@@ -1219,27 +1125,6 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             if (parseUint(tokens[1], &hz)) {
                 ev.freq_hz = hz;
                 ev.freq_khz = hz / 1000U;
-            }
-        }
-        events.push_back(std::move(ev));
-        return events;
-    }
-    if (cmd == "@FILTER") {
-        ev.type = WireEvent::Type::ExtFilter;
-        if (tokens.size() >= 2) {
-            std::string kind = tokens[1];
-            std::string value_text;
-            size_t colon = kind.find(':');
-            if (colon != std::string::npos) {
-                value_text = kind.substr(colon + 1);
-                kind = kind.substr(0, colon);
-            } else if (tokens.size() >= 3) {
-                value_text = tokens[2];
-            }
-            ev.text = kind;
-            int v = 0;
-            if (parseInt(value_text, &v)) {
-                ev.value = v;
             }
         }
         events.push_back(std::move(ev));
@@ -1305,75 +1190,60 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         events.push_back(std::move(ev));
         return events;
     }
-    if (cmd == "@IQ") {
-        ev.type = WireEvent::Type::ExtIq;
-        if (tokens.size() >= 2) {
-            ev.text = tokens[1];
-            if (tokens[1] == "off") {
-                ev.raw_mode = RawMode::Off;
-                ev.signal_format = SignalFormat::RealAf;
-            } else {
-                ev.raw_mode = RawMode::IQ;
-                if (tokens[1] == "lowif12" || tokens[1] == "if12") {
-                    ev.signal_format = SignalFormat::RealIf;
-                }
-            }
-            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
-                size_t eq = tokens[i].find('=');
-                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
-                    continue;
-                }
-                std::string key = tokens[i].substr(0, eq);
-                std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
-                ev.fields.emplace_back(key, val);
-                if (key == "fmt") {
-                    const SignalFormat sf = parseSignalFormat(val);
-                    if (sf != SignalFormat::Unknown) ev.signal_format = sf;
-                    continue;
-                }
-                int v = 0;
-                if (!parseInt(val, &v)) {
-                    continue;
-                }
-                if (key == "offset") {
-                    ev.offset_hz = v;
-                    if (ev.center_hz == 0) ev.center_hz = v;
-                } else if (key == "center") {
-                    ev.center_hz = v;
-                    if (ev.offset_hz == 0) ev.offset_hz = v;
-                } else if (key == "fs" && v > 0) {
-                    ev.sample_rate_hz = v;
-                } else if (key == "bw" && v > 0) {
-                    ev.bw_hz = v <= 100 ? v * 1000 : v;
-                    ev.bw_khz = v <= 100 ? v : v / 1000;
-                } else if (key == "experimental") {
-                    ev.flag = v != 0;
-                } else if (key == "draft") {
-                    ev.flag2 = v != 0;
-                }
-            }
-        }
-        events.push_back(std::move(ev));
-        return events;
-    }
     if (cmd == "@SIG") {
+        // Unified flat syntax (at most 3 positional segments before key=value echo):
+        //   @SIG,off[,fmt=off,...]
+        //   @SIG,disc,<profile>[,fmt=real_disc,fs=<hz>,center=<hz>,bw=<hz>,draft=<0|1>]
+        //   @SIG,if[,<bw_khz>][,fmt=real_if,fs=<hz>,center=<hz>,bw=<hz>,draft=<0|1>]
+        //   @SIG,iq,<zero_if|offset6|offset8|offset12>[,<bw_khz>][,fmt=complex_iq,...]
         ev.type = WireEvent::Type::ExtSig;
+        size_t field_start = 2;
         if (tokens.size() >= 2) {
-            ev.text = clampText(tokens[1], kMaxFieldValue);
-            if (tokens[1] == "off") {
+            const std::string& kind = tokens[1];
+            ev.text = clampText(kind, kMaxFieldValue);
+            if (kind == "off") {
                 ev.raw_mode = RawMode::Off;
                 ev.signal_format = SignalFormat::RealAf;
-            } else if (tokens[1] == "disc") {
+            } else if (kind == "disc") {
                 ev.raw_mode = RawMode::DISC;
                 ev.signal_format = SignalFormat::RealDisc;
-            } else if (tokens[1] == "if12" || tokens[1] == "lowif12") {
+                if (tokens.size() >= 3 && tokens[2].find('=') == std::string::npos) {
+                    DiscProfile prof = DiscProfile::Off;
+                    if (parseDiscProfile(tokens[2], &prof)) {
+                        ev.disc_profile = prof;
+                    }
+                    ev.text2 = clampText(tokens[2], kMaxFieldValue);
+                    field_start = 3;
+                }
+            } else if (kind == "if") {
                 ev.raw_mode = RawMode::IQ;
                 ev.signal_format = SignalFormat::RealIf;
-            } else if (tokens[1] == "iq" || tokens[1] == "iq40") {
+                ev.text2 = "if";
+                if (tokens.size() >= 3 && tokens[2].find('=') == std::string::npos) {
+                    int bw = 0;
+                    if (parseInt(tokens[2], &bw) && bw > 0 && bw <= 1000) {
+                        ev.bw_khz = bw;
+                        ev.bw_hz = bw * 1000;
+                    }
+                    field_start = 3;
+                }
+            } else if (kind == "iq") {
                 ev.raw_mode = RawMode::IQ;
                 ev.signal_format = SignalFormat::ComplexIq;
+                if (tokens.size() >= 3 && tokens[2].find('=') == std::string::npos) {
+                    ev.text2 = clampText(tokens[2], kMaxFieldValue);
+                    field_start = 3;
+                    if (tokens.size() >= 4 && tokens[3].find('=') == std::string::npos) {
+                        int bw = 0;
+                        if (parseInt(tokens[3], &bw) && bw > 0 && bw <= 1000) {
+                            ev.bw_khz = bw;
+                            ev.bw_hz = bw * 1000;
+                        }
+                        field_start = 4;
+                    }
+                }
             }
-            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+            for (size_t i = field_start; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
                 size_t eq = tokens[i].find('=');
                 if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
                     continue;
@@ -1384,17 +1254,12 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                 if (key == "fmt") {
                     const SignalFormat sf = parseSignalFormat(val);
                     if (sf != SignalFormat::Unknown) ev.signal_format = sf;
-                } else if (key == "profile") {
-                    DiscProfile prof = DiscProfile::Off;
-                    if (parseDiscProfile(val, &prof)) ev.disc_profile = prof;
-                } else if (key == "sub") {
-                    ev.text2 = val;
                 } else {
                     int v = 0;
                     if (!parseInt(val, &v)) continue;
                     if (key == "fs" && v > 0) {
                         ev.sample_rate_hz = v;
-                    } else if (key == "center" || key == "offset") {
+                    } else if (key == "center") {
                         ev.center_hz = v;
                         ev.offset_hz = v;
                     } else if (key == "bw" && v > 0) {
@@ -1402,8 +1267,6 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                         ev.bw_khz = v <= 100 ? v : v / 1000;
                     } else if (key == "draft") {
                         ev.flag2 = v != 0;
-                    } else if (key == "experimental") {
-                        ev.flag = v != 0;
                     }
                 }
             }
@@ -1412,8 +1275,16 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
         return events;
     }
     if (cmd == "@ERR") {
+        // @ERR,<code>[,<detail>]
         ev.type = WireEvent::Type::ExtError;
-        ev.error = tokens.size() >= 2 ? tokens[1] : "unknown";
+        ev.error = tokens.size() >= 2 ? clampText(tokens[1], kMaxFieldValue) : "unknown";
+        if (tokens.size() >= 3) {
+            std::string detail = tokens[2];
+            for (size_t i = 3; i < tokens.size(); ++i) {
+                detail += "," + tokens[i];
+            }
+            ev.text = clampText(detail, kMaxFieldValue);
+        }
         events.push_back(std::move(ev));
         return events;
     }
@@ -1501,16 +1372,10 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
             events.push_back(ev);
             return events;
         }
-        int fine = 0;
-        if (parseInt(trimmed_rest, &fine)) {
-            WireEvent ev = eventOf(WireEvent::Type::Fine);
-            ev.fine_10hz = fine;
-            events.push_back(ev);
-        } else {
-            WireEvent ev = eventOf(WireEvent::Type::Error);
-            ev.error = trimmed_rest;
-            events.push_back(ev);
-        }
+        // Ghost single-letter command 'E<num>' is retired; treat as Raw.
+        WireEvent ev = eventOf(WireEvent::Type::Raw);
+        ev.text = line;
+        events.push_back(ev);
         return events;
     }
 
@@ -1545,36 +1410,6 @@ std::vector<WireEvent> parseLine(const std::string& raw_line)
         } else {
             WireEvent ev = eventOf(WireEvent::Type::Raw);
             ev.text = line;
-            events.push_back(ev);
-        }
-        return events;
-    }
-
-    case 'L': {
-        int v = 0;
-        if (parseInt(trimmed_rest, &v) && (v == 0 || v == 1)) {
-            WireEvent ev = eventOf(WireEvent::Type::SsbAgc);
-            ev.value = v;
-            events.push_back(ev);
-        }
-        return events;
-    }
-
-    case 'O': {
-        int v = 0;
-        if (parseInt(trimmed_rest, &v)) {
-            WireEvent ev = eventOf(WireEvent::Type::Calibration);
-            ev.value = v;
-            events.push_back(ev);
-        }
-        return events;
-    }
-
-    case 'N': {
-        int v = 0;
-        if (parseInt(trimmed_rest, &v) && v >= 200 && v <= 5000) {
-            WireEvent ev = eventOf(WireEvent::Type::NarrowPitch);
-            ev.value = v;
             events.push_back(ev);
         }
         return events;
@@ -1964,6 +1799,138 @@ uint32_t defaultScanStepKhz(TunerMode mode)
     case TunerMode::SAM: return 9;
     default: return 5;
     }
+}
+
+uint32_t minFreqKhz(TunerMode mode, bool extended)
+{
+    if (mode == TunerMode::FM || mode == TunerMode::NFM) {
+        return extended ? 46000U : 64000U;
+    }
+    return extended ? 5U : 144U;
+}
+
+uint32_t maxFreqKhz(TunerMode mode, bool extended)
+{
+    if (mode == TunerMode::FM || mode == TunerMode::NFM) {
+        return extended ? 327100U : 108000U;
+    }
+    return extended ? 32766U : 27000U;
+}
+
+uint32_t minFreqHz(Band band, bool extended)
+{
+    switch (band) {
+    case Band::LW:
+        return extended ? 5000U : 144000U;
+    case Band::MW:
+        return extended ? 5000U : 520000U;
+    case Band::SW:
+        return extended ? 5000U : 1711000U;
+    case Band::OIRT:
+        return extended ? 46000000U : 65000000U;
+    case Band::AIR:
+        return extended ? 46000000U : 108000000U;
+    case Band::FM:
+    default:
+        return extended ? 46000000U : 64000000U;
+    }
+}
+
+uint32_t maxFreqHz(Band band, bool extended)
+{
+    switch (band) {
+    case Band::LW:
+    case Band::MW:
+    case Band::SW:
+        return extended ? 32766000U : 27000000U;
+    case Band::OIRT:
+        return extended ? 327100000U : 74000000U;
+    case Band::AIR:
+        return extended ? 327100000U : 137000000U;
+    case Band::FM:
+    default:
+        return extended ? 327100000U : 108000000U;
+    }
+}
+
+FreqClassification classifyFrequencyHz(uint32_t freq_hz, Band current_band)
+{
+    FreqClassification res;
+    if (freq_hz < 144000U) {
+        res.is_ext = true;
+        res.suggested_band = Band::LW;
+        res.sub_band_label = "VLF / Sub-LW";
+        return res;
+    }
+    if (freq_hz <= 519999U) {
+        res.is_ext = false;
+        res.suggested_band = Band::LW;
+        res.sub_band_label = "LW";
+        return res;
+    }
+    if (freq_hz <= 1710999U) {
+        res.is_ext = false;
+        res.suggested_band = Band::MW;
+        res.sub_band_label = "MW";
+        return res;
+    }
+    if (freq_hz <= 27000000U) {
+        res.is_ext = false;
+        res.suggested_band = Band::SW;
+        res.sub_band_label = "SW";
+        return res;
+    }
+    if (freq_hz <= 32766000U) {
+        res.is_ext = true;
+        res.suggested_band = Band::SW;
+        if (freq_hz >= 28000000U && freq_hz <= 29700000U) {
+            res.sub_band_label = "10m Ham";
+        } else if (freq_hz < 28000000U) {
+            res.sub_band_label = "11m / CB";
+        } else {
+            res.sub_band_label = "Ext HF";
+        }
+        return res;
+    }
+    if (freq_hz < 64000000U) {
+        res.is_ext = true;
+        res.suggested_band = Band::FM;
+        res.sub_band_label = (freq_hz >= 50000000U && freq_hz <= 54000000U) ? "6m Ham" : "Low VHF";
+        return res;
+    }
+    if (freq_hz <= 74000000U) {
+        res.is_ext = false;
+        res.suggested_band = (current_band == Band::OIRT) ? Band::OIRT : Band::FM;
+        res.sub_band_label = (current_band == Band::OIRT) ? "OIRT" : "FM";
+        return res;
+    }
+    if (freq_hz < 108000000U) {
+        res.is_ext = false;
+        res.suggested_band = Band::FM;
+        res.sub_band_label = "FM";
+        return res;
+    }
+    if (freq_hz <= 137000000U) {
+        res.is_ext = false;
+        res.suggested_band = Band::AIR;
+        res.sub_band_label = "AIR";
+        return res;
+    }
+    if (freq_hz < 225000000U) {
+        res.is_ext = true;
+        res.suggested_band = Band::AIR;
+        res.sub_band_label = "2m VHF";
+        return res;
+    }
+    res.is_ext = true;
+    res.suggested_band = Band::AIR;
+    res.sub_band_label = "UHF Mil";
+    return res;
+}
+
+Band inferBandForFrequencyHz(uint32_t freq_hz, Band current_band)
+{
+    return classifyFrequencyHz(freq_hz, current_band).suggested_band;
 }
 
 bool fineTuneSupported(TunerMode mode, uint32_t freq_khz)

@@ -107,6 +107,9 @@ struct RadioState {
     int reconnect_attempt = 0;
     int reconnect_in_ms = 0;
     std::string last_error;
+    std::string last_error_code;
+    std::string last_error_detail;
+    protocol::ProtocolMode protocol_mode = protocol::ProtocolMode::Probing;
     protocol::TunerMode mode = protocol::TunerMode::FM;
     protocol::Demod demod = protocol::Demod::WFM;
     protocol::Band band = protocol::Band::FM;
@@ -189,12 +192,23 @@ struct RadioState {
     int cap_sig_fs_hz = 0;
     std::string cap_sig_paths;
     std::string cap_sig_iq_draft;
-    std::string cap_sig_iq_bw;
+    std::string cap_sig_bw;
+    std::vector<int> cap_sig_bw_options;
     int cap_am_filters = 0;
     int cap_fm_own_filters = 0;
+    std::string cap_bands;
+    std::string cap_demods;
+    std::string cap_feats;
     std::string cap_iq_modes;
-    std::string cap_iq_offset_choices;
+    std::vector<std::string> cap_iq_modes_list;
     std::string cap_disc_bw_options;
+    std::vector<std::string> cap_disc_profiles;
+
+    // @INFO runtime snapshot & @DIAG snapshot.
+    bool has_info = false;
+    int info_stage = -1;
+    std::string last_diag;
+    std::vector<std::pair<std::string, std::string>> diag_fields;
 
     // @CAP,net self-described companion network audio endpoints.
     bool cap_has_net = false;
@@ -206,7 +220,7 @@ struct RadioState {
     int cap_net_rtp_port = 0;
     std::string cap_net_rtp_fmt;
 
-    // Active baseband signal format echoed by @SIG / @IQ / @DISC.
+    // Active baseband signal format echoed by @SIG.
     protocol::SignalFormat sig_format = protocol::SignalFormat::Unknown;
     int sig_fs_hz = 0;
     int sig_center_hz = 0;
@@ -306,7 +320,6 @@ public:
 
     bool setMode(protocol::TunerMode mode);
     bool tune(uint32_t freq_khz, std::optional<int> fine_10hz = std::nullopt);
-    bool setFine(int fine_10hz);
     bool setBandwidth(int value);
     bool setVolume(int volume);
     bool setDeemphasis(int value);
@@ -315,26 +328,24 @@ public:
     bool setSquelch(int squelch);
     bool setAntenna(int antenna);
     bool setEqIms(bool eq, bool ims, std::optional<bool> nr = std::nullopt);
-    bool setSsbAgc(bool fast);
-    bool setNarrowPitch(int hz);
-    bool setCalibrationPpm(int ppm);
     bool setQualityInterval(int ms);
     bool setScanMaxHold(bool enabled);
     bool setExtMode(protocol::Demod demod);
-    bool setExtDisc(protocol::DiscProfile profile);
     bool setExtBand(protocol::Band band);
     bool setExtTuneHz(uint32_t freq_hz);
-    // Capability-aware smart helpers: emit @TUNE/@BAND/@MODE/@SSB_AGC when
-    // has_capabilities == true, or gracefully degrade to standard T<khz> / M0 /
-    // M1 / L0-L1 for third-party xdrd / PE5PVB / FM-DX-Tuner firmware.
+    // Dual-mode negotiation helpers.
     bool hasCapabilities() const;
+    bool isExtendedMode() const;
+    bool isStandardXdrMode() const;
+    protocol::ProtocolMode protocolMode() const;
+    // Capability-aware smart helpers: emit Layer B @ commands in Extended mode,
+    // or gracefully fall back to Layer A (T/M/W) in Standard XDR mode.
     bool tuneSmartHz(uint32_t freq_hz);
     bool tuneSmartKhz(uint32_t freq_khz);
     bool setBandSmart(protocol::Band band);
     bool setDemodSmart(protocol::Demod demod);
+    bool setBandwidthSmart(int hz);
     bool setSsbAgcSmart(bool fast);
-    bool setExtFilterAm(int choice);
-    bool setExtFilterFm(int bw_khz);
     bool setExtBandwidth(uint32_t hz);
     bool setExtStep(uint32_t hz);
     bool setExtMuteTune(bool no_mute);
@@ -344,11 +355,13 @@ public:
     bool setExtFmsi(std::optional<bool> enabled = std::nullopt);
     bool setExtDecoder(const std::string& mode, int rtty_mode = 0,
                        bool reverse = false, int pitch_hz = 700);
-    bool enterIqLowif12(std::optional<int> bw_khz = std::nullopt);
-    bool enterIqOffset(int offset_hz, std::optional<int> bw_khz = std::nullopt);
-    bool enterIqZeroIf(std::optional<int> bw_khz = std::nullopt);
-    bool exitIq();
+    bool enterSigOff();
+    bool enterSigDisc(protocol::DiscProfile profile);
+    bool enterSigIf(std::optional<int> bw_khz = std::nullopt);
+    bool enterSigIq(const std::string& submode, std::optional<int> bw_khz = std::nullopt);
     bool requestCapabilities();
+    bool requestInfo();
+    bool requestDiag();
     bool seek(int direction);
     bool setAutoSquelch(std::optional<bool> enabled = std::nullopt);
     bool setScanSensitivity(int sensitivity);
@@ -358,8 +371,6 @@ public:
     bool setScanAntenna(int antenna);
     bool setFilterIndex(int index);
     bool setAlignmentDb(int db);
-    bool statusDump();
-    bool debugSnapshot();
 
     bool startScan(uint32_t from_khz, uint32_t to_khz, uint32_t step_khz,
                    int bandwidth_hz, bool repeat);
@@ -377,9 +388,11 @@ private:
     void replaceTransport(std::shared_ptr<io::Transport> transport);
     void handleLineLocked(const std::string& line, bool* notify_log_rx);
     void handleExtCapabilityLocked(const protocol::WireEvent& event);
+    void checkCapProbeTimeoutLocked(uint64_t now_ms, bool* notify_needed);
     void resetCapabilitiesLocked();
     void syncRdsLocked();
     bool sendCommand(const std::string& command, bool log_tx = true);
+    bool sendExtCommand(const std::string& command);
     bool sendRawLineUnchecked(const std::string& line, bool log_tx);
     void pushLog(LogEntry::Kind kind, const std::string& text);
     void pushLogLocked(LogEntry::Kind kind, const std::string& text);
@@ -403,6 +416,8 @@ private:
     std::atomic<uint64_t> last_rx_steady_ms_ {0};
     bool capabilities_requested_ = false;
     bool cap_multipart_in_progress_ = false;
+    bool info_requested_ = false;
+    uint64_t cap_probe_sent_ms_ = 0;
     bool scan_saw_begin_ = false;
     protocol::Band scan_ctx_band_ = protocol::Band::FM;
     uint32_t scan_ctx_from_khz_ = 0;

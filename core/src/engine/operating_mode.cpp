@@ -72,7 +72,7 @@ const std::vector<DecoderPreset>& decoderPresets()
          true, protocol::Demod::USB, protocol::RawMode::Off, false, 12,
          false, false, ""},
         {DecoderMode::APRS, "APRS", "VHF",
-         "144.390 MHz NFM 1200 Bd AFSK; 9600 G3RUH uses @DISC,fm28 externally.",
+         "144.390 MHz NFM 1200 Bd AFSK; 9600 G3RUH uses @SIG,disc,fm28 externally.",
          true, protocol::Demod::NFM, protocol::RawMode::Off, false, 12,
          false, false, ""},
         {DecoderMode::SSTV, "SSTV", "HF/VHF",
@@ -84,7 +84,7 @@ const std::vector<DecoderPreset>& decoderPresets()
          true, protocol::Demod::USB, protocol::RawMode::Off, false, 12,
          false, false, ""},
         {DecoderMode::DRM, "DRM30", "Wideband",
-         "HF 10 kHz OFDM via IQ/IF stereo; routes @IQ,lowif12,12. "
+         "HF 10 kHz OFDM via Low-IF stereo; routes @SIG,if,12. "
          "DRM+ (~96 kHz VHF) needs an external SDR; 48 kHz UAC is insufficient.",
          true, protocol::Demod::WFM, protocol::RawMode::IQ, true, 12,
          true, false, ""},
@@ -140,21 +140,21 @@ RouteResult applyDecoderPreset(RadioController& radio, decode::DecoderMode mode)
         return result;
     }
     if (preset->raw_mode == protocol::RawMode::IQ) {
-        if (!radio.enterIqLowif12(preset->iq_bw_khz)) {
+        if (!radio.enterSigIf(preset->iq_bw_khz)) {
             result.ok = false;
-            result.message = "failed to send @IQ route";
+            result.message = "failed to send @SIG,if route";
             return result;
         }
-        result.message = "route: @IQ,lowif12," + std::to_string(preset->iq_bw_khz);
+        result.message = "route: @SIG,if," + std::to_string(preset->iq_bw_khz);
         return result;
     }
     if (preset->raw_mode == protocol::RawMode::DISC) {
-        if (!radio.sendRaw(protocol::commandExtModeRaw(protocol::RawMode::DISC))) {
+        if (!radio.enterSigDisc(protocol::DiscProfile::Fm28)) {
             result.ok = false;
-            result.message = "failed to send @MODE,disc route";
+            result.message = "failed to send @SIG,disc route";
             return result;
         }
-        result.message = "route: @MODE,disc";
+        result.message = "route: @SIG,disc,fm28";
         return result;
     }
     if (!radio.setDemodSmart(preset->demod)) {
@@ -162,7 +162,7 @@ RouteResult applyDecoderPreset(RadioController& radio, decode::DecoderMode mode)
         result.message = "failed to send mode route";
         return result;
     }
-    result.message = radio.hasCapabilities()
+    result.message = radio.isExtendedMode()
                          ? (std::string("route: @MODE,") + protocol::demodAtom(preset->demod))
                          : "route: standard M0/M1";
     return result;

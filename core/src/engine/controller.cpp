@@ -334,6 +334,8 @@ bool RadioController::connect(const std::string& path, int baud)
             state_.scan_active = false;
             resetCapabilitiesLocked();
             capabilities_requested_ = false;
+            info_requested_ = false;
+            cap_probe_sent_ms_ = 0;
             last_error_.clear();
             state_.last_error.clear();
             rds_decoder_.reset();
@@ -564,8 +566,13 @@ bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_
         return false;
     }
     if (log_tx) {
-        // Redact sensitive password management commands (NP,<pw> and WF,<ssid>,<pw>).
+        // Redact sensitive password management commands:
+        //   NP,<pw>, WF,<ssid>,<pw>, @SYS,tcp,pass,<pw>, @SYS,wifi,sta,<ssid>,<pw>.
         std::string safe_cmd = command;
+        std::string lower_cmd = command;
+        for (char& ch : lower_cmd) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
         if (safe_cmd.rfind("NP,", 0) == 0) {
             safe_cmd = "NP,<redacted>";
         } else if (safe_cmd.rfind("WF,", 0) == 0) {
@@ -575,10 +582,30 @@ bool RadioController::sendRawLineUnchecked(const std::string& command, bool log_
             } else {
                 safe_cmd = "WF,<redacted>";
             }
+        } else if (lower_cmd.rfind("@sys,tcp,pass,", 0) == 0) {
+            safe_cmd = safe_cmd.substr(0, 14) + "<redacted>";
+        } else if (lower_cmd.rfind("@sys,wifi,sta,", 0) == 0) {
+            const size_t pw_comma = safe_cmd.find(',', 14);
+            if (pw_comma != std::string::npos) {
+                safe_cmd = safe_cmd.substr(0, pw_comma + 1) + "<redacted>";
+            } else {
+                safe_cmd = safe_cmd.substr(0, 14) + "<redacted>";
+            }
         }
         pushLog(LogEntry::Kind::Tx, safe_cmd);
     }
     return true;
+}
+
+bool RadioController::sendExtCommand(const std::string& command)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_.protocol_mode != protocol::ProtocolMode::Extended) {
+            return false;
+        }
+    }
+    return sendCommand(command);
 }
 
 bool RadioController::sendCommand(const std::string& command, bool log_tx)
@@ -714,6 +741,7 @@ void RadioController::syncRdsLocked()
 
 void RadioController::resetCapabilitiesLocked()
 {
+    state_.protocol_mode = protocol::ProtocolMode::Probing;
     state_.has_capabilities = false;
     state_.cap_proto_version = 0;
     state_.capabilities.clear();
@@ -743,12 +771,23 @@ void RadioController::resetCapabilitiesLocked()
     state_.cap_sig_fs_hz = 0;
     state_.cap_sig_paths.clear();
     state_.cap_sig_iq_draft.clear();
-    state_.cap_sig_iq_bw.clear();
+    state_.cap_sig_bw.clear();
+    state_.cap_sig_bw_options.clear();
     state_.cap_am_filters = 0;
     state_.cap_fm_own_filters = 0;
+    state_.cap_bands.clear();
+    state_.cap_demods.clear();
+    state_.cap_feats.clear();
     state_.cap_iq_modes.clear();
-    state_.cap_iq_offset_choices.clear();
+    state_.cap_iq_modes_list.clear();
     state_.cap_disc_bw_options.clear();
+    state_.cap_disc_profiles.clear();
+    state_.has_info = false;
+    state_.info_stage = -1;
+    state_.last_diag.clear();
+    state_.diag_fields.clear();
+    state_.last_error_code.clear();
+    state_.last_error_detail.clear();
     state_.cap_has_net = false;
     state_.cap_net_http_port = 0;
     state_.cap_net_audio_http.clear();
@@ -763,6 +802,25 @@ void RadioController::resetCapabilitiesLocked()
     state_.sig_bw_hz = 0;
     state_.sig_draft = false;
     cap_multipart_in_progress_ = false;
+    info_requested_ = false;
+    cap_probe_sent_ms_ = 0;
+}
+
+void RadioController::checkCapProbeTimeoutLocked(uint64_t now_ms, bool* notify_needed)
+{
+    constexpr uint64_t kCapProbeTimeoutMs = 400U;
+    if (state_.session_ready && capabilities_requested_ &&
+        state_.protocol_mode == protocol::ProtocolMode::Probing &&
+        cap_probe_sent_ms_ > 0 && (now_ms - cap_probe_sent_ms_ >= kCapProbeTimeoutMs)) {
+        state_.protocol_mode = protocol::ProtocolMode::StandardXdr;
+        state_.has_capabilities = false;
+        cap_probe_sent_ms_ = 0;
+        pushLogLocked(LogEntry::Kind::System,
+                      "Standard XDR mode (no @CAP reply within 400 ms)");
+        if (notify_needed != nullptr) {
+            *notify_needed = true;
+        }
+    }
 }
 
 void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
@@ -804,6 +862,27 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         return false;
     };
 
+    auto splitPipe = [&](const std::string& list) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (list.empty()) {
+            return out;
+        }
+        size_t pos = 0;
+        while (pos <= list.size()) {
+            size_t next = list.find('|', pos);
+            std::string part =
+                next == std::string::npos ? list.substr(pos) : list.substr(pos, next - pos);
+            if (!part.empty() && toLower(part) != "none") {
+                out.push_back(part);
+            }
+            if (next == std::string::npos) {
+                break;
+            }
+            pos = next + 1;
+        }
+        return out;
+    };
+
     // Bound total entries stored in state_.capabilities so untrusted servers emitting
     // many unknown @CAP groups cannot grow the map unboundedly across snapshots.
     constexpr size_t kMaxCapabilityEntries = 256;
@@ -822,6 +901,10 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     if (group_lower == "end") {
         cap_multipart_in_progress_ = false;
         state_.has_capabilities = true;
+        state_.protocol_mode = protocol::ProtocolMode::Extended;
+        cap_probe_sent_ms_ = 0;
+        pushLogLocked(LogEntry::Kind::System,
+                      "Extended mode (@CAP proto=" + std::to_string(state_.cap_proto_version) + ")");
         return;
     }
 
@@ -867,16 +950,19 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
         };
         if (group_lower == "rx") {
             if (auto bands = getEv("bands")) {
+                state_.cap_bands = *bands;
                 state_.cap_air = hasPipeToken(*bands, "air");
                 state_.cap_oirt = hasPipeToken(*bands, "oirt");
             }
             if (auto demod = getEv("demod")) {
+                state_.cap_demods = *demod;
                 state_.cap_ssb = hasPipeToken(*demod, "usb") || hasPipeToken(*demod, "lsb") ||
                                  hasPipeToken(*demod, "ssb");
                 state_.cap_sam = hasPipeToken(*demod, "sam");
                 state_.cap_nfm = hasPipeToken(*demod, "nfm");
             }
             if (auto feat = getEv("feat")) {
+                state_.cap_feats = *feat;
                 state_.cap_fmsi = hasPipeToken(*feat, "fmsi") ||
                                   hasPipeToken(*feat, "fmsi_unlocked") ||
                                   hasPipeToken(*feat, "fmsi_locked");
@@ -901,30 +987,46 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
             if (auto paths = getEv("paths")) {
                 state_.cap_sig_paths = *paths;
                 state_.cap_disc_supported = hasPipeToken(*paths, "disc");
-                state_.cap_iq_lowif12 = hasPipeToken(*paths, "if12") || hasPipeToken(*paths, "lowif12");
+                state_.cap_iq_lowif12 = hasPipeToken(*paths, "if") ||
+                                        hasPipeToken(*paths, "if12") ||
+                                        hasPipeToken(*paths, "lowif12");
                 state_.cap_iq_complex_supported =
-                    hasPipeToken(*paths, "iq40") || hasPipeToken(*paths, "iq") ||
+                    hasPipeToken(*paths, "iq") || hasPipeToken(*paths, "iq40") ||
                     hasPipeToken(*paths, "complex_iq");
                 state_.cap_iq_supported = state_.cap_iq_lowif12 || state_.cap_iq_complex_supported;
-                state_.cap_iq_modes = *paths;
             }
             if (auto disc = getEv("disc")) {
                 state_.cap_disc_bw_options = *disc;
-                if (!disc->empty()) {
+                state_.cap_disc_profiles = splitPipe(*disc);
+                if (!state_.cap_disc_profiles.empty()) {
                     state_.cap_disc_supported = true;
                 }
             }
+            if (auto iq_modes = getEv("iq_modes")) {
+                state_.cap_iq_modes = *iq_modes;
+                state_.cap_iq_modes_list = splitPipe(*iq_modes);
+                state_.cap_iq_zero_if = hasPipeToken(*iq_modes, "zero_if");
+                state_.cap_iq_stereo_offset = hasPipeToken(*iq_modes, "offset6") ||
+                                              hasPipeToken(*iq_modes, "offset8") ||
+                                              hasPipeToken(*iq_modes, "offset12") ||
+                                              hasPipeToken(*iq_modes, "stereo_offset");
+            }
             if (auto iq_draft = getEv("iq_draft")) {
                 state_.cap_sig_iq_draft = *iq_draft;
-                state_.cap_iq_stereo_offset = hasPipeToken(*iq_draft, "stereo_offset");
-                state_.cap_iq_zero_if = hasPipeToken(*iq_draft, "zero_if");
-                state_.cap_iq_draft_q = !iq_draft->empty();
+                const std::string low = toLower(*iq_draft);
+                state_.cap_iq_draft_q =
+                    (low == "1" || low == "true" || hasPipeToken(*iq_draft, "zero_if") ||
+                     hasPipeToken(*iq_draft, "stereo_offset"));
             }
-            if (auto iq_off = getEv("iq_off")) {
-                state_.cap_iq_offset_choices = *iq_off;
-            }
-            if (auto iq_bw = getEv("iq_bw")) {
-                state_.cap_sig_iq_bw = *iq_bw;
+            if (auto sig_bw = getEv("sig_bw")) {
+                state_.cap_sig_bw = *sig_bw;
+                state_.cap_sig_bw_options.clear();
+                for (const std::string& tok : splitPipe(*sig_bw)) {
+                    const int bw = parseIntSafe(tok, 0);
+                    if (bw > 0) {
+                        state_.cap_sig_bw_options.push_back(bw);
+                    }
+                }
             }
         } else if (group_lower == "net") {
             state_.cap_has_net = true;
@@ -957,6 +1059,8 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     // Legacy single-line "@CAP,version=...,..." (no proto key, no group token).
     resetCapabilitiesLocked();
     state_.has_capabilities = true;
+    state_.protocol_mode = protocol::ProtocolMode::Extended;
+    cap_probe_sent_ms_ = 0;
     for (const auto& entry : ev.fields) {
         putCap(entry.first, entry.second);
     }
@@ -997,8 +1101,9 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
     state_.cap_am_filters = getInt("am_filters");
     state_.cap_fm_own_filters = getInt("fm_own_filters");
     state_.cap_iq_modes = get("iq_modes");
-    state_.cap_iq_offset_choices = get("iq_offset_choices");
+    state_.cap_iq_modes_list = splitPipe(state_.cap_iq_modes);
     state_.cap_disc_bw_options = get("disc_bw_options");
+    state_.cap_disc_profiles = splitPipe(state_.cap_disc_bw_options);
 }
 
 void RadioController::handleLineLocked(const std::string& line, bool* notify_log_rx)
@@ -1080,18 +1185,6 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.raw_mode = protocol::RawMode::Off;
             state_.demod = ev.mode == protocol::TunerMode::AM ? protocol::Demod::AM
                                                              : protocol::Demod::WFM;
-            break;
-        case protocol::WireEvent::Type::Fine:
-            state_.fine_10hz = ev.fine_10hz;
-            break;
-        case protocol::WireEvent::Type::SsbAgc:
-            state_.ssb_agc = ev.value;
-            break;
-        case protocol::WireEvent::Type::Calibration:
-            state_.calibration_ppm = ev.value;
-            break;
-        case protocol::WireEvent::Type::NarrowPitch:
-            state_.narrow_pitch_hz = ev.value;
             break;
         case protocol::WireEvent::Type::Bandwidth:
             state_.bandwidth = ev.value;
@@ -1233,43 +1326,47 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         case protocol::WireEvent::Type::ExtCapability:
             handleExtCapabilityLocked(ev);
             break;
-        case protocol::WireEvent::Type::ExtMode:
+        case protocol::WireEvent::Type::ExtInfo:
+            state_.has_info = true;
+            state_.band = ev.band;
+            state_.demod = ev.demod;
+            state_.mode = (ev.demod == protocol::Demod::WFM) ? protocol::TunerMode::FM
+                                                             : protocol::TunerMode::AM;
+            if (ev.freq_hz > 0) {
+                state_.freq_hz = ev.freq_hz;
+                state_.freq_khz = ev.freq_hz / 1000U;
+            }
+            if (ev.bw_hz >= 0) {
+                state_.bandwidth = ev.bw_hz;
+                state_.bandwidth_hz = ev.bw_hz;
+            }
             state_.raw_mode = ev.raw_mode;
-            if (ev.raw_mode == protocol::RawMode::Off) {
-                state_.demod = ev.demod;
-                state_.mode = state_.demod == protocol::Demod::AM ||
-                                      state_.demod == protocol::Demod::USB ||
-                                      state_.demod == protocol::Demod::LSB ||
-                                      state_.demod == protocol::Demod::SAM ||
-                                      state_.demod == protocol::Demod::CW ||
-                                      state_.demod == protocol::Demod::RTTY ||
-                                      state_.demod == protocol::Demod::PSK ||
-                                      state_.demod == protocol::Demod::NFM
-                                  ? protocol::TunerMode::AM
-                                  : protocol::TunerMode::FM;
-            } else if (ev.raw_mode == protocol::RawMode::DISC) {
-                if (ev.disc_profile != protocol::DiscProfile::Off) {
-                    state_.disc_profile = ev.disc_profile;
-                }
-            } else if (ev.raw_mode == protocol::RawMode::IQ) {
-                if (ev.bw_khz == 12 || ev.bw_khz == 17) {
-                    state_.iq_bw_khz = ev.bw_khz;
-                }
-            }
-            break;
-        case protocol::WireEvent::Type::ExtDisc:
-            state_.disc_profile = ev.disc_profile;
-            if (ev.disc_profile == protocol::DiscProfile::Off) {
-                state_.raw_mode = protocol::RawMode::Off;
-            } else {
-                state_.raw_mode = protocol::RawMode::DISC;
-            }
             if (ev.signal_format != protocol::SignalFormat::Unknown) {
                 state_.sig_format = ev.signal_format;
             }
-            if (ev.sample_rate_hz > 0) state_.sig_fs_hz = ev.sample_rate_hz;
-            if (ev.bw_hz > 0) state_.sig_bw_hz = ev.bw_hz;
             state_.sig_draft = ev.flag2;
+            state_.iq_draft = ev.flag2;
+            if (ev.value > 0) {
+                state_.info_stage = ev.value;
+            }
+            break;
+        case protocol::WireEvent::Type::ExtDiag:
+            state_.last_diag = ev.text;
+            state_.diag_fields = ev.fields;
+            break;
+        case protocol::WireEvent::Type::ExtMode:
+            state_.raw_mode = protocol::RawMode::Off;
+            state_.demod = ev.demod;
+            state_.mode = ev.demod == protocol::Demod::AM ||
+                                  ev.demod == protocol::Demod::USB ||
+                                  ev.demod == protocol::Demod::LSB ||
+                                  ev.demod == protocol::Demod::SAM ||
+                                  ev.demod == protocol::Demod::CW ||
+                                  ev.demod == protocol::Demod::RTTY ||
+                                  ev.demod == protocol::Demod::PSK ||
+                                  ev.demod == protocol::Demod::NFM
+                              ? protocol::TunerMode::AM
+                              : protocol::TunerMode::FM;
             break;
         case protocol::WireEvent::Type::ExtBand:
             if (ev.band != state_.band && !state_.scan_active && !state_.scan_points.empty()) {
@@ -1292,13 +1389,6 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                 state_.freq_khz = ev.freq_hz / 1000U;
             }
             state_.seeking = false;
-            break;
-        case protocol::WireEvent::Type::ExtFilter:
-            if (ev.text == "am") {
-                state_.am_filter = ev.value;
-            } else if (ev.text == "fm") {
-                state_.fm_custom_bw_khz = ev.value;
-            }
             break;
         case protocol::WireEvent::Type::ExtBandwidth:
             state_.bandwidth = ev.value;
@@ -1341,34 +1431,6 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                 }
             }
             break;
-        case protocol::WireEvent::Type::ExtIq:
-            state_.raw_mode = ev.raw_mode;
-            state_.iq_mode = ev.text.empty() ? "off" : ev.text;
-            if (ev.raw_mode == protocol::RawMode::Off) {
-                state_.iq_mode = "off";
-                state_.iq_offset_hz = 0;
-                state_.iq_experimental = false;
-                state_.iq_draft = false;
-                state_.sig_format = protocol::SignalFormat::RealAf;
-                state_.sig_center_hz = 0;
-                state_.sig_bw_hz = 0;
-                state_.sig_draft = false;
-            } else {
-                state_.iq_offset_hz = ev.offset_hz;
-                state_.iq_experimental = ev.flag;
-                state_.iq_draft = ev.flag2;
-                if (ev.bw_khz > 0) {
-                    state_.iq_bw_khz = ev.bw_khz;
-                }
-                if (ev.signal_format != protocol::SignalFormat::Unknown) {
-                    state_.sig_format = ev.signal_format;
-                }
-                if (ev.sample_rate_hz > 0) state_.sig_fs_hz = ev.sample_rate_hz;
-                state_.sig_center_hz = ev.center_hz;
-                if (ev.bw_hz > 0) state_.sig_bw_hz = ev.bw_hz;
-                state_.sig_draft = ev.flag2;
-            }
-            break;
         case protocol::WireEvent::Type::ExtSig:
             state_.raw_mode = ev.raw_mode;
             if (ev.signal_format != protocol::SignalFormat::Unknown) {
@@ -1397,8 +1459,20 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             break;
         case protocol::WireEvent::Type::ExtError:
-            last_error_ = ev.error;
-            pushLogLocked(LogEntry::Kind::Error, "device @ERR: " + ev.error);
+            state_.last_error_code = ev.error;
+            state_.last_error_detail = ev.text;
+            last_error_ = ev.text.empty() ? ev.error : (ev.error + "," + ev.text);
+            state_.last_error = last_error_;
+            if (ev.error == "unknown" &&
+                state_.protocol_mode == protocol::ProtocolMode::Probing) {
+                state_.protocol_mode = protocol::ProtocolMode::StandardXdr;
+                state_.has_capabilities = false;
+                cap_probe_sent_ms_ = 0;
+                pushLogLocked(LogEntry::Kind::System,
+                              "Standard XDR mode (@CAP rejected with @ERR,unknown)");
+            } else {
+                pushLogLocked(LogEntry::Kind::Error, "device @ERR: " + last_error_);
+            }
             break;
         case protocol::WireEvent::Type::Raw:
         case protocol::WireEvent::Type::None:
@@ -1441,12 +1515,21 @@ void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
             break;
         }
         if (n == 0) {
+            bool timeout_notify = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                checkCapProbeTimeoutLocked(steadyMillis(), &timeout_notify);
+            }
+            if (timeout_notify) {
+                notify();
+            }
             continue;
         }
         last_rx_steady_ms_.store(steadyMillis());
         bool notify_log_rx = true;
         bool got_line = false;
         bool request_caps = false;
+        bool request_info = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             state_.stream_stalled = false;
@@ -1459,19 +1542,32 @@ void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
                 }
+                if (line.empty()) {
+                    continue; // Tolerate double-newline \n\n on S frames (e.g. PE5PVB v3.0.0).
+                }
                 handleLineLocked(line, &notify_log_rx);
                 got_line = true;
                 if (state_.session_ready && !capabilities_requested_) {
                     capabilities_requested_ = true;
+                    cap_probe_sent_ms_ = steadyMillis();
                     request_caps = true;
                 }
+                if (state_.protocol_mode == protocol::ProtocolMode::Extended &&
+                    state_.has_capabilities && !info_requested_) {
+                    info_requested_ = true;
+                    request_info = true;
+                }
             }
+            checkCapProbeTimeoutLocked(steadyMillis(), &got_line);
             if (rx_buffer_.size() > 4096) {
                 rx_buffer_.clear();
             }
         }
         if (request_caps) {
             (void)sendCommand(protocol::commandExtCap());
+        }
+        if (request_info) {
+            (void)sendCommand(protocol::commandExtInfo());
         }
         if (got_line) {
             notify();
@@ -1571,6 +1667,14 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
 
                 const uint64_t now = steadyMillis();
                 if (n == 0) {
+                    bool cap_timeout_notify = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        checkCapProbeTimeoutLocked(now, &cap_timeout_notify);
+                    }
+                    if (cap_timeout_notify) {
+                        notify();
+                    }
                     const uint64_t timeout_u64 = static_cast<uint64_t>(options.connect_timeout_ms);
                     if (stage == TcpStage::WaitSalt && now - stage_start_ms > timeout_u64) {
                         std::lock_guard<std::mutex> lock(mutex_);
@@ -1623,6 +1727,7 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
                 std::string auth_response_to_send;
                 bool send_startup_x = false;
                 bool request_caps = false;
+                bool request_info = false;
                 bool got_event = false;
 
                 {
@@ -1705,10 +1810,18 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
                             if (!capabilities_requested_ &&
                                 state_.auth_role != AuthRole::Guest) {
                                 capabilities_requested_ = true;
+                                cap_probe_sent_ms_ = now;
                                 request_caps = true;
+                            }
+                            if (state_.protocol_mode == protocol::ProtocolMode::Extended &&
+                                state_.has_capabilities && !info_requested_ &&
+                                state_.auth_role != AuthRole::Guest) {
+                                info_requested_ = true;
+                                request_info = true;
                             }
                         }
                     }
+                    checkCapProbeTimeoutLocked(now, &got_event);
                     if (rx_buffer_.size() > 4096) {
                         rx_buffer_.clear();
                     }
@@ -1728,6 +1841,9 @@ void RadioController::tcpSessionLoop(TcpConnectOptions options,
                 }
                 if (request_caps) {
                     (void)sendCommand(protocol::commandExtCap());
+                }
+                if (request_info) {
+                    (void)sendCommand(protocol::commandExtInfo());
                 }
                 if (got_event) {
                     notify();
@@ -1821,11 +1937,6 @@ bool RadioController::tune(uint32_t freq_khz, std::optional<int> fine_10hz)
     return sendCommand(protocol::commandTune(freq_khz, fine_10hz));
 }
 
-bool RadioController::setFine(int fine_10hz)
-{
-    return sendCommand(protocol::commandFine(fine_10hz));
-}
-
 bool RadioController::setBandwidth(int value)
 {
     return sendCommand(protocol::commandBandwidth(value));
@@ -1864,21 +1975,6 @@ bool RadioController::setAntenna(int antenna)
 bool RadioController::setEqIms(bool eq, bool ims, std::optional<bool> nr)
 {
     return sendCommand(protocol::commandEqIms(eq, ims, nr));
-}
-
-bool RadioController::setSsbAgc(bool fast)
-{
-    return sendCommand(protocol::commandSsbAgc(fast));
-}
-
-bool RadioController::setNarrowPitch(int hz)
-{
-    return sendCommand(protocol::commandNarrowPitch(hz));
-}
-
-bool RadioController::setCalibrationPpm(int ppm)
-{
-    return sendCommand(protocol::commandCalibrationPpm(ppm));
 }
 
 bool RadioController::setQualityInterval(int ms)
@@ -2007,22 +2103,17 @@ bool RadioController::tuneToScanFrequency(uint32_t freq_khz)
 
 bool RadioController::setExtMode(protocol::Demod demod)
 {
-    return sendCommand(protocol::commandExtMode(demod));
-}
-
-bool RadioController::setExtDisc(protocol::DiscProfile profile)
-{
-    return sendCommand(protocol::commandExtDisc(profile));
+    return sendExtCommand(protocol::commandExtMode(demod));
 }
 
 bool RadioController::setExtBand(protocol::Band band)
 {
-    return sendCommand(protocol::commandExtBand(band));
+    return sendExtCommand(protocol::commandExtBand(band));
 }
 
 bool RadioController::setExtTuneHz(uint32_t freq_hz)
 {
-    return sendCommand(protocol::commandExtTuneHz(freq_hz));
+    return sendExtCommand(protocol::commandExtTuneHz(freq_hz));
 }
 
 bool RadioController::hasCapabilities() const
@@ -2031,9 +2122,27 @@ bool RadioController::hasCapabilities() const
     return state_.has_capabilities;
 }
 
+bool RadioController::isExtendedMode() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_.protocol_mode == protocol::ProtocolMode::Extended;
+}
+
+bool RadioController::isStandardXdrMode() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_.protocol_mode == protocol::ProtocolMode::StandardXdr;
+}
+
+protocol::ProtocolMode RadioController::protocolMode() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_.protocol_mode;
+}
+
 bool RadioController::tuneSmartHz(uint32_t freq_hz)
 {
-    if (hasCapabilities()) {
+    if (isExtendedMode()) {
         return setExtTuneHz(freq_hz);
     }
     const uint32_t khz = (freq_hz + 500U) / 1000U;
@@ -2042,7 +2151,7 @@ bool RadioController::tuneSmartHz(uint32_t freq_hz)
 
 bool RadioController::tuneSmartKhz(uint32_t freq_khz)
 {
-    if (hasCapabilities()) {
+    if (isExtendedMode()) {
         return setExtTuneHz(freq_khz * 1000U);
     }
     return tune(freq_khz);
@@ -2050,7 +2159,7 @@ bool RadioController::tuneSmartKhz(uint32_t freq_khz)
 
 bool RadioController::setBandSmart(protocol::Band band)
 {
-    if (hasCapabilities()) {
+    if (isExtendedMode()) {
         return setExtBand(band);
     }
     const bool is_fm_family = band == protocol::Band::FM || band == protocol::Band::OIRT ||
@@ -2060,95 +2169,110 @@ bool RadioController::setBandSmart(protocol::Band band)
 
 bool RadioController::setDemodSmart(protocol::Demod demod)
 {
-    if (hasCapabilities()) {
+    if (isExtendedMode()) {
         return setExtMode(demod);
     }
     const bool is_fm_family = demod == protocol::Demod::WFM || demod == protocol::Demod::NFM;
     return setMode(is_fm_family ? protocol::TunerMode::FM : protocol::TunerMode::AM);
 }
 
+bool RadioController::setBandwidthSmart(int hz)
+{
+    if (hz < 0) {
+        return false;
+    }
+    if (isExtendedMode()) {
+        return setExtBandwidth(static_cast<uint32_t>(hz));
+    }
+    return setBandwidth(hz);
+}
+
 bool RadioController::setSsbAgcSmart(bool fast)
 {
-    if (hasCapabilities()) {
+    if (isExtendedMode()) {
         return setExtSsbAgc(fast);
     }
-    return setSsbAgc(fast);
-}
-
-bool RadioController::setExtFilterAm(int choice)
-{
-    return sendCommand(protocol::commandExtFilterAm(choice));
-}
-
-bool RadioController::setExtFilterFm(int bw_khz)
-{
-    return sendCommand(protocol::commandExtFilterFm(bw_khz));
+    return false;
 }
 
 bool RadioController::setExtBandwidth(uint32_t hz)
 {
-    return sendCommand(protocol::commandExtBandwidth(hz));
+    return sendExtCommand(protocol::commandExtBandwidth(hz));
 }
 
 bool RadioController::setExtStep(uint32_t hz)
 {
-    return sendCommand(protocol::commandExtStep(hz));
+    return sendExtCommand(protocol::commandExtStep(hz));
 }
 
 bool RadioController::setExtMuteTune(bool no_mute)
 {
-    return sendCommand(protocol::commandExtMuteTune(no_mute));
+    return sendExtCommand(protocol::commandExtMuteTune(no_mute));
 }
 
 bool RadioController::setExtSsbAgc(bool fast)
 {
-    return sendCommand(protocol::commandExtSsbAgc(fast));
+    return sendExtCommand(protocol::commandExtSsbAgc(fast));
 }
 
 bool RadioController::setExtSamSide(int side)
 {
-    return sendCommand(protocol::commandExtSamSide(side));
+    return sendExtCommand(protocol::commandExtSamSide(side));
 }
 
 bool RadioController::setExtPolar(int mode)
 {
-    return sendCommand(protocol::commandExtPolar(mode));
+    return sendExtCommand(protocol::commandExtPolar(mode));
 }
 
 bool RadioController::setExtFmsi(std::optional<bool> enabled)
 {
-    return sendCommand(protocol::commandExtFmsi(enabled));
+    return sendExtCommand(protocol::commandExtFmsi(enabled));
 }
 
 bool RadioController::setExtDecoder(const std::string& mode, int rtty_mode, bool reverse,
                                     int pitch_hz)
 {
-    return sendCommand(protocol::commandExtDecoder(mode, rtty_mode, reverse, pitch_hz));
+    return sendExtCommand(protocol::commandExtDecoder(mode, rtty_mode, reverse, pitch_hz));
 }
 
-bool RadioController::enterIqLowif12(std::optional<int> bw_khz)
+bool RadioController::enterSigOff()
 {
-    return sendCommand(protocol::commandExtIqLowif12(bw_khz));
+    return sendExtCommand(protocol::commandExtSigOff());
 }
 
-bool RadioController::enterIqOffset(int offset_hz, std::optional<int> bw_khz)
+bool RadioController::enterSigDisc(protocol::DiscProfile profile)
 {
-    return sendCommand(protocol::commandExtIqOffset(offset_hz, bw_khz));
+    return sendExtCommand(protocol::commandExtSigDisc(profile));
 }
 
-bool RadioController::enterIqZeroIf(std::optional<int> bw_khz)
+bool RadioController::enterSigIf(std::optional<int> bw_khz)
 {
-    return sendCommand(protocol::commandExtIqZeroIf(bw_khz));
+    return sendExtCommand(protocol::commandExtSigIf(bw_khz));
 }
 
-bool RadioController::exitIq()
+bool RadioController::enterSigIq(const std::string& submode, std::optional<int> bw_khz)
 {
-    return sendCommand(protocol::commandExtIqOff());
+    return sendExtCommand(protocol::commandExtSigIq(submode, bw_khz));
 }
 
 bool RadioController::requestCapabilities()
 {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cap_probe_sent_ms_ = steadyMillis();
+    }
     return sendCommand(protocol::commandExtCap());
+}
+
+bool RadioController::requestInfo()
+{
+    return sendExtCommand(protocol::commandExtInfo());
+}
+
+bool RadioController::requestDiag()
+{
+    return sendExtCommand(protocol::commandExtDiag());
 }
 
 bool RadioController::seek(int direction)
@@ -2208,16 +2332,6 @@ bool RadioController::setAlignmentDb(int db)
     return sendCommand(protocol::commandAlignmentDb(db));
 }
 
-bool RadioController::statusDump()
-{
-    return sendCommand(protocol::commandStatusDump());
-}
-
-bool RadioController::debugSnapshot()
-{
-    return sendCommand(protocol::commandDebugSnapshot());
-}
-
 bool RadioController::tuneToScanPeak()
 {
     protocol::ScanPoint best {};
@@ -2239,8 +2353,11 @@ bool RadioController::tuneToScanPeak()
 
 bool RadioController::requestStateDump()
 {
-    // Standard XDR session refresh uses 'x'; never send 'M?'/'T?' which cause
-    // legacy firmware using atoi("?")==0 to forcibly switch back to FM.
+    // In Extended mode request @INFO; in Standard XDR mode refresh via 'x'.
+    // Never send 'M?'/'T?' which cause legacy firmware using atoi("?")==0 to switch to FM.
+    if (isExtendedMode()) {
+        return sendExtCommand(protocol::commandExtInfo());
+    }
     return sendCommand("x");
 }
 

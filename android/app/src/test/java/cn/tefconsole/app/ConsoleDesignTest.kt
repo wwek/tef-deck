@@ -1,6 +1,7 @@
 package cn.tefconsole.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,40 @@ class ConsoleDesignTest {
         assertEquals(7_074_000, parseFrequencyInputToHz("7074", "SW"))
         assertNull(parseFrequencyInputToHz("", "FM"))
         assertNull(parseFrequencyInputToHz("abc", "FM"))
+
+        // Extended dead zones must be rejected.
+        assertNull(parseFrequencyInputToHz("4", "LW", extended = true))
+        assertNull(parseFrequencyInputToHz("35.0", "FM", extended = true))
+        assertNull(parseFrequencyInputToHz("400.0", "AIR", extended = true))
+        assertEquals(5_000, parseFrequencyInputToHz("5", "LW", extended = true))
+        assertEquals(46_000_000, parseFrequencyInputToHz("46.0", "FM", extended = true))
+
+        // Standard XDR mode clamps to rated broadcast bands.
+        assertEquals(64_000_000, parseFrequencyInputToHz("50.0", "FM", extended = false))
+        assertEquals(108_000_000, parseFrequencyInputToHz("120.0", "FM", extended = false))
+        assertEquals(144_000, parseFrequencyInputToHz("100", "LW", extended = false))
+        assertEquals(519_000, parseFrequencyInputToHz("600", "LW", extended = false))
+    }
+
+    @Test
+    fun extendedFrequencyAndStepTuneRespectDeadZonesAndBounds() {
+        assertTrue(isExtendedFrequencyHz(100_000))
+        assertFalse(isExtendedFrequencyHz(144_000))
+        assertFalse(isExtendedFrequencyHz(108_000_000))
+        assertFalse(isExtendedFrequencyHz(137_000_000))
+        assertTrue(isExtendedFrequencyHz(144_800_000))
+        assertTrue(isExtendedFrequencyHz(50_313_000))
+
+        // Extended stepping jumps over 32.767..45.999 MHz dead zone and clamps outer bounds.
+        assertEquals(46_000_000, computeSteppedFrequencyHz(32_766_000, 1, 5_000, "SW", extended = true))
+        assertEquals(32_766_000, computeSteppedFrequencyHz(46_000_000, -1, 100_000, "FM", extended = true))
+        assertEquals(5_000, computeSteppedFrequencyHz(5_000, -1, 1_000, "LW", extended = true))
+        assertEquals(327_100_000, computeSteppedFrequencyHz(327_100_000, 1, 100_000, "AIR", extended = true))
+
+        // Standard XDR stepping clamps to rated band limits.
+        assertEquals(108_000_000, computeSteppedFrequencyHz(108_000_000, 1, 100_000, "FM", extended = false))
+        assertEquals(64_000_000, computeSteppedFrequencyHz(64_000_000, -1, 100_000, "FM", extended = false))
+        assertEquals(520_000, computeSteppedFrequencyHz(520_000, -1, 9_000, "MW", extended = false))
     }
 
     @Test

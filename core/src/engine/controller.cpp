@@ -97,25 +97,52 @@ std::string redactSensitiveCommand(const std::string& command)
         return safe_cmd.substr(0, 3) + "<redacted>";
     }
     if (lower_cmd.rfind("@sys,", 0) == 0) {
-        const size_t c1 = lower_cmd.find(',', 5);
-        if (c1 != std::string::npos) {
-            const size_t c2 = lower_cmd.find(',', c1 + 1);
-            if (c2 != std::string::npos) {
-                const std::string op = lower_cmd.substr(c1 + 1, c2 - c1 - 1);
-                if (op == "sta") {
-                    const size_t c3 = safe_cmd.find(',', c2 + 1);
-                    if (c3 != std::string::npos) {
-                        return safe_cmd.substr(0, c3 + 1) + "<redacted>";
+        // Scan all comma-separated fields from index >= 2 (trimmed) so both
+        // 3-token (@SYS,tcp,pass,<pw>) and 4-token (@SYS,tcp,set,pass,<pw>) forms
+        // are strictly redacted.
+        size_t pos = 0;
+        size_t field_idx = 0;
+        while (pos <= lower_cmd.size()) {
+            const size_t next = lower_cmd.find(',', pos);
+            const size_t len =
+                (next == std::string::npos) ? (lower_cmd.size() - pos) : (next - pos);
+            size_t t_start = pos;
+            size_t t_end = pos + len;
+            while (t_start < t_end &&
+                   std::isspace(static_cast<unsigned char>(lower_cmd[t_start]))) {
+                ++t_start;
+            }
+            while (t_end > t_start &&
+                   std::isspace(static_cast<unsigned char>(lower_cmd[t_end - 1]))) {
+                --t_end;
+            }
+            if (field_idx >= 2) {
+                const std::string tok = lower_cmd.substr(t_start, t_end - t_start);
+                if (tok == "sta") {
+                    if (next == std::string::npos) {
+                        return safe_cmd;
                     }
-                    return safe_cmd.substr(0, c2 + 1) + "<redacted>";
+                    const size_t ssid_end = safe_cmd.find(',', next + 1);
+                    if (ssid_end != std::string::npos) {
+                        return safe_cmd.substr(0, ssid_end + 1) + "<redacted>";
+                    }
+                    return safe_cmd.substr(0, next + 1) + "<redacted>";
                 }
-                if (op == "pass" || op == "password" || op == "pwd" ||
-                    op == "psk" || op == "secret" ||
-                    op.find("pass") != std::string::npos ||
-                    op.find("pwd") != std::string::npos) {
-                    return safe_cmd.substr(0, c2 + 1) + "<redacted>";
+                if (tok == "pass" || tok == "password" || tok == "pwd" ||
+                    tok == "psk" || tok == "secret" ||
+                    tok.find("pass") != std::string::npos ||
+                    tok.find("pwd") != std::string::npos) {
+                    if (next == std::string::npos) {
+                        return safe_cmd;
+                    }
+                    return safe_cmd.substr(0, next + 1) + "<redacted>";
                 }
             }
+            if (next == std::string::npos) {
+                break;
+            }
+            pos = next + 1;
+            ++field_idx;
         }
     }
     return safe_cmd;
@@ -388,8 +415,9 @@ bool RadioController::connect(const std::string& path, int baud)
             replaceTransport(transport);
         }
         const bool is_queue = dynamic_cast<io::QueueTransport*>(transport.get()) != nullptr;
+        const bool is_real_serial = dynamic_cast<io::SerialTransport*>(transport.get()) != nullptr;
         const TransportKind kind = is_queue ? TransportKind::UsbQueue : TransportKind::Serial;
-        is_serial = !is_queue;
+        is_serial = is_real_serial;
         if (!transport->open(path, baud)) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -441,12 +469,15 @@ bool RadioController::connect(const std::string& path, int baud)
         reader_ = std::thread(&RadioController::readLoop, this, transport);
     }
     notify();
-    if (is_serial) {
-        // Brief settle window for USB CDC boards that auto-reset on DTR/RTS assertion.
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    if (!is_serial) {
+        // Non-SerialTransport (QueueTransport / mock loopback) has no DTR/RTS
+        // auto-reset delay; handshake immediately.
+        return sendCommand("x", true);
     }
-    // Handshake: firmware replies OK.
-    return sendCommand("x", true);
+    // Serial initial settle + handshake retries happen inside readLoop() on its
+    // local shared_ptr<Transport>, keeping disconnect()/requestStop() non-blocking
+    // and immune to cross-session 'x' races.
+    return true;
 }
 
 bool RadioController::connectTcp(const TcpConnectOptions& raw_options)
@@ -1307,25 +1338,6 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             syncRdsLocked();
             break;
         }
-        case protocol::WireEvent::Type::ScanBegin:
-            scan_saw_begin_ = true;
-            state_.scan_active = true;
-            state_.scan_seek_done = false;
-            state_.scan_round_points = 0;
-            if (!state_.scan_max_hold) {
-                state_.scan_points.clear();
-                state_.has_scan_peak = false;
-                state_.scan_peak = protocol::ScanPoint {};
-            } else {
-                state_.has_scan_peak = false;
-                for (const protocol::ScanPoint& pt : state_.scan_points) {
-                    if (!state_.has_scan_peak || pt.level > state_.scan_peak.level) {
-                        state_.scan_peak = pt;
-                        state_.has_scan_peak = true;
-                    }
-                }
-            }
-            break;
         case protocol::WireEvent::Type::ScanPoint: {
             saw_scan_point = true;
             ++state_.scan_round_points;
@@ -1356,10 +1368,6 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             break;
         }
-        case protocol::WireEvent::Type::ScanEnd:
-            scan_saw_begin_ = false;
-            state_.scan_active = false;
-            break;
         case protocol::WireEvent::Type::SeekDone:
             state_.scan_seek_done = true;
             state_.seeking = false;
@@ -1590,9 +1598,8 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             break;
         }
     }
-    // Firmware such as tef6686-esp32-idf emits a single batched U<f>=<l>,... line
-    // without UB/UE framing; automatically clear scan_active after a non-repeat U line.
-    if (saw_scan_point && !scan_saw_begin_ && state_.scan_active && !state_.scan_repeat) {
+    // Single batched U<f>=<l>,... line completes non-repeat scans automatically.
+    if (saw_scan_point && state_.scan_active && !state_.scan_repeat) {
         state_.scan_active = false;
     }
 }
@@ -1601,10 +1608,30 @@ void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
 {
     std::vector<uint8_t> buffer(512);
     const uint64_t connect_ms = steadyMillis();
+    const bool is_serial = dynamic_cast<io::SerialTransport*>(transport.get()) != nullptr;
+    bool serial_initial_hs_sent = !is_serial;
     int serial_hs_retries = 0;
+    auto sendHandshakeOnLocal = [&]() {
+        if (!running_.load() || stop_requested_.load() || !transport || !transport->isOpen()) {
+            return;
+        }
+        if (currentTransport() != transport) {
+            return;
+        }
+        const std::string hs = "x\n";
+        const int written =
+            transport->write(reinterpret_cast<const uint8_t*>(hs.data()), hs.size());
+        if (written == static_cast<int>(hs.size())) {
+            pushLog(LogEntry::Kind::Tx, "x");
+        }
+    };
     while (running_.load()) {
         if (!transport || !transport->isOpen()) {
             break;
+        }
+        if (!serial_initial_hs_sent && (steadyMillis() - connect_ms >= 150U)) {
+            serial_initial_hs_sent = true;
+            sendHandshakeOnLocal();
         }
         int n = transport->read(buffer.data(), buffer.size(), 50);
         if (n < 0) {
@@ -1632,10 +1659,11 @@ void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 checkCapProbeTimeoutLocked(steadyMillis(), &timeout_notify);
-                if (state_.transport_kind == TransportKind::Serial &&
-                    !state_.session_ready && serial_hs_retries < 2) {
+                if (is_serial && serial_initial_hs_sent && !state_.session_ready &&
+                    serial_hs_retries < 2) {
                     const uint64_t elapsed = steadyMillis() - connect_ms;
-                    const uint64_t next_at = static_cast<uint64_t>(serial_hs_retries + 1) * 550U;
+                    const uint64_t next_at =
+                        150U + static_cast<uint64_t>(serial_hs_retries + 1) * 550U;
                     if (elapsed >= next_at) {
                         ++serial_hs_retries;
                         retry_hs = true;
@@ -1643,7 +1671,7 @@ void RadioController::readLoop(std::shared_ptr<io::Transport> transport)
                 }
             }
             if (retry_hs) {
-                (void)sendCommand("x", true);
+                sendHandshakeOnLocal();
             }
             if (timeout_notify) {
                 notify();
@@ -2141,7 +2169,6 @@ bool RadioController::startScan(uint32_t from_khz, uint32_t to_khz, uint32_t ste
         state_.scan_step_khz = step_khz;
         state_.scan_repeat = repeat;
         state_.scan_active = true;
-        scan_saw_begin_ = false;
         state_.scan_round_points = 0;
         state_.scan_total_points =
             (to_khz >= from_khz && step_khz > 0)
@@ -2203,7 +2230,6 @@ bool RadioController::stopScan()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_.scan_active = false;
-        scan_saw_begin_ = false;
     }
     notify();
     return sent;

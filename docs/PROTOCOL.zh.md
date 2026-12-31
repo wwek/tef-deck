@@ -172,7 +172,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | :--- | :---: | :--- |
 | 首行：`proto`、`fw`/`version`、`board`、`chip`/`chip_model`、`patch`/`chip_version`、`rtc` | int / string | 协议代数（`proto=1`）、固件版本、板型 ID、芯片型号/补丁版本及 RTC 芯片 |
 | `rx`：`bands`、`demod`、`feat`、`am_flt`、`fm_flt` | `\|` 列表 / int | 支持波段（`air`/`oirt` 等）、解调模式（`usb`/`lsb`/`sam`/`nfm`）、特性（`fmsi_unlocked`/`fmsi_locked`/`mpx`/`polar`/`dec`）与 AM/FM 滤波器数量 |
-| `sig`：`i2s`、`fs`、`paths`、`disc`、`iq_draft`、`iq_off`、`iq_bw` | `0\|1` / int / `\|` 列表 | 数字 I2S 音频（`i2s=0\|1`，缺失 → `TriState::Unknown`）、采样率（`48000`）、基带通路（`af\|disc\|if12\|iq40`）、鉴频挡位、实验 IQ 与带宽选项 |
+| `sig`：`i2s`、`fs`、`paths`、`disc`、`iq_modes`、`sig_bw`、`iq_draft` | `0\|1` / int / `\|` 列表 | 数字 I2S 音频（`i2s=0\|1`，缺失 → `TriState::Unknown`）、采样率（`48000`）、基带通路（`af\|disc\|if\|iq`）、鉴频挡位、IQ 子模式（`zero_if\|offset6\|offset8\|offset12`）、开放 `sig_bw`（kHz 列表）与实验标志 `iq_draft` |
 | `net`：`http_port`、`audio_http`、`audio_ws`、`rtsp_port`、`rtp_push`、`rtp_port`、`rtp_fmt` | int / string / `0\|1` | 自描述伴随网络音频端点；XDR TCP 连接后优先按 `http_port` + `audio_http` 拼装 HTTP Pull 地址，不再硬编码瞎猜 |
 
 ### 3.2 连接标准固件与 `xdrd` 时的优雅降级
@@ -182,7 +182,7 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 1. **无 `@CAP` 回复平滑回退**：若对端静默忽略 `@CAP`（或回显无法识别的行），`state.has_capabilities` 保持为 `false`。TEF Deck 不会将其视为连接错误，会话继续保持 `Ready`，平稳运行于纯标准 XDR-GTK / FMDX 模式。
 2. **智能命令自动降级**：`RadioController::tuneSmartHz()`、`tuneSmartKhz()`、`setBandSmart()`、`setDemodSmart()`、`setBandwidthSmart()` 与 `setSsbAgcSmart()` 仅在 `protocol_mode == Extended` 时发送 `@TUNE` / `@BAND` / `@MODE` / `@BW` / `@OPT,ssb_agc`，Standard XDR 模式下自动回落标准 `T<khz>` / `M0` / `M1` / `W<hz>`；调频、波段/模式切换、收藏夹、快捷频点、波段扫描、S 表遥测与 RDS 均开箱即用。
 3. **传输与角色双层护栏**：
-   - 在 **XDR TCP** 模式下，UI 自动禁用本地 USB 专属固件管理指令（`V?`/`VQ`/`VI`/`WI`/`BI`/`NI` 等），不会向远程服务端发送非法管理命令。
+   - 在 **XDR TCP** 模式下，UI 自动禁用仅限本地 `LOCAL_ADMIN` 的诊断与系统管理指令（`@DIAG` / `@SYS`），不会向远程服务端发送越权命令。
    - 在 **访客（`a1`）** 模式下，不发送 `@CAP`，所有写指令及 `startScan` 均在 `RadioController::sendCommand()` 中被前置拦截，不触达网络套接字。
    - 任何未识别的下行行都会安全归类为 `WireEvent::Type::Raw`，不会引发崩溃或状态污染。
 

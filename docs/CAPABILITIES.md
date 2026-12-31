@@ -9,10 +9,10 @@
 | Tuning, Band, Demod, Bandwidth, AGC, Squelch | ✅ | ✅ | 🔒 Read-only (telemetry live) |
 | Signal S-Meter (`dBf` / `dBµV` 75 Ω / `dBm`), WAM, USN, Stereo | ✅ | ✅ | ✅ |
 | RDS (`PI / PS / RT / PTY / TP / TA / AF / RT+ / ECC / CT`) | ✅ | ✅ | ✅ |
-| Band Scan (`UB / U / UE`) | ✅ | ✅ | 🔒 Blocked |
+| Band Scan (`U<f>=<lvl>`) | ✅ | ✅ | 🔒 Blocked |
 | V3 `@` Extensions (`@CAP`, `@MODE`, `@SIG`, `@OPT,fmsi`) | ✅ (firmware-dependent) | ✅ (when server forwards `@`) | 🔒 Read-only |
 | 48 kHz Audio Capture & Companion Network Audio | ✅ Local USB UAC | ✅ Local or HTTP Pull / RTP Push (`:5004`) | ✅ Local or HTTP Pull / RTP Push (`:5004`) |
-| Firmware Admin Commands (`WI/WF/NP/RI/...`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
+| Local Admin Commands (`@DIAG`, `@SYS`) | ✅ | ⚠️ Disabled / USB-only | 🔒 Blocked |
 
 ## Built-In Digital Decoders (10 Modes)
 
@@ -35,7 +35,7 @@ Use this table whether controlling a TEF668x tuner over USB/XDR TCP or feeding a
 
 | Decoder | Recommended Demod | IF Bandwidth | De-Emphasis | Input Audio Level | Key Notes |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| **CW** | USB / CW | `500 Hz – 1.5 kHz` (`W200`–`W1500`) | Off | `-18 to -6 dBFS` | Match BFO pitch to CW tone (default `700 Hz`); slow/medium AGC |
+| **CW** | USB / CW | `500 Hz – 1.8 kHz` (`@BW,500`–`@BW,1800`) | Off | `-18 to -6 dBFS` | Match BFO pitch to CW tone (default `700 Hz`); slow/medium AGC |
 | **RTTY** | USB / RTTY | `500 Hz – 2.1 kHz` | Off | `-18 to -6 dBFS` | Default 170 Hz shift (`2125/2295 Hz`, 45.45 baud); toggle **Reverse** if garbled |
 | **PSK31** | USB / PSK | `1.5 – 2.7 kHz` | Off | `-20 to -8 dBFS` | Keep **Auto tone** + **AFC** on; avoid audio clipping |
 | **WEFAX** | USB | `2.4 – 3.0 kHz` | Off | `-16 to -6 dBFS` | Tune dial **1.9 kHz below** carrier center; enable **Auto Slant** (`120 LPM` standard) |

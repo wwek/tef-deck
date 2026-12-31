@@ -490,6 +490,40 @@ fun isExtendedFrequencyHz(freqHz: Int): Boolean {
 }
 
 /**
+ * Step a frequency by direction * stepHz while skipping hardware dead zones
+ * in extended mode and clamping to rated broadcast band bounds in standard XDR mode.
+ */
+fun computeSteppedFrequencyHz(
+    freqHz: Int,
+    direction: Int,
+    stepHz: Int,
+    bandName: String,
+    extended: Boolean,
+): Int {
+    val safeStep = stepHz.coerceAtLeast(1)
+    val delta = direction.toLong() * safeStep.toLong()
+    val raw = (freqHz.toLong() + delta)
+    if (extended) {
+        return when {
+            raw < 5_000L -> 5_000
+            raw > 327_100_000L -> 327_100_000
+            raw in 32_766_001L..45_999_999L -> if (direction >= 0) 46_000_000 else 32_766_000
+            else -> raw.toInt()
+        }
+    }
+    val upperBand = bandName.uppercase(Locale.US)
+    val (lo, hi) = when (upperBand) {
+        "LW" -> 144_000L to 519_000L
+        "MW" -> 520_000L to 1_710_000L
+        "SW" -> 1_711_000L to 27_000_000L
+        "OIRT" -> 65_000_000L to 74_000_000L
+        "AIR" -> 108_000_000L to 137_000_000L
+        else -> 64_000_000L to 108_000_000L
+    }
+    return raw.coerceIn(lo, hi).toInt()
+}
+
+/**
  * Standard FM-DX 75-ohm signal unit conversions:
  *   0 = dBf (default)
  *   1 = dBµV (75 ohm: dBf - 11.2; 50-ohm reference would be dBf - 9.45)

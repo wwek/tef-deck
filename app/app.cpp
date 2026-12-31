@@ -1437,10 +1437,10 @@ void DesktopApp::stepTune(int direction)
         return;
     }
     int step_khz = 100;
-    if (radio_.step_hz >= 1000) {
-        step_khz = static_cast<int>(radio_.step_hz / 1000U);
-    } else if (ext_step_hz_ >= 1000) {
+    if (ext_step_hz_ >= 1000) {
         step_khz = ext_step_hz_ / 1000;
+    } else if (radio_.step_hz >= 1000) {
+        step_khz = static_cast<int>(radio_.step_hz / 1000U);
     } else if (radio_.step_khz > 0) {
         step_khz = radio_.step_khz;
     }
@@ -1631,7 +1631,7 @@ void DesktopApp::applyHandshakeDefaults()
         radio.setOutputMode(output_mode_);
         radio.setAntenna(antenna_);
         radio.setSquelch(squelch_);
-        radio.setEqIms(eq_, ims_, nr_);
+        radio.setEqIms(eq_, ims_);
     }
 }
 
@@ -1740,8 +1740,11 @@ void DesktopApp::pollEngine()
     }
     band_index_ = static_cast<int>(radio_.band);
     demod_index_ = engine::signalPresetIndex(radio_.raw_mode, radio_.demod);
-    if (radio_.step_hz > 0) {
-        ext_step_hz_ = static_cast<int>(radio_.step_hz);
+    if (radio_.step_hz != synced_step_hz_) {
+        synced_step_hz_ = radio_.step_hz;
+        if (radio_.step_hz > 0) {
+            ext_step_hz_ = static_cast<int>(radio_.step_hz);
+        }
     }
     // Mirror remote echoed receiver settings back into UI widgets when values change on the wire.
     if (radio_.session_ready) {
@@ -2687,14 +2690,18 @@ void DesktopApp::drawHeroDeck()
                     if (is_ext_mode && engine::isSupportedExtStepHz(engine::airBandStepHz())) {
                         engine_.radio().setExtStep(engine::airBandStepHz());
                     }
-                } else if (nb == protocol::Band::MW || nb == protocol::Band::LW) {
-                    // Standard AM band steps stay local; firmware rejects 9000 Hz on @OPT,step.
-                    ext_step_hz_ = 9000;
-                } else if (nb == protocol::Band::SW) {
-                    // Standard SW band steps stay local; firmware rejects 5000 Hz on @OPT,step.
-                    ext_step_hz_ = 5000;
                 } else {
-                    ext_step_hz_ = 100000;
+                    if (is_ext_mode && radio_.step_hz > 0) {
+                        // Reset hardware fine step so standard band stepping never locks out.
+                        engine_.radio().setExtStep(0U);
+                    }
+                    if (nb == protocol::Band::MW || nb == protocol::Band::LW) {
+                        ext_step_hz_ = 9000;
+                    } else if (nb == protocol::Band::SW) {
+                        ext_step_hz_ = 5000;
+                    } else {
+                        ext_step_hz_ = 100000;
+                    }
                 }
             }
             ImGui::EndDisabled();
@@ -2912,8 +2919,13 @@ void DesktopApp::drawHeroDeck()
         ImGui::BeginDisabled(is_std_xdr);
         if (ImGui::Combo("##step_sel", &step_idx, kStepLabels, IM_ARRAYSIZE(kStepLabels))) {
             ext_step_hz_ = kStepHz[step_idx];
-            if (is_ext_mode && engine::isSupportedExtStepHz(static_cast<uint32_t>(ext_step_hz_))) {
-                engine_.radio().setExtStep(static_cast<uint32_t>(ext_step_hz_));
+            if (is_ext_mode) {
+                if (engine::isSupportedExtStepHz(static_cast<uint32_t>(ext_step_hz_))) {
+                    engine_.radio().setExtStep(static_cast<uint32_t>(ext_step_hz_));
+                } else if (radio_.step_hz > 0) {
+                    // Reset hardware fine step back to default when picking a standard step.
+                    engine_.radio().setExtStep(0U);
+                }
             }
         }
         ImGui::EndDisabled();
@@ -3233,7 +3245,7 @@ void DesktopApp::drawReceiverControlsPanel()
                 static_cast<int>(bw_options.size()))) {
                 radio.setBandwidthSmart(bw_options[static_cast<size_t>(bw_idx)].value);
             }
-            if (radio_.bandwidth == 200) {
+            if (radio_.bandwidth == 500) {
                 const int suggested = engine::narrowPitchForDemod(
                     radio_.demod, cw_tone_hz_, rtty_mark_hz_, rtty_space_hz_, psk_tone_hz_);
                 ImGui::TextColored(pal.text_secondary, "Pitch %d Hz", suggested);

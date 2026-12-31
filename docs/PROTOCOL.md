@@ -138,7 +138,7 @@ All `@` commands belong to the orthogonal Layer B `@` namespace. Standard `xdrd`
 
 | Wire Token | Direction | Parameters / Format | Standard XDR-GTK / `xdrd` | FMDX / PE5PVB | Extended (`@CAP,proto=1`) | Notes |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| `@CAP` | TX / RX | 5-line `proto=1` segmented snapshot + `@CAP,END` | ❌ | ❌ | ✅ | Auto-sent once after `OK` (Owner only); `400 ms` timeout falls back to `Standard XDR`. |
+| `@CAP` | TX / RX | 5-line `proto=1` segmented snapshot + `@CAP,END` | ❌ | ❌ | ✅ | Auto-sent once after `OK` (Owner only); RTT-aware timeout (`max(400 ms, min(2*RTT + 150 ms, 3000 ms))` on TCP, `400 ms` on serial/USB) falls back to `Standard XDR`. |
 | `@INFO` | TX / RX | `band=,mode=,freq=,bw=,sig=,fmt=,draft=[,stage=]` | ❌ | ❌ | ✅ | Auto-sent once after `@CAP,END`; dynamic runtime snapshot (request-response only). |
 | `@BAND,<band>[,<hz>]` | TX / RX | `FM`, `LW`, `MW`, `SW`, `OIRT`, `AIR` | ❌ | ❌ | ✅ | Disambiguates `OIRT` vs `FM` and `AIR` vs extended `FM`. |
 | `@MODE,<demod>` | TX / RX | `wfm`, `am`, `usb`, `lsb`, `cw`, `rtty`, `psk`, `sam`, `nfm` | ❌ | ❌ | ✅ | Pure demod only (`@MODE,iq` / `@MODE,disc` retired and rejected as `Raw`). |
@@ -152,7 +152,7 @@ All `@` commands belong to the orthogonal Layer B `@` namespace. Standard `xdrd`
 
 ### 2.7 Retired Layer C Commands
 
-The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` commands have been removed from `core/` with zero aliases. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` and `@SYS,wifi,sta,` as defense-in-depth for manual raw commands.
+The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`), ghost single-letter commands (`E`, `L`, `N`, `O`, `V?`, `VQ`), and obsolete `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` commands have been removed from `core/` with zero aliases. Log redaction for `NP,` and `WF,` remains active alongside `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `@SYS,tcp,set,pass,` (and `pwd`/`psk`/`secret`/`sta` variants) and `@SYS,wifi,sta,` / `@SYS,wifi,set,sta,` as defense-in-depth for manual raw commands.
 
 ---
 
@@ -166,7 +166,7 @@ The 29 legacy bare two-letter management command constructors (`VI`, `AI`, `AD`,
    - Transitions to **`Extended`** (`"Ready · TEF6686 (Ext)"`).
    - Dynamically enables features from `bands`, `demod`, `feat`, `paths` (`af|disc|if|iq`), `disc`, `iq_modes` (`zero_if|offset6|offset8|offset12`), `sig_bw` (open positive integer kHz list), and `iq_draft` (`0|1`).
    - Automatically sends one-shot `@INFO` to sync runtime state.
-4. If `400 ms` elapses with no `@CAP` reply, or the peer returns `@ERR,unknown`:
+4. If the probe timeout elapses (`max(400 ms, min(2*RTT + 150 ms, 3000 ms))` on TCP; `400 ms` on serial/USB) with no `@CAP` reply, or the peer returns `@ERR,unknown`:
    - Transitions to **`Standard XDR`** (`"Ready · Standard XDR"`).
    - Tolerates double-newline `\n\n` on `S` frames (e.g. PE5PVB v3.0.0).
    - Falls back to `W` for bandwidth and `T` / `M0` / `M1` for tuning and band/mode selection.

@@ -351,7 +351,7 @@ public:
     bool setBandwidthSmart(int hz);
     bool setSsbAgcSmart(bool fast);
     bool setExtBandwidth(uint32_t hz);
-        bool setExtStep(uint32_t hz);
+    bool setExtStep(uint32_t hz);
     bool setExtMuteTune(bool no_mute);
     bool setExtSsbAgc(bool fast);
     bool setExtSamSide(int side);
@@ -421,7 +421,6 @@ private:
     bool cap_multipart_in_progress_ = false;
     bool info_requested_ = false;
     uint64_t cap_probe_sent_ms_ = 0;
-    bool scan_saw_begin_ = false;
     protocol::Band scan_ctx_band_ = protocol::Band::FM;
     uint32_t scan_ctx_from_khz_ = 0;
     uint32_t scan_ctx_to_khz_ = 0;

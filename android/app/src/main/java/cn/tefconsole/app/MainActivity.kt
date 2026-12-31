@@ -1206,7 +1206,9 @@ class MainActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val isExtProto = snap.optString("protocol_mode", "") == "extended"
-                    val curFreqHz = snap.optInt("freq_hz", snap.optInt("freq_khz", 0) * 1000)
+                    val curFreqHz = snap.optInt("freq_hz", 0).let {
+                        if (it > 0) it else snap.optInt("freq_khz", 0) * 1000
+                    }
                     if (ready && isExtProto && isExtendedFrequencyHz(curFreqHz)) {
                         Text(
                             "EXT",
@@ -1475,7 +1477,9 @@ class MainActivity : ComponentActivity() {
         onStepUp: () -> Unit,
         onSeekUp: () -> Unit,
     ) {
-        val stepHz = ui.snapshot.optInt("step_hz", 0).let { if (it > 0) it else 100000 }
+        val stepHz = ui.snapshot.optInt("step_hz", 0).let {
+            if (it > 0) it else ui.localStepHz.coerceAtLeast(1000)
+        }
         val stepText = when {
             stepHz == 8330 -> "8.33k"
             stepHz >= 1000 -> "${stepHz / 1000}k"
@@ -3665,6 +3669,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val protoMode = snap.optString("protocol_mode", "probing")
+                val isStdXdr = protoMode == "standard_xdr"
+                val isExtMode = protoMode == "extended"
+                val capDemods = snap.optString("cap_demods", "")
+                val capSsb = snap.optBoolean("cap_ssb", false)
+                val ssbAgcEnabled = controlsEnabled && !isStdXdr &&
+                    !(isExtMode && capDemods.isNotEmpty() && !capSsb)
                 SettingSection(stringResource(R.string.settings_processing)) {
                     Chip(
                         label = stringResource(R.string.settings_eq),
@@ -3672,7 +3683,7 @@ class MainActivity : ComponentActivity() {
                         enabled = controlsEnabled,
                         onClick = {
                             ui.eq = !ui.eq
-                            sessionService?.setEqIms(ui.eq, ui.ims, ui.nr)
+                            sessionService?.setEqIms(ui.eq, ui.ims, false)
                         },
                     )
                     Chip(
@@ -3687,19 +3698,21 @@ class MainActivity : ComponentActivity() {
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_slow)}",
                         selected = ui.ssbAgc == 0,
-                        enabled = controlsEnabled,
+                        enabled = ssbAgcEnabled,
                         onClick = {
-                            ui.ssbAgc = 0
-                            sessionService?.setSsbAgc(false)
+                            if (sessionService?.setSsbAgc(false) == true) {
+                                ui.ssbAgc = 0
+                            }
                         },
                     )
                     Chip(
                         label = "${stringResource(R.string.settings_ssb_agc)} ${stringResource(R.string.settings_ssb_fast)}",
                         selected = ui.ssbAgc != 0,
-                        enabled = controlsEnabled,
+                        enabled = ssbAgcEnabled,
                         onClick = {
-                            ui.ssbAgc = 1
-                            sessionService?.setSsbAgc(true)
+                            if (sessionService?.setSsbAgc(true) == true) {
+                                ui.ssbAgc = 1
+                            }
                         },
                     )
                 }
@@ -3940,6 +3953,9 @@ class MainActivity : ComponentActivity() {
                             enabled = bandEnabled,
                             onClick = {
                                 sessionService?.setBandName(band)
+                                if (isExtMode && band != "AIR" && snap.optInt("step_hz", 0) > 0) {
+                                    sessionService?.setStepHz(0)
+                                }
                                 when (band) {
                                     "MW" -> {
                                         ui.localStepHz = 9000
@@ -4010,13 +4026,18 @@ class MainActivity : ComponentActivity() {
                         }
                 }
                 SettingSection(stringResource(R.string.mode_data_raw)) {
+                    val demodTokens = capDemods
+                        .split('|')
+                        .map { it.trim().lowercase(Locale.US) }
+                        .filter { it.isNotEmpty() }
+                        .toSet()
                     listOf("cw" to "CW", "rtty" to "RTTY", "psk" to "PSK31", "disc" to "DISC", "iq" to "IQ")
                         .forEach { (key, label) ->
                             val demodEnabled = when {
                                 isStdXdr -> false
                                 isExtMode && key == "disc" -> capDisc
                                 isExtMode && key == "iq" -> capIq
-                                isExtMode && capDemods.isNotEmpty() -> capSsb
+                                isExtMode && demodTokens.isNotEmpty() -> demodTokens.contains(key)
                                 else -> true
                             }
                             Chip(
@@ -4051,8 +4072,12 @@ class MainActivity : ComponentActivity() {
                         selected = currentStep == hz,
                         onClick = {
                             ui.localStepHz = hz
-                            if (isExtProto && (hz == 1000 || hz == 8330 || hz == 8333)) {
-                                sessionService?.setStepHz(hz)
+                            if (isExtProto) {
+                                if (hz == 1000 || hz == 8330 || hz == 8333) {
+                                    sessionService?.setStepHz(hz)
+                                } else if (ui.snapshot.optInt("step_hz", 0) > 0) {
+                                    sessionService?.setStepHz(0)
+                                }
                             }
                             onDismiss()
                         },
@@ -4183,7 +4208,9 @@ class MainActivity : ComponentActivity() {
         val stepHz = snap.optInt("step_hz", 0).let {
             if (it > 0) it else ui.localStepHz.coerceAtLeast(1000)
         }
-        sessionService?.tuneHz((freqHz + direction * stepHz).coerceAtLeast(1000))
+        val band = snap.optString("band_name", "FM")
+        val isExt = snap.optString("protocol_mode", "") == "extended"
+        sessionService?.tuneHz(computeSteppedFrequencyHz(freqHz, direction, stepHz, band, isExt))
     }
 
     private fun formatFrequency(snapshot: JSONObject): String {

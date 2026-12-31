@@ -5579,7 +5579,7 @@ void testDualPlaneSignalRoutingAndPresets()
                   st.iq_offset_hz == 0 && st.iq_bw_khz == 0,
               "P1-3 M echo resets sig_format and @SIG metadata");
 
-        // P1-8 regression: @SYS,tcp,password and other credential variants are redacted.
+        // P1-8 regression: 3-token, 4-token (@SYS,tcp,set,pass,...), and whitespace variants are redacted.
         controller.clearLogs();
         check(controller.sendRaw("@SYS,tcp,password,TopSecretPw99"),
               "P1-8 sendRaw @SYS,tcp,password");
@@ -5587,21 +5587,38 @@ void testDualPlaneSignalRoutingAndPresets()
               "P1-8 sendRaw @SYS,tcp,pwd");
         check(controller.sendRaw("@SYS,wifi,sta,MySsid,WifiSecret123"),
               "P1-8 sendRaw @SYS,wifi,sta");
+        check(controller.sendRaw("@SYS,tcp,set,pass,FourTokenSecret4"),
+              "P1-8 sendRaw @SYS,tcp,set,pass");
+        check(controller.sendRaw("@SYS,tcp,set,password,FourTokenSecret5"),
+              "P1-8 sendRaw @SYS,tcp,set,password");
+        check(controller.sendRaw("@SYS,wifi,set,sta,HomeWifi,FourTokenSecret6"),
+              "P1-8 sendRaw @SYS,wifi,set,sta");
+        check(controller.sendRaw("@SYS, tcp , set , pass , SpacedSecret7"),
+              "P1-8 sendRaw spaced @SYS, tcp , set , pass");
         bool sys_leaked = false;
         for (const auto& entry : controller.logs()) {
             if (entry.text.find("TopSecretPw99") != std::string::npos ||
                 entry.text.find("AnotherSecret") != std::string::npos ||
-                entry.text.find("WifiSecret123") != std::string::npos) {
+                entry.text.find("WifiSecret123") != std::string::npos ||
+                entry.text.find("FourTokenSecret4") != std::string::npos ||
+                entry.text.find("FourTokenSecret5") != std::string::npos ||
+                entry.text.find("FourTokenSecret6") != std::string::npos ||
+                entry.text.find("SpacedSecret7") != std::string::npos) {
                 sys_leaked = true;
             }
         }
-        check(!sys_leaked, "P1-8 @SYS credential variants strictly redacted in logs");
+        check(!sys_leaked, "P1-8 @SYS 3-token and 4-token credential variants strictly redacted in logs");
 
-        // P1-9 regression: unsupported @OPT,step values (9000/5000) are not emitted.
+        // P1-9 / BL-1 regression: unsupported @OPT,step values (9000/5000) are rejected,
+        // while 0 is accepted to reset hardware fine step back to default.
         raw->takeTx();
         check(!controller.setExtStep(9000U) && !controller.setExtStep(5000U),
               "P1-9 rejects invalid @OPT,step 9000/5000");
         check(raw->takeTx().empty(), "P1-9 nothing transmitted for invalid @OPT,step");
+        check(controller.setExtStep(8330U) && controller.setExtStep(0U),
+              "BL-1 setExtStep accepts 8330 and 0 reset");
+        check(raw->takeTx() == "@OPT,step,8330\n@OPT,step,0\n",
+              "BL-1 @OPT,step,0 reset transmitted cleanly");
 
         controller.disconnect();
     }

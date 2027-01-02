@@ -65,6 +65,7 @@ add_library(tefdeck_core STATIC
     core/src/engine/server_profiles.cpp
     core/src/engine/operating_mode.cpp
     core/src/engine/signal_routing.cpp
+    core/src/engine/spectrum_routing.cpp
     core/src/engine/update_checker.cpp
     core/src/engine/radio_map.cpp
     core/src/engine/decode_log_exporter.cpp

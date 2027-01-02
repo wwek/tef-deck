@@ -27,6 +27,7 @@ targets:
       - path: ../core/src/io/serial_transport.cpp
       - path: ../core/src/io/queue_transport.cpp
       - path: ../core/src/engine/controller.cpp
+      - path: ../core/src/engine/spectrum_routing.cpp
       - path: ../core/src/engine/operating_mode.cpp
       - path: ../core/src/engine/favorites.cpp
       - path: ../core/src/engine/server_profiles.cpp

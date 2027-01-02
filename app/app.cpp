@@ -2023,6 +2023,104 @@ engine::RoutingContext DesktopApp::buildRoutingContext() const
     return ctx;
 }
 
+void DesktopApp::applySpectrumRouting()
+{
+    engine::SpectrumRoutingInput rin;
+    rin.band = radio_.band;
+    rin.demod = radio_.demod;
+    rin.has_direct_if_iq = engine::hostSupportsDirectIfIq(
+        radio_.connected,
+        radio_.protocol_mode == protocol::ProtocolMode::Extended,
+        radio_.cap_iq_supported,
+        radio_.cap_dsp_ring_iq_known,
+        radio_.cap_dsp_ring_iq,
+        radio_.transport_kind == engine::TransportKind::XdrTcp,
+        radio_.demod);
+    rin.has_usb_iq = engine::canRequestDspMemoryIq(radio_);
+    rin.has_audio_fft = true;
+    rin.has_audio_iq = false;
+    const auto na = engine_.netAudio().status();
+    rin.audio_stream_running =
+        engine_.audio().snapshot().running || na.running || na.connected;
+    rin.selection = spectrum_source_;
+    const auto decision = engine::resolveSpectrumRoute(rin);
+    current_spectrum_route_ = decision;
+    current_spectrum_route_valid_ = true;
+
+    if (spectrum_disc_override_) {
+        return;
+    }
+    const bool changed = !has_last_routed_spectrum_source_ ||
+                         last_routed_spectrum_source_ != decision.effective_source;
+    if (!changed) {
+        // 切回频谱页后自动恢复机内直采实时流（频谱是状态视图，主界面零启停按钮）。
+        if (decision.effective_source == engine::SpectrumSource::DirectIf40k &&
+            !dsp_ring_live_running_ && radio_.connected && radio_.session_ready &&
+            radio_.auth_role != engine::AuthRole::Guest) {
+            dsp_ring_iq_view_ = true;
+            dsp_ring_live_running_ = true;
+            dsp_ring_live_last_req_ms_ = 0;
+            dsp_ring_live_last_progress_ms_ = nowMs();
+            dsp_ring_live_last_blocks_ =
+                engine_.radio().dspRingIqStatus().stats.blocks_completed;
+        }
+        return;
+    }
+    const bool was_direct =
+        has_last_routed_spectrum_source_ &&
+        last_routed_spectrum_source_ == engine::SpectrumSource::DirectIf40k;
+    const bool was_audio_fft =
+        has_last_routed_spectrum_source_ &&
+        last_routed_spectrum_source_ == engine::SpectrumSource::AudioFft;
+    last_routed_spectrum_source_ = decision.effective_source;
+    has_last_routed_spectrum_source_ = true;
+
+    const bool writable = radio_.connected && radio_.session_ready &&
+                          radio_.auth_role != engine::AuthRole::Guest;
+    if (was_direct && decision.effective_source != engine::SpectrumSource::DirectIf40k) {
+        dsp_ring_live_running_ = false;
+        if (writable) {
+            (void)engine_.radio().requestExtIqStop();
+        }
+    }
+    if (decision.effective_source == engine::SpectrumSource::DirectIf40k) {
+        if (signal_mode_ != engine::SignalMode::Audio) {
+            setSignalMode(engine::SignalMode::Audio);
+        }
+        dsp_ring_iq_view_ = true;
+        preferred_iq_source_ = engine::IqSourceKind::XdrDspRing;
+        scope_view_enabled_ = false;
+        engine_.dspRingIqSpectrum().clear();
+        engine_.spectrum().clear();
+        // 进入机内直采时自动开启实时瀑布（离开时发送 @IQ,stop 释放带宽）。
+        dsp_ring_live_running_ = false;
+        if (writable) {
+            dsp_ring_live_running_ = true;
+            dsp_ring_live_last_req_ms_ = 0;
+            dsp_ring_live_last_progress_ms_ = nowMs();
+            dsp_ring_live_last_blocks_ =
+                engine_.radio().dspRingIqStatus().stats.blocks_completed;
+        }
+    } else if (decision.effective_source == engine::SpectrumSource::UsbIq48k) {
+        dsp_ring_iq_view_ = false;
+        dsp_ring_live_running_ = false;
+        preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
+        if (signal_mode_ != engine::SignalMode::Iq40k) {
+            setSignalMode(engine::SignalMode::Iq40k);
+        }
+        engine_.spectrum().clear();
+    } else {
+        dsp_ring_iq_view_ = false;
+        dsp_ring_live_running_ = false;
+        if (signal_mode_ != engine::SignalMode::Audio) {
+            setSignalMode(engine::SignalMode::Audio);
+        }
+        if (!was_audio_fft) {
+            engine_.spectrum().clear();
+        }
+    }
+}
+
 void DesktopApp::setSignalMode(engine::SignalMode mode)
 {
     signal_mode_ = mode;
@@ -2143,7 +2241,7 @@ void DesktopApp::applyRoutingHintAction(engine::HintAction action)
             iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
             setSignalMode(engine::SignalMode::Iq40k);
         }
-        status_message_ = tr("Switched signal mode to Direct IF (40 kHz).", "已切换到机内直采（40 kHz）。");
+        status_message_ = tr("Switched signal mode to Continuous IQ (48 kHz).", "已切换到连续 IQ（48 kHz）。");
         break;
     }
     case engine::HintAction::SwitchToDiscIf:
@@ -2172,7 +2270,7 @@ void DesktopApp::selectDecoderWithSmartRouting(decode::DecoderMode mode)
             iq_sdr_mode_index_ = static_cast<int>(rec.mode);
             iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
             setSignalMode(engine::SignalMode::Iq40k);
-            status_message_ = std::string(tr("Direct IF (40 kHz) auto-linked: ", "机内直采（40 kHz）自动联动：")) +
+            status_message_ = std::string(tr("Continuous IQ (48 kHz) auto-linked: ", "连续 IQ（48 kHz）自动联动：")) +
                               dsp::iqDemodModeName(rec.mode) + " " +
                               std::to_string(iq_sdr_bw_hz_) + " Hz";
         }
@@ -2517,8 +2615,8 @@ void DesktopApp::drawToolbar()
                 tr("USB IQ (48 kHz)\n48 kHz stereo L=I / R=Q (+/-24 kHz).\nOpen Spectrum Details for diagnostics.",
                    "USB 连续 IQ（48 kHz）\n48 kHz 立体声 L=I / R=Q（±24 kHz）。\n点击「频谱详情」查看诊断信息。"));
         } else {
-            ImGui::SetTooltip("%s", tr("Data Plane & Scene Templates\nSelect audio transport and signal mode (Audio / Direct IF (40 kHz) / Disc-IF).",
-                                       "数据面与场景中心\n选择音频传输通路与信号形态（标准音频 / 机内直采（40 kHz）/ Disc-IF）"));
+            ImGui::SetTooltip("%s", tr("Data Plane & Scene Templates\nSelect audio transport and signal mode (Audio / Continuous IQ (48 kHz) / Disc-IF).",
+                                       "数据面与场景中心\n选择音频传输通路与信号形态（标准音频 / 连续 IQ（48 kHz）/ Disc-IF）"));
         }
     }
 
@@ -3679,6 +3777,14 @@ void DesktopApp::drawSpectrumTab()
                     audio::NetAudioConfig cfg;
                     cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
                     cfg.http_url = net_audio_url_buf_;
+                    // 连续 IQ（48 kHz）软解需无损 PCM：WS 源自动补 ?fmt=pcm，避免 ADPCM 有损压缩。
+                    if (cfg.mode == audio::NetAudioMode::WsPull &&
+                        signal_mode_ == engine::SignalMode::Iq40k &&
+                        cfg.http_url.find("fmt=pcm") == std::string::npos &&
+                        !cfg.http_url.empty()) {
+                        cfg.http_url += (cfg.http_url.find('?') == std::string::npos) ? "?fmt=pcm"
+                                                                                     : "&fmt=pcm";
+                    }
                     cfg.password = active_tcp_password_;
                     cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
                     const std::string out_id =
@@ -3721,7 +3827,7 @@ void DesktopApp::drawSpectrumTab()
 
     ImGui::Separator();
 
-    // 顶层信号形态选择（标准音频 / IQ / Disc-IF），保持普通 FM/AM 频谱/瀑布简洁不受干扰
+    // 顶层频谱来源：共享 core 单一真源自动路由（默认 Auto）+ 手动锁定 + 不可用诚实回退。
     auto syncIqConfig = [&]() {
         dsp::IqDemodConfig cfg;
         cfg.enabled = (signal_mode_ == engine::SignalMode::Iq40k);
@@ -3733,49 +3839,120 @@ void DesktopApp::drawSpectrumTab()
         engine_.iqDemodulator().configure(cfg);
     };
 
+    spectrum_tab_visible_frame_ = true;
+    spectrum_stop_sent_hidden_ = false;
+    applySpectrumRouting();
+    const engine::SpectrumRoutingDecision route = current_spectrum_route_;
+    auto chooseSpectrumSource = [&](engine::SpectrumSource src) {
+        spectrum_source_ = src;
+        spectrum_disc_override_ = false;
+        has_last_routed_spectrum_source_ = false;
+        last_routed_spectrum_source_ = engine::SpectrumSource::Auto;
+        applySpectrumRouting();
+    };
+
+    ImGui::TextColored(pal.text_secondary, "%s", tr("Spectrum source:", "频谱来源："));
+    ImGui::SameLine(0, 6);
+    if (segmentButton(tr("Auto", "自动"),
+                      spectrum_source_ == engine::SpectrumSource::Auto, pal)) {
+        chooseSpectrumSource(engine::SpectrumSource::Auto);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
+                      spectrum_source_ == engine::SpectrumSource::DirectIf40k, pal)) {
+        chooseSpectrumSource(engine::SpectrumSource::DirectIf40k);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）"),
+                      spectrum_source_ == engine::SpectrumSource::UsbIq48k, pal)) {
+        chooseSpectrumSource(engine::SpectrumSource::UsbIq48k);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("Audio FFT (AF)", "音频频谱 (AF)"),
+                      spectrum_source_ == engine::SpectrumSource::AudioFft, pal)) {
+        chooseSpectrumSource(engine::SpectrumSource::AudioFft);
+    }
+    ImGui::SameLine(0, 10);
+    if (segmentButton("Disc / IF",
+                      spectrum_disc_override_ &&
+                          signal_mode_ == engine::SignalMode::DiscIf, pal)) {
+        spectrum_disc_override_ = true;
+        setSignalMode(engine::SignalMode::DiscIf);
+    }
+
+    // 诚实角标：自动/手动 + 实际生效来源。
+    {
+        const char* badge = "Auto · Audio Spectrum (0–16 kHz)";
+        const char* badge_zh = "自动 · 音频频谱 (0–16 kHz)";
+        if (spectrum_source_ == engine::SpectrumSource::Auto) {
+            if ((route.effective_source == engine::SpectrumSource::DirectIf40k)) {
+                badge = "Auto · Direct IF (±20 kHz)";
+                badge_zh = "自动 · 机内直采 (±20 kHz)";
+            } else if ((route.effective_source == engine::SpectrumSource::UsbIq48k)) {
+                badge = "Auto · USB IQ (48 kHz)";
+                badge_zh = "自动 · USB 连续 IQ (48 kHz)";
+            }
+        } else if ((route.effective_source == engine::SpectrumSource::DirectIf40k)) {
+            badge = "Manual · Direct IF (±20 kHz)";
+            badge_zh = "手动 · 机内直采 (±20 kHz)";
+        } else if ((route.effective_source == engine::SpectrumSource::UsbIq48k)) {
+            badge = "Manual · USB IQ (48 kHz)";
+            badge_zh = "手动 · USB 连续 IQ (48 kHz)";
+        } else {
+            badge = "Manual · Audio Spectrum";
+            badge_zh = "手动 · 音频频谱";
+        }
+        ImGui::TextColored(route.is_auto ? pal.accent : pal.warn, "%s", tr(badge, badge_zh));
+        if (route.fallback_reason != engine::SpectrumFallbackReason::None) {
+            ImGui::SameLine(0, 8);
+            const char* fb = "";
+            const char* fb_zh = "";
+            switch (route.fallback_reason) {
+            case engine::SpectrumFallbackReason::DirectIfUnsupported:
+                fb = "Direct IF unsupported by this host; using an available source";
+                fb_zh = "当前主机不支持机内直采，已回退到可用来源";
+                break;
+            case engine::SpectrumFallbackReason::UsbIqUnsupported:
+                fb = "USB IQ unsupported by this host; using an available source";
+                fb_zh = "当前主机不支持 USB 连续 IQ，已回退到可用来源";
+                break;
+            case engine::SpectrumFallbackReason::AudioFftUnsupported:
+                fb = "Audio FFT unsupported on this platform; using an available source";
+                fb_zh = "当前平台不支持音频频谱，已回退到可用来源";
+                break;
+            case engine::SpectrumFallbackReason::AudioIqUnsupported:
+                fb = "Audio IQ unsupported on this platform; using an available source";
+                fb_zh = "当前平台不支持音频口 IQ，已回退到可用来源";
+                break;
+            default:
+                break;
+            }
+            if (fb[0] != '\0') {
+                ImGui::TextColored(pal.warn, "%s", tr(fb, fb_zh));
+            }
+        }
+        if ((route.effective_source == engine::SpectrumSource::UsbIq48k)) {
+            ImGui::TextColored(
+                pal.warn, "%s",
+                tr("USB audio path is now carrying IQ data; demodulated audio cannot be monitored directly",
+                   "已接管 USB 音频通路输出 IQ 数据流，暂不可直接监听解调声音"));
+        }
+        if ((route.effective_source == engine::SpectrumSource::AudioFft) && route.needs_audio_playback) {
+            ImGui::TextColored(
+                pal.warn, "%s",
+                tr("Play audio to view the audio spectrum (or start audio capture above)",
+                   "播放音频以查看音频频谱（可在上方开始采集 / 播放网络音频）"));
+        }
+    }
+
     const engine::IqSourceKind active_iq_source =
         engine::resolveActiveIqSource(signal_mode_, dsp_ring_iq_view_);
     const bool iq_active = (active_iq_source != engine::IqSourceKind::None);
 
-    auto selectIqSource = [&](engine::IqSourceKind target) {
-        if (target == engine::IqSourceKind::UsbUacMem) {
-            preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
-            dsp_ring_live_running_ = false;
-            setSignalMode(engine::SignalMode::Iq40k);
-        } else if (target == engine::IqSourceKind::XdrDspRing) {
-            preferred_iq_source_ = engine::IqSourceKind::XdrDspRing;
-            // 切到机内直采时若音频面处于 Iq40k 软解，恢复音频面为标准音频避免监听静音
-            if (signal_mode_ == engine::SignalMode::Iq40k) {
-                setSignalMode(engine::SignalMode::Audio);
-            }
-            dsp_ring_live_running_ = false;
-            dsp_ring_iq_view_ = true;
-            scope_view_enabled_ = false;
-        }
-    };
-
-    if (segmentButton(tr("Audio", "标准音频"),
-                      !iq_active && signal_mode_ == engine::SignalMode::Audio, pal)) {
-        setSignalMode(engine::SignalMode::Audio);
-    }
-    ImGui::SameLine(0, 4);
-    if (segmentButton(tr("IQ", "IQ 源"), iq_active, pal)) {
-        if (!iq_active) {
-            const engine::IqSourceKind default_src =
-                dsp_memory_iq ? engine::IqSourceKind::UsbUacMem : preferred_iq_source_;
-            selectIqSource(default_src);
-        }
-    }
-    ImGui::SameLine(0, 4);
-    if (segmentButton("Disc / IF",
-                      !iq_active && signal_mode_ == engine::SignalMode::DiscIf, pal)) {
-        setSignalMode(engine::SignalMode::DiscIf);
-    }
     if (!iq_active && signal_mode_ == engine::SignalMode::DiscIf) {
         const std::string raw_lbl = engine::formatRawSignalLabel(
             radio_.raw_mode, radio_.sig_format, radio_.sig_bw_hz,
             radio_.iq_bw_khz, radio_.iq_mode);
-        ImGui::SameLine(0, 8);
         if (ui_chinese_) {
             ImGui::TextColored(pal.warn,
                                "无语音滤波宽带直通（%s 观察 + 原始 WAV 录制，可供外部 Dream 解 DRM）",
@@ -3787,21 +3964,7 @@ void DesktopApp::drawSpectrumTab()
         }
     }
 
-    // 统一频谱来源区域：仅在 IQ 激活时展开，清晰切换两种 IQ 来源
     if (iq_active) {
-        ImGui::Spacing();
-        ImGui::TextColored(pal.text_secondary, "%s", tr("Spectrum source:", "频谱来源："));
-        ImGui::SameLine(0, 6);
-        if (segmentButton(tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）"),
-                          active_iq_source == engine::IqSourceKind::UsbUacMem, pal)) {
-            selectIqSource(engine::IqSourceKind::UsbUacMem);
-        }
-        ImGui::SameLine(0, 4);
-        if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
-                          active_iq_source == engine::IqSourceKind::XdrDspRing, pal)) {
-            selectIqSource(engine::IqSourceKind::XdrDspRing);
-        }
-
         if (active_iq_source == engine::IqSourceKind::UsbUacMem) {
             bool iq_changed = false;
             static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
@@ -3847,62 +4010,19 @@ void DesktopApp::drawSpectrumTab()
             ImGui::SameLine(0, 10);
             ImGui::TextColored(pal.good, "%s", tr("USB IQ · 48 kHz", "USB 连续 IQ · 48 kHz"));
         } else {
-            // 机内直采（40 kHz）：实时 / 抓拍 / 暂停，工程统计收进「频谱详情」
+            // 机内直采（40 kHz）：频谱随视图自动运行，主界面不放实时/抓拍/暂停按钮。
             const dsp::DspRingIqStatus iq_status = engine_.radio().dspRingIqStatus();
             const bool iq_writable =
                 radio_.connected && radio_.session_ready &&
                 radio_.auth_role != engine::AuthRole::Guest;
-            const bool snap_pending =
-                iq_status.request_pending && !iq_status.last_request_stream;
-            if (segmentButton(tr("Live", "实时"),
-                              dsp_ring_live_running_ || iq_status.stream_active, pal)) {
-                if (!iq_writable) {
-                    status_message_ = tr("Not connected / read-only", "未连接或只读");
-                } else if (!dsp_ring_live_running_) {
-                    dsp_ring_live_running_ = true;
-                    dsp_ring_live_last_req_ms_ = 0;
-                    dsp_ring_live_last_progress_ms_ = nowMs();
-                    dsp_ring_live_last_blocks_ = iq_status.stats.blocks_completed;
-                    engine_.dspRingIqSpectrum().clear();
-                }
-            }
-            ImGui::SameLine(0, 4);
-            if (segmentButton(tr("Snap", "抓拍"), snap_pending, pal)) {
-                if (!iq_writable) {
-                    status_message_ = tr("Not connected / read-only", "未连接或只读");
-                } else {
-                    dsp_ring_live_running_ = false;
-                    engine_.dspRingIqSpectrum().clear();
-                    if (!engine_.radio().requestExtIqRead(dsp_ring_iq_pairs_)) {
-                        status_message_ = tr("Request failed (see Spectrum Details)",
-                                             "请求失败（详见频谱详情）");
-                    }
-                }
-            }
-            ImGui::SameLine(0, 4);
-            ImGui::BeginDisabled(!dsp_ring_live_running_ && !iq_status.request_pending &&
-                                 !iq_status.stream_active);
-            if (ImGui::Button(tr("Pause", "暂停"))) {
-                dsp_ring_live_running_ = false;
-                (void)engine_.radio().requestExtIqStop();
-            }
-            ImGui::EndDisabled();
-            ImGui::SameLine(0, 10);
-            if (dsp_ring_live_running_ || iq_status.stream_active) {
-                ImGui::TextColored(pal.good, "%s", tr("Live · 40 kHz", "实时 · 40 kHz"));
-            } else if (snap_pending) {
-                ImGui::TextColored(pal.accent, "%s", tr("Snap · 40 kHz", "抓拍 · 40 kHz"));
-            } else {
-                ImGui::TextColored(pal.text_secondary, "%s", tr("Paused", "已暂停"));
-            }
             if (!iq_writable) {
-                ImGui::SameLine(0, 8);
                 ImGui::TextColored(pal.warn, "%s", tr("Not connected / read-only", "未连接或只读"));
             } else if (!iq_status.last_error_code.empty()) {
-                ImGui::SameLine(0, 8);
                 ImGui::TextColored(pal.danger, "%s",
                                    tr("Read failed (see Spectrum Details)",
                                       "读取失败（详见频谱详情）"));
+            } else {
+                ImGui::TextColored(pal.good, "%s", tr("Running · 40 kHz", "运行中 · 40 kHz"));
             }
         }
     }
@@ -4151,10 +4271,13 @@ void DesktopApp::drawSpectrumTab()
         } else {
             const char* hint =
                 dsp_ring_iq_view_
-                    ? tr("Tap Live or Snap to start the spectrum",
-                         "点击「实时」或「抓拍」开始频谱")
-                    : tr("Start audio capture to view real-time spectrum",
-                         "点击「开始采集」查看实时频谱");
+                    ? tr("Waiting for direct IF spectrum...",
+                         "正在等待机内直采频谱…")
+                    : ((route.effective_source == engine::SpectrumSource::AudioFft) && route.needs_audio_playback
+                           ? tr("Turn on audio to view the audio spectrum",
+                                "打开音频后显示音频频谱")
+                           : tr("Start audio capture to view real-time spectrum",
+                                "点击「开始采集」查看实时频谱"));
             const ImVec2 ts = ImGui::CalcTextSize(hint);
             dl->AddText(ImVec2(p0.x + (spec_size.x - ts.x) * 0.5f,
                                p0.y + (spec_size.y - ts.y) * 0.5f),
@@ -4311,10 +4434,13 @@ void DesktopApp::drawSpectrumTab()
     } else {
         const char* hint =
             dsp_ring_iq_view_
-                ? tr("Waterfall standby (tap Live or Snap to start)",
-                     "瀑布图待机（点击「实时」或「抓拍」开始）")
-                : tr("Waterfall standby (click spectrum to set decoder tone marker)",
-                     "瀑布图待机（采集后点击可锁定解码音调标尺）");
+                ? tr("Waiting for direct IF waterfall...",
+                     "正在等待机内直采瀑布…")
+                : ((route.effective_source == engine::SpectrumSource::AudioFft) && route.needs_audio_playback
+                       ? tr("Turn on audio to view the audio waterfall",
+                            "打开音频后显示音频瀑布")
+                       : tr("Waterfall standby (click spectrum to set decoder tone marker)",
+                            "瀑布图待机（采集后点击可锁定解码音调标尺）"));
         const ImVec2 ts = ImGui::CalcTextSize(hint);
         dl->AddText(ImVec2(w0.x + (wf_size.x - ts.x) * 0.5f,
                            w0.y + (wf_size.y - ts.y) * 0.5f),
@@ -6208,6 +6334,14 @@ void DesktopApp::drawDataPlaneModal()
                     audio::NetAudioConfig cfg;
                     cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
                     cfg.http_url = net_audio_url_buf_;
+                    // 连续 IQ（48 kHz）软解需无损 PCM：WS 源自动补 ?fmt=pcm，避免 ADPCM 有损压缩。
+                    if (cfg.mode == audio::NetAudioMode::WsPull &&
+                        signal_mode_ == engine::SignalMode::Iq40k &&
+                        cfg.http_url.find("fmt=pcm") == std::string::npos &&
+                        !cfg.http_url.empty()) {
+                        cfg.http_url += (cfg.http_url.find('?') == std::string::npos) ? "?fmt=pcm"
+                                                                                     : "&fmt=pcm";
+                    }
                     cfg.password = active_tcp_password_;
                     cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
                     const std::string out_id =
@@ -6237,7 +6371,7 @@ void DesktopApp::drawDataPlaneModal()
             setSignalMode(engine::SignalMode::Audio);
         }
         ImGui::SameLine(0, 6);
-        if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
+        if (segmentButton(tr("Continuous IQ (48 kHz)", "连续 IQ（48 kHz）"),
                           signal_mode_ == engine::SignalMode::Iq40k, pal)) {
             setSignalMode(engine::SignalMode::Iq40k);
         }
@@ -6325,13 +6459,45 @@ void DesktopApp::drawSpectrumDetailsModal()
     const dsp::DspRingIqStatus iq_status = engine_.radio().dspRingIqStatus();
     const dsp::SpectrumSnapshot spec =
         dsp_ring_iq_view_ ? iq_snap.spectrum : engine_.spectrum().snapshot();
-    const bool direct_if = dsp_ring_iq_view_;
-    const bool usb_iq = !direct_if && signal_mode_ == engine::SignalMode::Iq40k;
+    const engine::SpectrumRoutingDecision route = current_spectrum_route_;
+    const bool direct_if = (route.effective_source == engine::SpectrumSource::DirectIf40k) && dsp_ring_iq_view_;
+    const bool usb_iq = !direct_if && (route.effective_source == engine::SpectrumSource::UsbIq48k) && signal_mode_ == engine::SignalMode::Iq40k;
+    const bool audio_fft = (route.effective_source == engine::SpectrumSource::AudioFft);
+
+    ImGui::TextColored(pal.text_secondary, "%s", tr("Spectrum source", "频谱来源"));
+    auto chooseModalSource = [&](engine::SpectrumSource src) {
+        spectrum_source_ = src;
+        spectrum_disc_override_ = false;
+        has_last_routed_spectrum_source_ = false;
+        last_routed_spectrum_source_ = engine::SpectrumSource::Auto;
+        applySpectrumRouting();
+    };
+    if (segmentButton(tr("Auto", "自动"),
+                      spectrum_source_ == engine::SpectrumSource::Auto, pal)) {
+        chooseModalSource(engine::SpectrumSource::Auto);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
+                      spectrum_source_ == engine::SpectrumSource::DirectIf40k, pal)) {
+        chooseModalSource(engine::SpectrumSource::DirectIf40k);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）"),
+                      spectrum_source_ == engine::SpectrumSource::UsbIq48k, pal)) {
+        chooseModalSource(engine::SpectrumSource::UsbIq48k);
+    }
+    ImGui::SameLine(0, 4);
+    if (segmentButton(tr("Audio FFT (AF)", "音频频谱 (AF)"),
+                      spectrum_source_ == engine::SpectrumSource::AudioFft, pal)) {
+        chooseModalSource(engine::SpectrumSource::AudioFft);
+    }
+
     const char* source_txt =
         direct_if ? tr("Direct IF (40 kHz)", "机内直采（40 kHz）")
                   : (usb_iq ? tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）")
-                            : tr("Audio input", "音频输入"));
-    ImGui::TextColored(pal.accent, "%s: %s", tr("Source", "频谱来源"), source_txt);
+                            : (audio_fft ? tr("Audio FFT (AF)", "音频频谱 (AF)")
+                                         : tr("Audio input", "音频输入")));
+    ImGui::TextColored(pal.accent, "%s: %s", tr("Active source", "实际生效来源"), source_txt);
     ImGui::TextColored(
         pal.text_secondary, "%s",
         direct_if
@@ -6339,7 +6505,21 @@ void DesktopApp::drawSpectrumDetailsModal()
                  "tap=dsp_ring（控制面直读；非 WFM，@SIG,off）")
             : (usb_iq ? tr("USB IQ (48 kHz) · L=I / R=Q",
                            "USB 连续 IQ（48 kHz）· L=I / R=Q")
-                      : tr("Standard audio spectrum", "标准音频频谱")));
+                      : (audio_fft
+                             ? tr("Local audio FFT (0–16 kHz) · tap to tune disabled",
+                                  "本地音频频谱（0–16 kHz）· 禁用点击调台")
+                             : tr("Standard audio spectrum", "标准音频频谱"))));
+    if (usb_iq) {
+        ImGui::TextColored(
+            pal.warn, "%s",
+            tr("USB audio path is now carrying IQ data; demodulated audio cannot be monitored directly",
+               "已接管 USB 音频通路输出 IQ 数据流，暂不可直接监听解调声音"));
+    }
+    if (audio_fft && route.needs_audio_playback) {
+        ImGui::TextColored(pal.warn, "%s",
+                           tr("Play audio to view the audio spectrum",
+                              "播放音频以查看音频频谱"));
+    }
     ImGui::Separator();
 
     if (direct_if) {
@@ -6443,11 +6623,8 @@ void DesktopApp::drawSpectrumDetailsModal()
         } else {
             ImGui::BeginDisabled(!can_req_mem);
             if (ImGui::SmallButton("@SIG,iq,mem")) {
-                const std::optional<int> bw =
-                    radio_.cap_sig_bw_options.empty()
-                        ? std::nullopt
-                        : std::optional<int>(radio_.cap_sig_bw_options.back());
-                (void)engine_.radio().enterSigIq("mem", bw);
+                // mem 模式固件禁止第 4 个带宽参数（带参会回 @ERR,arg），必须发送纯 @SIG,iq,mem。
+                (void)engine_.radio().enterSigIq("mem", std::nullopt);
             }
             ImGui::EndDisabled();
         }
@@ -6597,6 +6774,7 @@ void DesktopApp::drawUi()
 
     ImGui::SameLine(0, 8);
     ImGui::BeginChild("right_pane", ImVec2(0, 0), ImGuiChildFlags_Border);
+    spectrum_tab_visible_frame_ = false;
     if (ImGui::BeginTabBar("workspace_tabs")) {
         auto tabFlags = [&](int idx) -> ImGuiTabItemFlags {
             return requested_tab_ == idx ? ImGuiTabItemFlags_SetSelected : 0;
@@ -6633,6 +6811,20 @@ void DesktopApp::drawUi()
         }
         requested_tab_ = -1;
         ImGui::EndTabBar();
+        // 离开「频谱与瀑布」页签时立即停止 @IQ 流，释放板端带宽。
+        if (!spectrum_tab_visible_frame_) {
+            const auto iq_st_off = engine_.radio().dspRingIqStatus();
+            const bool had_direct = dsp_ring_live_running_ || iq_st_off.stream_active ||
+                                    iq_st_off.request_pending;
+            dsp_ring_live_running_ = false;
+            if (had_direct && !spectrum_stop_sent_hidden_) {
+                spectrum_stop_sent_hidden_ = true;
+                if (radio_.connected && radio_.session_ready &&
+                    radio_.auth_role != engine::AuthRole::Guest) {
+                    (void)engine_.radio().requestExtIqStop();
+                }
+            }
+        }
     }
     ImGui::EndChild();
 

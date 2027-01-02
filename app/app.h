@@ -3,6 +3,7 @@
 #include "tefdeck/audio/audio_prefs.h"
 #include "tefdeck/engine/console_engine.h"
 #include "tefdeck/engine/favorites.h"
+#include "tefdeck/engine/spectrum_routing.h"
 #include "tefdeck/engine/server_profiles.h"
 #include "tefdeck/engine/update_checker.h"
 
@@ -32,6 +33,7 @@ public:
 
 private:
     void shutdown();
+    void applySpectrumRouting();
     void loadFonts(float dpi_scale);
     void pollEngine();
     void drawUi();
@@ -374,6 +376,15 @@ private:
     engine::SignalMode signal_mode_ = engine::SignalMode::Audio;
     // 统一频谱来源偏好：记录用户上次在频谱区域选中的来源（默认 USB 连续 IQ）
     engine::IqSourceKind preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
+    // 共享 core 自动路由：默认 Auto，支持手动锁定与不可用回退。
+    engine::SpectrumSource spectrum_source_ = engine::SpectrumSource::Auto;
+    engine::SpectrumSource last_routed_spectrum_source_ = engine::SpectrumSource::Auto;
+    bool has_last_routed_spectrum_source_ = false;
+    bool spectrum_disc_override_ = false;
+    engine::SpectrumRoutingDecision current_spectrum_route_;
+    bool current_spectrum_route_valid_ = false;
+    bool spectrum_tab_visible_frame_ = false;
+    bool spectrum_stop_sent_hidden_ = false;
     // 机内直采（40 kHz）来源状态：实时循环、抓拍与暂停
     bool dsp_ring_iq_view_ = false;
     bool dsp_ring_live_running_ = false;

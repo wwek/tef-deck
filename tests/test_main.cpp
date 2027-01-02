@@ -16,6 +16,7 @@
 #include "tefdeck/engine/radio_map.h"
 #include "tefdeck/engine/server_profiles.h"
 #include "tefdeck/engine/signal_routing.h"
+#include "tefdeck/engine/spectrum_routing.h"
 #include "tefdeck/engine/update_checker.h"
 #include "tefdeck/engine/wefax_scheduler.h"
 #include "tefdeck/io/queue_transport.h"
@@ -7045,7 +7046,7 @@ void testDualPlaneSignalRoutingAndPresets()
         ctx.iq_bandwidth_hz = 2700.0;
         const auto adv = SignalRoutingAdvisor::evaluate(ctx);
         check(adv.severity == HintSeverity::None &&
-                  adv.flow_chain_en.find("Direct IF (40 kHz)") != std::string::npos &&
+                  adv.flow_chain_en.find("Continuous IQ (48 kHz)") != std::string::npos &&
                   adv.flow_chain_en.find("USB 2.7k") != std::string::npos &&
                   adv.flow_chain_en.find("FT8") != std::string::npos,
               "Case 1 (USB IQ + FT8) emits flow chain and stays quiet");
@@ -7100,7 +7101,7 @@ void testDualPlaneSignalRoutingAndPresets()
         check(adv.severity == HintSeverity::Warning &&
                   adv.hint_key == "ssb_decoder_on_am_fm" &&
                   adv.action == HintAction::SwitchToIq40k &&
-                  adv.hint_zh.find("机内直采（40 kHz）") != std::string::npos,
+                  adv.hint_zh.find("连续 IQ（48 kHz）") != std::string::npos,
               "Case 4 (Audio mode + TEF6686 AM + FT8) shows amber hint with SwitchToIq40k action");
     }
 
@@ -7232,6 +7233,300 @@ void testDualPlaneSignalRoutingAndPresets()
                   sm == SignalMode::DiscIf && dec.activeMode() == decode::DecoderMode::DRM,
               "DRM quick preset promotes Audio signal mode to DiscIf and starts DRM");
         radio.disconnect();
+    }
+}
+
+// 频谱自动路由引擎全矩阵单测：自动/手动、ESP32/STM32/基础板、WFM/SW/SSB/CW/NFM、音频开关态、回退与 allow_tap_to_tune。
+void testSpectrumAutoRoutingMatrix()
+{
+    using namespace engine;
+
+    auto make = [](protocol::Band band, protocol::Demod demod, bool direct, bool usb, bool fft,
+                   bool audio_iq, bool audio_running, SpectrumSource selection) {
+        SpectrumRoutingInput in;
+        in.band = band;
+        in.demod = demod;
+        in.has_direct_if_iq = direct;
+        in.has_usb_iq = usb;
+        in.has_audio_fft = fft;
+        in.has_audio_iq = audio_iq;
+        in.audio_stream_running = audio_running;
+        in.selection = selection;
+        return in;
+    };
+
+    // 1. 默认 Auto · SW AM + ESP32 Extended(@IQ) -> 机内直采 ±20 kHz，允许点击调台。
+    {
+        const auto d = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, false, true, false, false,
+                 SpectrumSource::Auto));
+        check(d.effective_source == SpectrumSource::DirectIf40k && d.is_auto &&
+                  d.allow_tap_to_tune && !d.uses_usb_iq && !d.needs_audio_playback &&
+                  d.fallback_reason == SpectrumFallbackReason::None,
+              "Auto SW AM + ESP32 direct IF -> DirectIf40k (±20 kHz) with tap-to-tune");
+    }
+
+    // 2. Auto · 窄带 + 基础板/STM32 无 @IQ -> 音频频谱 AF，不哑音，禁用点击调台。
+    {
+        const auto d = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::USB, false, true, true, false, true,
+                 SpectrumSource::Auto));
+        check(d.effective_source == SpectrumSource::AudioFft && d.is_auto &&
+                  !d.allow_tap_to_tune && !d.uses_usb_iq && !d.needs_audio_playback &&
+                  d.fallback_reason == SpectrumFallbackReason::None,
+              "Auto SW SSB without direct IF -> AudioFft and never auto-hijacks USB IQ");
+    }
+
+    // 3. Auto 所有窄带波段/模式（LW/MW/SW/AIR + AM/SAM/USB/LSB/CW/NFM）均符合规则。
+    {
+        const protocol::Band bands[] = {protocol::Band::LW, protocol::Band::MW,
+                                        protocol::Band::SW, protocol::Band::AIR};
+        for (protocol::Band b : bands) {
+            const auto d = resolveSpectrumRoute(
+                make(b, protocol::Demod::AM, true, false, true, false, true,
+                     SpectrumSource::Auto));
+            check(d.effective_source == SpectrumSource::DirectIf40k,
+                  std::string("Auto narrowband band -> DirectIf40k: ") + protocol::bandName(b));
+        }
+        const protocol::Demod demods[] = {protocol::Demod::AM, protocol::Demod::SAM,
+                                          protocol::Demod::USB, protocol::Demod::LSB,
+                                          protocol::Demod::CW, protocol::Demod::NFM};
+        for (protocol::Demod m : demods) {
+            const auto d = resolveSpectrumRoute(
+                make(protocol::Band::FM, m, true, false, true, false, true,
+                     SpectrumSource::Auto));
+            const auto d_no_direct = resolveSpectrumRoute(
+                make(protocol::Band::FM, m, false, true, true, false, true,
+                     SpectrumSource::Auto));
+            check(d.effective_source == SpectrumSource::DirectIf40k && d.allow_tap_to_tune &&
+                      d_no_direct.effective_source == SpectrumSource::AudioFft &&
+                      !d_no_direct.allow_tap_to_tune,
+                  std::string("Auto narrowband demod rule: ") + protocol::demodName(m));
+        }
+    }
+
+    // 4. Auto · FM + WFM 宽带：音频频谱 0–16 kHz，禁止点击调台；音频未开启时提示播放。
+    {
+        const auto d_off = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, true, false, true, false, false,
+                 SpectrumSource::Auto));
+        check(d_off.effective_source == SpectrumSource::AudioFft && d_off.is_auto &&
+                  !d_off.allow_tap_to_tune && d_off.needs_audio_playback &&
+                  d_off.fallback_reason == SpectrumFallbackReason::None,
+              "Auto FM WFM -> AudioFft (0-16 kHz), tap disabled, needs_audio_playback when stopped");
+        const auto d_on = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, true, false, true, false, true,
+                 SpectrumSource::Auto));
+        check(d_on.effective_source == SpectrumSource::AudioFft && !d_on.needs_audio_playback &&
+                  !d_on.allow_tap_to_tune,
+              "Auto FM WFM with audio running -> AudioFft, no playback prompt");
+        const auto d_oirt = resolveSpectrumRoute(
+            make(protocol::Band::OIRT, protocol::Demod::WFM, true, false, true, false, true,
+                 SpectrumSource::Auto));
+        check(d_oirt.effective_source == SpectrumSource::AudioFft,
+              "Auto OIRT + WFM wideband -> AudioFft");
+    }
+
+    // 5. Auto · 平台未实现音频 FFT 但有直采 -> 回退机内直采并标明原因。
+    {
+        const auto d = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, true, false, false, false, true,
+                 SpectrumSource::Auto));
+        check(d.effective_source == SpectrumSource::DirectIf40k && d.is_auto &&
+                  d.allow_tap_to_tune &&
+                  d.fallback_reason == SpectrumFallbackReason::AudioFftUnsupported,
+              "Auto FM WFM without platform audio FFT falls back to DirectIf40k with reason");
+        const auto d_none = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, false, true, false, false, false,
+                 SpectrumSource::Auto));
+        check(d_none.effective_source == SpectrumSource::AudioFft &&
+                  d_none.needs_audio_playback && !d_none.uses_usb_iq &&
+                  d_none.fallback_reason == SpectrumFallbackReason::AudioFftUnsupported,
+              "Auto with no local FFT/direct never selects USB IQ and reports unsupported");
+    }
+
+    // 6. 硬护栏 1：Auto 在任何组合都不会尝试 UsbIq48k（即使它是唯一可用能力）。
+    {
+        const protocol::Band bands[] = {protocol::Band::FM, protocol::Band::SW,
+                                        protocol::Band::MW};
+        const protocol::Demod demods[] = {protocol::Demod::WFM, protocol::Demod::AM,
+                                          protocol::Demod::USB, protocol::Demod::NFM};
+        bool any_usb = false;
+        for (protocol::Band b : bands) {
+            for (protocol::Demod m : demods) {
+                for (bool running : {false, true}) {
+                    const auto d = resolveSpectrumRoute(
+                        make(b, m, false, true, true, false, running, SpectrumSource::Auto));
+                    if (d.effective_source == SpectrumSource::UsbIq48k || d.uses_usb_iq) {
+                        any_usb = true;
+                    }
+                }
+            }
+        }
+        check(!any_usb, "Auto mode never selects UsbIq48k under any band/mode/audio state");
+    }
+
+    // 7. 手动锁定：跨波段/模式保持不擅自切回。
+    {
+        const auto d_sw = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, true, true, false, true,
+                 SpectrumSource::AudioFft));
+        const auto d_fm = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, true, true, true, false, false,
+                 SpectrumSource::AudioFft));
+        check(d_sw.effective_source == SpectrumSource::AudioFft && !d_sw.is_auto &&
+                  d_fm.effective_source == SpectrumSource::AudioFft && !d_fm.is_auto &&
+                  d_fm.needs_audio_playback && !d_fm.allow_tap_to_tune &&
+                  d_sw.fallback_reason == SpectrumFallbackReason::None,
+              "Manual AudioFft lock holds across SW AM <-> FM WFM without auto switching");
+        const auto d_manual_direct = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, true, false, true, false, true,
+                 SpectrumSource::DirectIf40k));
+        check(d_manual_direct.effective_source == SpectrumSource::DirectIf40k &&
+                  !d_manual_direct.is_auto && d_manual_direct.allow_tap_to_tune &&
+                  !d_manual_direct.needs_audio_playback,
+              "Manual DirectIf40k lock stays selected even on FM WFM");
+        const auto d_manual_usb = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, true, true, false, true,
+                 SpectrumSource::UsbIq48k));
+        check(d_manual_usb.effective_source == SpectrumSource::UsbIq48k &&
+                  !d_manual_usb.is_auto && d_manual_usb.uses_usb_iq &&
+                  d_manual_usb.allow_tap_to_tune && !d_manual_usb.needs_audio_playback &&
+                  d_manual_usb.fallback_reason == SpectrumFallbackReason::None,
+              "Manual UsbIq48k is allowed only when explicitly selected and available");
+        const auto d_manual_audio_iq = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, false, false, false, true, true,
+                 SpectrumSource::AudioIq));
+        check(d_manual_audio_iq.effective_source == SpectrumSource::AudioIq &&
+                  !d_manual_audio_iq.allow_tap_to_tune && !d_manual_audio_iq.is_auto,
+              "Manual AudioIq selectable on platform that supports it");
+    }
+
+    // 8. 手动锁定不可用回退 + 原因（从 ESP32 切到基础板等）。
+    {
+        const auto d_direct = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, false, false, true, false, true,
+                 SpectrumSource::DirectIf40k));
+        check(d_direct.effective_source == SpectrumSource::AudioFft &&
+                  d_direct.fallback_reason == SpectrumFallbackReason::DirectIfUnsupported &&
+                  !d_direct.allow_tap_to_tune && !d_direct.is_auto,
+              "Manual DirectIf40k on base board falls back to AudioFft with clear reason");
+        const auto d_usb = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, false, true, false, true,
+                 SpectrumSource::UsbIq48k));
+        check(d_usb.effective_source == SpectrumSource::AudioFft &&
+                  d_usb.fallback_reason == SpectrumFallbackReason::UsbIqUnsupported,
+              "Manual UsbIq48k unavailable falls back to AudioFft without hijack");
+        const auto d_usb_direct_only = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, false, false, false, true,
+                 SpectrumSource::UsbIq48k));
+        check(d_usb_direct_only.effective_source == SpectrumSource::DirectIf40k &&
+                  d_usb_direct_only.fallback_reason ==
+                      SpectrumFallbackReason::UsbIqUnsupported &&
+                  d_usb_direct_only.allow_tap_to_tune,
+              "Manual UsbIq48k unavailable falls back to direct IF when AudioFft missing");
+        const auto d_fft = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, true, false, false, false, true,
+                 SpectrumSource::AudioFft));
+        check(d_fft.effective_source == SpectrumSource::DirectIf40k &&
+                  d_fft.fallback_reason == SpectrumFallbackReason::AudioFftUnsupported,
+              "Manual AudioFft unsupported falls back to DirectIf40k with reason");
+        const auto d_audio_iq = resolveSpectrumRoute(
+            make(protocol::Band::SW, protocol::Demod::AM, false, false, true, false, true,
+                 SpectrumSource::AudioIq));
+        check(d_audio_iq.effective_source == SpectrumSource::AudioFft &&
+                  d_audio_iq.fallback_reason == SpectrumFallbackReason::AudioIqUnsupported,
+              "Manual AudioIq unsupported falls back to AudioFft with reason");
+        const auto d_fft_stopped = resolveSpectrumRoute(
+            make(protocol::Band::FM, protocol::Demod::WFM, false, false, true, false, false,
+                 SpectrumSource::AudioFft));
+        check(d_fft_stopped.effective_source == SpectrumSource::AudioFft &&
+                  d_fft_stopped.needs_audio_playback,
+              "Manual AudioFft needs audio playback when stream is stopped");
+    }
+
+    // 9. 键/解析往返与窄带判定。
+    {
+        SpectrumSource parsed = SpectrumSource::Auto;
+        check(parseSpectrumSource("auto", &parsed) && parsed == SpectrumSource::Auto &&
+                  parseSpectrumSource("direct_if_40k", &parsed) &&
+                  parsed == SpectrumSource::DirectIf40k &&
+                  parseSpectrumSource("usb_iq_48k", &parsed) &&
+                  parsed == SpectrumSource::UsbIq48k &&
+                  parseSpectrumSource("audio_fft", &parsed) &&
+                  parsed == SpectrumSource::AudioFft &&
+                  parseSpectrumSource("audio_iq", &parsed) &&
+                  parsed == SpectrumSource::AudioIq &&
+                  !parseSpectrumSource("bogus", &parsed) &&
+                  std::string(spectrumSourceKey(SpectrumSource::Auto)) == "auto" &&
+                  std::string(spectrumFallbackReasonKey(
+                      SpectrumFallbackReason::DirectIfUnsupported)) ==
+                      "direct_if_unsupported",
+              "Spectrum source keys and parser round-trip");
+        check(isNarrowbandSpectrumScene(protocol::Band::MW, protocol::Demod::WFM) &&
+                  isNarrowbandSpectrumScene(protocol::Band::FM, protocol::Demod::NFM) &&
+                  isNarrowbandSpectrumScene(protocol::Band::FM, protocol::Demod::USB) &&
+                  !isNarrowbandSpectrumScene(protocol::Band::FM, protocol::Demod::WFM) &&
+                  !isNarrowbandSpectrumScene(protocol::Band::OIRT, protocol::Demod::WFM),
+              "Narrowband scene classification matches band/demod matrix");
+    }
+
+    // 10. @CAP,rx,feat 的 dsp_ring_iq 独立能力位 + STM32/ESP32 区分。
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "cap test loopback connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        raw->queueRx("@CAP,proto=1,fw=esp32-test,board=esp32s3,chip=TEF6686");
+        raw->queueRx("@CAP,rx,bands=fm|lw|mw|sw|air,demod=wfm|am|usb|lsb|cw|sam|nfm,feat=fmsi|mpx|dsp_ring_iq|sweep");
+        raw->queueRx("@CAP,sig,paths=af|iq|if,iq_modes=mem,sig_bw=40");
+        raw->queueRx("@CAP,END");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const auto st = controller.snapshot();
+        check(st.cap_dsp_ring_iq_known && st.cap_dsp_ring_iq &&
+                  st.cap_iq_supported && st.cap_mpx_spectrum,
+              "@CAP,rx,feat dsp_ring_iq token sets independent cap_dsp_ring_iq field");
+        check(hostSupportsDirectIfIq(true, true, st.cap_iq_supported,
+                                     st.cap_dsp_ring_iq_known, st.cap_dsp_ring_iq,
+                                     true, protocol::Demod::AM) &&
+                  !hostSupportsDirectIfIq(true, true, st.cap_iq_supported,
+                                          st.cap_dsp_ring_iq_known, st.cap_dsp_ring_iq,
+                                          true, protocol::Demod::WFM),
+              "dsp_ring_iq capability allows @IQ in non-WFM and rejects WFM");
+        controller.disconnect();
+    }
+    {
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        RadioController controller(std::move(transport));
+        check(controller.connect("loop", 115200), "stm32 cap test connects");
+        raw->queueRx("OK");
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        raw->queueRx("@CAP,proto=1,fw=auto-full,board=stm32f072,chip=TEF6686");
+        raw->queueRx("@CAP,rx,bands=fm|lw|mw|sw,demod=wfm|am|usb|lsb|cw|sam|nfm,feat=fmsi|mpx|sweep");
+        raw->queueRx("@CAP,sig,paths=af|iq,iq_modes=mem,sig_bw=40");
+        raw->queueRx("@CAP,END");
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const auto st = controller.snapshot();
+        check(!st.cap_dsp_ring_iq_known && !st.cap_dsp_ring_iq && st.cap_iq_supported,
+              "STM32 @CAP keeps audio IQ capability but has no dsp_ring_iq");
+        check(!hostSupportsDirectIfIq(true, true, st.cap_iq_supported,
+                                      st.cap_dsp_ring_iq_known, st.cap_dsp_ring_iq,
+                                      false, protocol::Demod::AM) &&
+                  hostSupportsDirectIfIq(true, true, st.cap_iq_supported,
+                                         false, false, true, protocol::Demod::AM),
+              "STM32 (USB serial) is never misdetected as @IQ direct IF; old ESP32 XDR TCP falls back safely");
+        controller.disconnect();
+    }
+
+    // 11. mem 模式禁止附带第 4 个带宽参数。
+    {
+        const std::string mem_cmd = protocol::commandExtSigIq("mem", 17);
+        check(mem_cmd == "@SIG,iq,mem" &&
+                  protocol::commandExtSigIq("offset12", 17) == "@SIG,iq,offset12,17",
+              "@SIG,iq,mem never appends bandwidth parameter; offset modes unchanged");
     }
 }
 
@@ -8212,6 +8507,7 @@ int main()
     testRdsDecoder();
     testSignalUnitsAndAdvancedRds();
     testDualPlaneSignalRoutingAndPresets();
+    testSpectrumAutoRoutingMatrix();
     testExtendedXdrProtocolUpgrades();
     testOscilloscopeAutoScaleAndScanZoom();
     testSpectrum();

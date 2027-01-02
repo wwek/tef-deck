@@ -155,7 +155,7 @@ const char* signalModeDisplayEn(SignalMode mode)
     case SignalMode::Audio:
         return "Audio";
     case SignalMode::Iq40k:
-        return "Direct IF (40 kHz)";
+        return "Continuous IQ (48 kHz)";
     case SignalMode::DiscIf:
         return "Disc / IF";
     default:
@@ -169,7 +169,7 @@ const char* signalModeDisplayZh(SignalMode mode)
     case SignalMode::Audio:
         return "标准音频";
     case SignalMode::Iq40k:
-        return "机内直采（40 kHz）";
+        return "连续 IQ（48 kHz）";
     case SignalMode::DiscIf:
         return "Disc / IF";
     default:
@@ -248,11 +248,11 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         const std::string iq_stage = std::string(dsp::iqDemodModeName(ctx.iq_demod_mode)) + " " +
                                      formatIqBwShort(ctx.iq_bandwidth_hz);
         if (has_decoder) {
-            out.flow_chain_en = "Direct IF (40 kHz) -> " + iq_stage + " -> " + dec_name;
-            out.flow_chain_zh = "机内直采（40 kHz） -> " + iq_stage + " -> " + dec_name;
+            out.flow_chain_en = "Continuous IQ (48 kHz) -> " + iq_stage + " -> " + dec_name;
+            out.flow_chain_zh = "连续 IQ（48 kHz） -> " + iq_stage + " -> " + dec_name;
         } else {
-            out.flow_chain_en = "Direct IF (40 kHz) -> " + iq_stage + " -> Monitor";
-            out.flow_chain_zh = "机内直采（40 kHz） -> " + iq_stage + " -> 监听";
+            out.flow_chain_en = "Continuous IQ (48 kHz) -> " + iq_stage + " -> Monitor";
+            out.flow_chain_zh = "连续 IQ（48 kHz） -> " + iq_stage + " -> 监听";
         }
     } else if (ctx.signal_mode == SignalMode::DiscIf) {
         if (has_decoder) {
@@ -315,15 +315,15 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Warning;
         out.hint_key = "drm_needs_if_or_iq";
         out.hint_en =
-            "DRM30 requires 12 kHz IF (Disc / IF) or Direct IF (40 kHz) input; standard demodulated audio cannot decode OFDM.";
+            "DRM30 requires 12 kHz IF (Disc / IF) or Continuous IQ (48 kHz) input; standard demodulated audio cannot decode OFDM.";
         out.hint_zh =
-            "DRM30 需要 12 kHz 中频（Disc / IF）或机内直采（40 kHz）输入，标准已解调音频无法解调 OFDM。";
+            "DRM30 需要 12 kHz 中频（Disc / IF）或连续 IQ（48 kHz）输入，标准已解调音频无法解调 OFDM。";
         // Only recommend 40 kHz complex IQ when firmware explicitly advertises complex IQ;
         // real 12 kHz Low-IF (lowif12) belongs in Disc / IF passthrough.
         if (ctx.cap_iq_complex_supported) {
             out.action = HintAction::SwitchToIq40k;
-            out.action_label_en = "Switch to Direct IF (40 kHz)";
-            out.action_label_zh = "切到机内直采（40 kHz）";
+            out.action_label_en = "Switch to Continuous IQ (48 kHz)";
+            out.action_label_zh = "切到连续 IQ（48 kHz）";
         } else {
             out.action = HintAction::SwitchToDiscIf;
             out.action_label_en = "Switch to Disc / IF";
@@ -342,12 +342,12 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Warning;
         out.hint_key = "ssb_decoder_on_am_fm";
         out.hint_en =
-            "Needs USB single-sideband audio or Direct IF (40 kHz); ignore if your sound card is fed by an external SSB radio.";
+            "Needs USB single-sideband audio or Continuous IQ (48 kHz); ignore if your sound card is fed by an external SSB radio.";
         out.hint_zh =
-            "需要 USB 单边带音频或机内直采（40 kHz）；若声卡接外置 SSB 电台请忽略。";
+            "需要 USB 单边带音频或连续 IQ（48 kHz）；若声卡接外置 SSB 电台请忽略。";
         out.action = HintAction::SwitchToIq40k;
-        out.action_label_en = "Switch to Direct IF (40 kHz)";
-        out.action_label_zh = "切到机内直采（40 kHz）";
+        out.action_label_en = "Switch to Continuous IQ (48 kHz)";
+        out.action_label_zh = "切到连续 IQ（48 kHz）";
         return out;
     }
 
@@ -358,9 +358,9 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Info;
         out.hint_key = "disc_if_with_af_decoder";
         out.hint_en =
-            "Signal mode is Disc / IF passthrough; standard decoders usually expect demodulated Audio or Direct IF (40 kHz).";
+            "Signal mode is Disc / IF passthrough; standard decoders usually expect demodulated Audio or Continuous IQ (48 kHz).";
         out.hint_zh =
-            "当前为 Disc / IF 宽带直通形态，常规数字解码器通常需要标准音频或机内直采（40 kHz）软解。";
+            "当前为 Disc / IF 宽带直通形态，常规数字解码器通常需要标准音频或连续 IQ（48 kHz）软解。";
         out.action = HintAction::SwitchToAudio;
         out.action_label_en = "Switch to Audio";
         out.action_label_zh = "切回标准音频";

@@ -708,7 +708,8 @@ std::string commandExtSigIq(const std::string& submode, std::optional<int> bw_kh
 {
     const std::string sub = submode.empty() ? "zero_if" : submode;
     std::string line = "@SIG,iq," + sub;
-    if (bw_khz.has_value() && *bw_khz > 0) {
+    // mem 模式由固件自行决定带宽，禁止附带第 4 个带宽参数（否则回 @ERR,arg）。
+    if (sub != "mem" && bw_khz.has_value() && *bw_khz > 0) {
         line += "," + std::to_string(*bw_khz);
     }
     return line;

@@ -11,6 +11,7 @@
 #include "tefdeck/engine/radio_map.h"
 #include "tefdeck/engine/server_profiles.h"
 #include "tefdeck/engine/signal_routing.h"
+#include "tefdeck/engine/spectrum_routing.h"
 #include "tefdeck/engine/wefax_scheduler.h"
 #include "tefdeck/io/queue_transport.h"
 #include "tefdeck/io/tcp_transport.h"
@@ -79,6 +80,7 @@ struct AndroidSession {
     std::atomic<float> scope_window_ms {20.0f};
     std::atomic<float> scope_gain {1.0f};
     std::atomic<int> signal_mode {static_cast<int>(tefdeck::engine::SignalMode::Audio)};
+    std::atomic<int> spectrum_selection {static_cast<int>(tefdeck::engine::SpectrumSource::Auto)};
     std::atomic<int> ui_control_plane {static_cast<int>(tefdeck::engine::ControlPlane::AudioOnly)};
     std::atomic<int> ui_data_plane {static_cast<int>(tefdeck::engine::DataPlane::None)};
     std::atomic<bool> ui_data_running {false};
@@ -833,6 +835,34 @@ Java_io_tefdeck_app_NativeBridge_nativeSetSignalMode(JNIEnv*, jobject, jlong han
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_io_tefdeck_app_NativeBridge_nativeSetSpectrumSelection(
+    JNIEnv* env, jobject, jlong handle, jstring selection)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    tefdeck::engine::SpectrumSource parsed = tefdeck::engine::SpectrumSource::Auto;
+    if (!tefdeck::engine::parseSpectrumSource(jstringToUtf8(env, selection), &parsed)) {
+        parsed = tefdeck::engine::SpectrumSource::Auto;
+    }
+    session->spectrum_selection.store(static_cast<int>(parsed));
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->spectrum.clear();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_tefdeck_app_NativeBridge_nativeClearSpectrum(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(session->audio_mutex);
+    session->spectrum.clear();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_io_tefdeck_app_NativeBridge_nativeSetPlaneState(
     JNIEnv*, jobject, jlong handle, jint control_plane, jint data_plane, jboolean data_running)
 {
@@ -1231,6 +1261,8 @@ Java_io_tefdeck_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlong 
     root["cap_demods"] = state.cap_demods;
     root["cap_iq_supported"] = state.cap_iq_supported;
     root["cap_iq_complex_supported"] = state.cap_iq_complex_supported;
+    root["cap_dsp_ring_iq_known"] = state.cap_dsp_ring_iq_known;
+    root["cap_dsp_ring_iq"] = state.cap_dsp_ring_iq;
     root["cap_iq_draft_q"] = state.cap_iq_draft_q;
     root["cap_disc_supported"] = state.cap_disc_supported;
     root["cap_has_i2s"] = tefdeck::protocol::triStateName(state.cap_has_i2s);
@@ -1411,6 +1443,43 @@ Java_io_tefdeck_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlong 
                   std::clamp<int>(session->signal_mode.load(), 0, 2));
     root["signal_mode"] = tefdeck::engine::signalModeKey(active_signal_mode);
     root["signal_mode_int"] = static_cast<int>(active_signal_mode);
+
+    // 共享 core 单一真源的频谱自动路由决策（自动默认 + 手动锁定 + 不可用回退）。
+    {
+        const auto na_route = session->net_audio.status();
+        tefdeck::engine::SpectrumRoutingInput rin;
+        rin.band = state.band;
+        rin.demod = state.demod;
+        rin.has_direct_if_iq = tefdeck::engine::hostSupportsDirectIfIq(
+            state.connected,
+            state.protocol_mode == tefdeck::protocol::ProtocolMode::Extended,
+            state.cap_iq_supported,
+            state.cap_dsp_ring_iq_known,
+            state.cap_dsp_ring_iq,
+            state.transport_kind == tefdeck::engine::TransportKind::XdrTcp,
+            state.demod);
+        rin.has_usb_iq = tefdeck::engine::canRequestDspMemoryIq(state);
+        rin.has_audio_fft = true;
+        rin.has_audio_iq = false;
+        rin.audio_stream_running = session->ui_data_running.load() || na_route.running ||
+                                   na_route.connected;
+        rin.selection = static_cast<tefdeck::engine::SpectrumSource>(
+            std::clamp<int>(session->spectrum_selection.load(), 0, 4));
+        const auto route = tefdeck::engine::resolveSpectrumRoute(rin);
+        root["spectrum_route"] = {
+            {"selection", tefdeck::engine::spectrumSourceKey(rin.selection)},
+            {"effective_source", tefdeck::engine::spectrumSourceKey(route.effective_source)},
+            {"is_auto", route.is_auto},
+            {"allow_tap_to_tune", route.allow_tap_to_tune},
+            {"needs_audio_playback", route.needs_audio_playback},
+            {"fallback_reason", tefdeck::engine::spectrumFallbackReasonKey(route.fallback_reason)},
+            {"uses_direct_if_iq", route.uses_direct_if_iq},
+            {"uses_usb_iq", route.uses_usb_iq},
+            {"has_direct_if_iq", rin.has_direct_if_iq},
+            {"has_usb_iq", rin.has_usb_iq},
+            {"has_audio_fft", rin.has_audio_fft},
+        };
+    }
     root["iq_sdr"] = {
         {"enabled", iq_cfg_snap.enabled},
         {"mode", static_cast<int>(iq_cfg_snap.mode)},

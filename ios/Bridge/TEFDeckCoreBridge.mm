@@ -2,15 +2,19 @@
 
 #include "tefdeck/audio/net_audio_receiver.h"
 #include "tefdeck/dsp/dsp_ring_iq.h"
+#include "tefdeck/dsp/spectrum.h"
 #include "tefdeck/engine/controller.h"
 #include "tefdeck/engine/favorites.h"
 #include "tefdeck/engine/server_profiles.h"
+#include "tefdeck/engine/spectrum_routing.h"
 #include "tefdeck/protocol/protocol.h"
 
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +26,19 @@
 using json = nlohmann::json;
 
 namespace {
+
+constexpr size_t kAudioFftSize = 1024;
+constexpr size_t kAudioFftHopSamples = 2048;
+// 0–16 kHz 显示区间：1024 点 FFT @48 kHz 每格 46.875 Hz，前 342 格覆盖 0–15.98 kHz。
+constexpr int kAudioFftDisplayBins = 342;
+
+int64_t nowMs()
+{
+    return static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
 std::string nsToUtf8(NSString* value)
 {
@@ -63,6 +80,7 @@ json metaToJson(const tefdeck::dsp::DspRingIqMeta& m)
 struct IosSession {
     tefdeck::engine::RadioController controller;
     tefdeck::dsp::DspRingIqSpectrum iq_spectrum;
+    tefdeck::dsp::SpectrumAnalyzer audio_spectrum;
     tefdeck::audio::NetAudioReceiver net_audio;
     tefdeck::engine::FavoritesStore favorites;
     tefdeck::engine::ServerProfileStore servers;
@@ -74,15 +92,70 @@ struct IosSession {
     std::vector<float> audio_pending;
     size_t audio_pending_pos = 0;
 
-    IosSession()
+    // 实时音频频谱（0–16 kHz）状态
+    std::mutex audio_fft_mutex;
+    std::vector<float> audio_mono_ring;
+    size_t audio_mono_write = 0;
+    size_t audio_mono_fill = 0;
+    size_t audio_fft_since = 0;
+    std::vector<float> audio_fft_scratch;
+    std::vector<float> audio_wf_trimmed;
+    int audio_wf_rows = 0;
+    int audio_wf_cols = 0;
+    std::atomic<int64_t> last_audio_read_ms {0};
+    std::atomic<int> spectrum_selection {0};
+    // 主机明确返回 @ERR,unsupported 后持久降级，直到切换连接端点再重新探测。
+    std::string direct_if_endpoint_seen;
+    bool direct_if_iq_unsupported = false;
+
+    IosSession() : audio_mono_ring(kAudioFftSize, 0.0f), audio_fft_scratch(kAudioFftSize, 0.0f)
     {
         tefdeck::dsp::DspRingIqSpectrumConfig cfg;
         cfg.waterfall_rows = 512;
         cfg.min_db = -110.0f;
         cfg.max_db = 0.0f;
         iq_spectrum.configure(cfg);
+
+        tefdeck::dsp::SpectrumConfig audio_cfg;
+        audio_cfg.fft_size = static_cast<int>(kAudioFftSize);
+        audio_cfg.sample_rate = 48000.0f;
+        audio_cfg.waterfall_rows = 512;
+        audio_cfg.min_db = -100.0f;
+        audio_cfg.max_db = 0.0f;
+        audio_spectrum.configure(audio_cfg);
     }
 };
+
+// 低开销单声道混音 + 1024 点 Hann 窗自适应频谱，按 ~23 fps（2048 样本）节流送分析器。
+void feedAudioFft(IosSession& session, const float* interleaved_stereo, size_t frames)
+{
+    if (interleaved_stereo == nullptr || frames == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(session.audio_fft_mutex);
+    for (size_t i = 0; i < frames; ++i) {
+        float l = interleaved_stereo[i * 2U];
+        float r = interleaved_stereo[i * 2U + 1U];
+        if (!std::isfinite(l)) l = 0.0f;
+        if (!std::isfinite(r)) r = 0.0f;
+        const float mono = 0.5f * (l + r);
+        session.audio_mono_ring[session.audio_mono_write] = mono;
+        session.audio_mono_write = (session.audio_mono_write + 1U) % kAudioFftSize;
+        if (session.audio_mono_fill < kAudioFftSize) {
+            ++session.audio_mono_fill;
+        }
+        ++session.audio_fft_since;
+        if (session.audio_fft_since >= kAudioFftHopSamples &&
+            session.audio_mono_fill >= kAudioFftSize) {
+            for (size_t k = 0; k < kAudioFftSize; ++k) {
+                const size_t idx = (session.audio_mono_write + k) % kAudioFftSize;
+                session.audio_fft_scratch[k] = session.audio_mono_ring[idx];
+            }
+            session.audio_spectrum.process(session.audio_fft_scratch.data(), kAudioFftSize);
+            session.audio_fft_since = 0;
+        }
+    }
+}
 
 } // namespace
 
@@ -190,12 +263,69 @@ struct IosSession {
 {
     try {
         [self pumpDspRingBlocks];
+        // 模拟器/后台无 AVAudioEngine 渲染回调时，由快照轮询节流拉取网络音频帧喂音频 FFT。
+        if (nowMs() - _session.last_audio_read_ms.load() > 400) {
+            auto frames = _session.net_audio.takeFrames();
+            if (!frames.empty()) {
+                feedAudioFft(_session, frames.data(), frames.size() / 2U);
+            }
+        }
         const auto state = _session.controller.snapshot();
         const auto dsp_status = _session.controller.dspRingIqStatus();
         tefdeck::dsp::DspRingIqSpectrumSnapshot dsp_spec;
         {
             std::lock_guard<std::mutex> lock(_session.iq_mutex);
             dsp_spec = _session.iq_spectrum.snapshot();
+        }
+
+        // 实时音频频谱快照：裁剪到 0–16 kHz + 自适应噪底 SNR。
+        tefdeck::dsp::SpectrumSnapshot audio_spec;
+        float audio_noise_floor = -100.0f;
+        std::vector<float> audio_snr_bins;
+        int audio_cols = 0;
+        int audio_rows = 0;
+        {
+            std::lock_guard<std::mutex> lock(_session.audio_fft_mutex);
+            audio_spec = _session.audio_spectrum.snapshot();
+            audio_cols = std::min<int>(kAudioFftDisplayBins,
+                                       static_cast<int>(audio_spec.bins_db.size()));
+            audio_rows = audio_spec.waterfall_rows;
+            if (audio_cols > 0) {
+                std::vector<float> sorted;
+                sorted.reserve(static_cast<size_t>(audio_cols));
+                for (int i = 0; i < audio_cols; ++i) {
+                    const float v = audio_spec.bins_db[static_cast<size_t>(i)];
+                    if (std::isfinite(v)) sorted.push_back(v);
+                }
+                if (!sorted.empty()) {
+                    std::sort(sorted.begin(), sorted.end());
+                    audio_noise_floor = sorted[sorted.size() * 15U / 100U];
+                }
+                audio_snr_bins.resize(static_cast<size_t>(audio_cols));
+                for (int i = 0; i < audio_cols; ++i) {
+                    const float v = audio_spec.bins_db[static_cast<size_t>(i)];
+                    audio_snr_bins[static_cast<size_t>(i)] =
+                        std::isfinite(v) ? std::max(0.0f, v - audio_noise_floor) : 0.0f;
+                }
+            }
+            _session.audio_wf_trimmed.clear();
+            _session.audio_wf_rows = 0;
+            _session.audio_wf_cols = audio_cols;
+            if (audio_rows > 0 && audio_cols > 0 &&
+                audio_spec.waterfall_db.size() >=
+                    static_cast<size_t>(audio_rows) * static_cast<size_t>(audio_spec.waterfall_cols)) {
+                _session.audio_wf_trimmed.reserve(static_cast<size_t>(audio_rows) *
+                                                  static_cast<size_t>(audio_cols));
+                for (int r = 0; r < audio_rows; ++r) {
+                    const size_t base = static_cast<size_t>(r) * static_cast<size_t>(audio_spec.waterfall_cols);
+                    for (int c = 0; c < audio_cols; ++c) {
+                        const float v = audio_spec.waterfall_db[base + static_cast<size_t>(c)];
+                        _session.audio_wf_trimmed.push_back(
+                            std::isfinite(v) ? std::max(0.0f, v - audio_noise_floor) : 0.0f);
+                    }
+                }
+                _session.audio_wf_rows = audio_rows;
+            }
         }
 
         json root;
@@ -266,6 +396,8 @@ struct IosSession {
             {"decoder", state.cap_decoder},
             {"iq_supported", state.cap_iq_supported},
             {"iq_complex", state.cap_iq_complex_supported},
+            {"dsp_ring_iq_known", state.cap_dsp_ring_iq_known},
+            {"dsp_ring_iq", state.cap_dsp_ring_iq},
             {"am_filters", state.cap_am_filters},
             {"fm_own_filters", state.cap_fm_own_filters},
             {"sig_bw_options", state.cap_sig_bw_options},
@@ -419,7 +551,124 @@ struct IosSession {
             {"meta", metaToJson(dsp_spec.meta)},
         };
 
+        // 实时音频频谱（0–16 kHz，复用频谱与瀑布展示层）。
+        json a_freqs = json::array();
+        json a_bins = json::array();
+        json a_snr = json::array();
+        json a_gaps = json::array();
+        for (int i = 0; i < audio_cols; ++i) {
+            const float f = static_cast<size_t>(i) < audio_spec.frequencies_hz.size()
+                                ? audio_spec.frequencies_hz[static_cast<size_t>(i)]
+                                : static_cast<float>(i) * 48000.0f / static_cast<float>(kAudioFftSize);
+            a_freqs.push_back(std::round(f * 10.0f) / 10.0f);
+            a_bins.push_back(i < static_cast<int>(audio_spec.bins_db.size())
+                                 ? std::round(audio_spec.bins_db[static_cast<size_t>(i)] * 100.0f) / 100.0f
+                                 : -100.0f);
+            a_snr.push_back(std::round(audio_snr_bins[static_cast<size_t>(i)] * 100.0f) / 100.0f);
+        }
+        for (int r = 0; r < audio_rows; ++r) {
+            a_gaps.push_back(0);
+        }
+        root["audio_spectrum"] = {
+            {"has_frame", audio_spec.frames_analyzed > 0 && audio_cols > 0},
+            {"has_meta", false},
+            {"data_rows", audio_rows},
+            {"gap_rows", 0},
+            {"blocks_analyzed", audio_spec.frames_analyzed},
+            {"blocks_skipped", 0},
+            {"sample_ms", 0.0},
+            {"last_period_ms", 0.0},
+            {"avg_period_ms", 0.0},
+            {"last_gap_ms", 0.0},
+            {"avg_gap_ms", 0.0},
+            {"last_arrival_period_ms", 0.0},
+            {"center_hz", 0.0},
+            {"inverted", false},
+            {"dsp_ring_iq", false},
+            {"fft_size", audio_spec.fft_size > 0 ? audio_spec.fft_size : static_cast<int>(kAudioFftSize)},
+            {"sample_rate", audio_spec.sample_rate > 0.0 ? audio_spec.sample_rate : 48000.0},
+            {"min_freq_hz", 0.0},
+            {"max_freq_hz", 16000.0},
+            {"peak_db", audio_spec.peak_db},
+            {"peak_freq_hz", audio_spec.peak_freq_hz},
+            {"auto_min_db", audio_spec.auto_min_db},
+            {"auto_max_db", audio_spec.auto_max_db},
+            {"noise_floor_db", audio_noise_floor},
+            {"snr_min_db", 1.5},
+            {"snr_max_db", 36.0},
+            {"waterfall_rows", audio_rows},
+            {"waterfall_cols", audio_cols},
+            {"frequencies", a_freqs},
+            {"bins", a_bins},
+            {"snr_bins", a_snr},
+            {"gap_flags", a_gaps},
+        };
+
         auto na = _session.net_audio.status();
+
+        // 共享 core 单一真源的频谱自动路由决策。
+        {
+            if (state.endpoint_label != _session.direct_if_endpoint_seen) {
+                _session.direct_if_endpoint_seen = state.endpoint_label;
+                _session.direct_if_iq_unsupported = false;
+            }
+            const std::string err_code_lower = [](std::string s) {
+                for (char& c : s) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                return s;
+            }(dsp_status.last_error_code + " " + dsp_status.last_error_detail);
+            if (err_code_lower.find("unsupported") != std::string::npos) {
+                _session.direct_if_iq_unsupported = true;
+            }
+            bool direct_cap = tefdeck::engine::hostSupportsDirectIfIq(
+                state.connected,
+                state.protocol_mode == tefdeck::protocol::ProtocolMode::Extended,
+                state.cap_iq_supported,
+                state.cap_dsp_ring_iq_known,
+                state.cap_dsp_ring_iq,
+                state.transport_kind == tefdeck::engine::TransportKind::XdrTcp,
+                state.demod);
+            if (err_code_lower.find("non_wfm") != std::string::npos ||
+                _session.direct_if_iq_unsupported) {
+                direct_cap = false;
+            }
+            tefdeck::engine::SpectrumRoutingInput rin;
+            rin.band = state.band;
+            rin.demod = state.demod;
+            rin.has_direct_if_iq = direct_cap;
+            // 与 core::canRequestDspMemoryIq 等价的能力判定（iOS 不链接整套 signal_routing.cpp）。
+            bool has_mem_iq = false;
+            for (const auto& m : state.cap_iq_modes_list) {
+                if (m == "mem" || m == "MEM") {
+                    has_mem_iq = true;
+                    break;
+                }
+            }
+            rin.has_usb_iq = state.connected && state.session_ready &&
+                             state.auth_role != tefdeck::engine::AuthRole::Guest &&
+                             state.protocol_mode == tefdeck::protocol::ProtocolMode::Extended &&
+                             state.cap_iq_complex_supported && has_mem_iq;
+            rin.has_audio_fft = true;
+            rin.has_audio_iq = false;
+            rin.audio_stream_running = na.running || na.connected;
+            rin.selection = static_cast<tefdeck::engine::SpectrumSource>(
+                std::clamp<int>(_session.spectrum_selection.load(), 0, 4));
+            const auto route = tefdeck::engine::resolveSpectrumRoute(rin);
+            root["spectrum_route"] = {
+                {"selection", tefdeck::engine::spectrumSourceKey(rin.selection)},
+                {"effective_source", tefdeck::engine::spectrumSourceKey(route.effective_source)},
+                {"is_auto", route.is_auto},
+                {"allow_tap_to_tune", route.allow_tap_to_tune},
+                {"needs_audio_playback", route.needs_audio_playback},
+                {"fallback_reason", tefdeck::engine::spectrumFallbackReasonKey(route.fallback_reason)},
+                {"uses_direct_if_iq", route.uses_direct_if_iq},
+                {"uses_usb_iq", route.uses_usb_iq},
+                {"has_direct_if_iq", rin.has_direct_if_iq},
+                {"has_usb_iq", rin.has_usb_iq},
+                {"has_audio_fft", rin.has_audio_fft},
+            };
+        }
         size_t pending_frames = 0;
         {
             std::lock_guard<std::mutex> lock(_session.audio_fifo_mutex);
@@ -522,6 +771,42 @@ struct IosSession {
     }
     return [NSData dataWithBytes:spec.waterfall_db.data()
                           length:spec.waterfall_db.size() * sizeof(float)];
+}
+
+- (NSData *)audioWaterfallData
+{
+    std::lock_guard<std::mutex> lock(_session.audio_fft_mutex);
+    if (_session.audio_wf_trimmed.empty()) {
+        return [NSData data];
+    }
+    return [NSData dataWithBytes:_session.audio_wf_trimmed.data()
+                          length:_session.audio_wf_trimmed.size() * sizeof(float)];
+}
+
+- (void)setSpectrumSourceSelection:(NSString *)selection
+{
+    tefdeck::engine::SpectrumSource parsed = tefdeck::engine::SpectrumSource::Auto;
+    if (!tefdeck::engine::parseSpectrumSource(nsToUtf8(selection), &parsed)) {
+        parsed = tefdeck::engine::SpectrumSource::Auto;
+    }
+    _session.spectrum_selection.store(static_cast<int>(parsed));
+}
+
+- (void)clearSpectrumHistory
+{
+    {
+        std::lock_guard<std::mutex> lock(_session.iq_mutex);
+        _session.iq_spectrum.clear();
+    }
+    std::lock_guard<std::mutex> lock(_session.audio_fft_mutex);
+    _session.audio_spectrum.clear();
+    _session.audio_wf_trimmed.clear();
+    _session.audio_wf_rows = 0;
+    _session.audio_wf_cols = 0;
+    _session.audio_mono_write = 0;
+    _session.audio_mono_fill = 0;
+    _session.audio_fft_since = 0;
+    std::fill(_session.audio_mono_ring.begin(), _session.audio_mono_ring.end(), 0.0f);
 }
 
 #pragma mark - Connection
@@ -808,10 +1093,16 @@ struct IosSession {
     const size_t available_frames =
         (_session.audio_pending.size() - _session.audio_pending_pos) / 2U;
     const size_t frames = std::min<size_t>(available_frames, static_cast<size_t>(maxFrames));
+    std::vector<float> copied;
     if (frames > 0) {
         std::memcpy(out, _session.audio_pending.data() + _session.audio_pending_pos,
                     frames * 2U * sizeof(float));
+        copied.assign(out, out + frames * 2U);
         _session.audio_pending_pos += frames * 2U;
+    }
+    _session.last_audio_read_ms.store(nowMs());
+    if (!copied.empty()) {
+        feedAudioFft(_session, copied.data(), frames);
     }
     return static_cast<NSInteger>(frames);
 }

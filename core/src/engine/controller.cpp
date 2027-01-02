@@ -869,6 +869,8 @@ void RadioController::resetCapabilitiesLocked()
     state_.cap_iq_stereo_offset = false;
     state_.cap_iq_zero_if = false;
     state_.cap_iq_draft_q = false;
+    state_.cap_dsp_ring_iq_known = false;
+    state_.cap_dsp_ring_iq = false;
     state_.cap_disc_supported = false;
     state_.cap_has_i2s = protocol::TriState::Unknown;
     state_.cap_sig_fs_hz = 0;
@@ -1107,6 +1109,18 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
             }
             return std::nullopt;
         };
+        // 独立 @IQ 机内直采能力位（兼容未来 @CAP,dsp,ring=1 / @CAP,rx,dsp_ring=1 /
+        // rx.feat=...|dsp_ring 等多种声明方式）。
+        for (const auto& entry : ev.fields) {
+            if (entry.first == "dsp_ring" || entry.first == "dsp_ring_iq" ||
+                (group_lower == "dsp" && entry.first == "ring")) {
+                const std::string v = toLower(entry.second);
+                state_.cap_dsp_ring_iq_known = true;
+                state_.cap_dsp_ring_iq =
+                    !(v == "0" || v == "false" || v == "no" || v == "off" ||
+                      v == "none" || v == "unsupported");
+            }
+        }
         if (group_lower == "rx") {
             if (auto bands = getEv("bands")) {
                 state_.cap_bands = *bands;
@@ -1130,6 +1144,11 @@ void RadioController::handleExtCapabilityLocked(const protocol::WireEvent& ev)
                 state_.cap_mpx_spectrum = hasPipeToken(*feat, "mpx");
                 state_.cap_polar = hasPipeToken(*feat, "polar");
                 state_.cap_decoder = hasPipeToken(*feat, "dec") || hasPipeToken(*feat, "decoder");
+                if (hasPipeToken(*feat, "dsp_ring") || hasPipeToken(*feat, "dsp_ring_iq") ||
+                    hasPipeToken(*feat, "iq_ring")) {
+                    state_.cap_dsp_ring_iq_known = true;
+                    state_.cap_dsp_ring_iq = true;
+                }
             }
             if (auto am_flt = getEv("am_flt")) {
                 state_.cap_am_filters = parseIntSafe(*am_flt);

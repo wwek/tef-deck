@@ -480,6 +480,40 @@ struct ServerProfile: Identifiable, Equatable {
     var lastConnectedMs: Int
 }
 
+struct SpectrumRoute {
+    var selection = "auto"
+    var effectiveSource = "audio_fft"
+    var isAuto = true
+    var allowTapToTune = false
+    var needsAudioPlayback = false
+    var fallbackReason = "none"
+    var usesDirectIfIq = false
+    var usesUsbIq = false
+    var hasDirectIfIq = false
+    var hasUsbIq = false
+    var hasAudioFft = false
+
+    init() {}
+    init(_ d: [String: Any]) {
+        selection = d.str("selection", "auto")
+        effectiveSource = d.str("effective_source", "audio_fft")
+        isAuto = d.bool("is_auto", true)
+        allowTapToTune = d.bool("allow_tap_to_tune")
+        needsAudioPlayback = d.bool("needs_audio_playback")
+        fallbackReason = d.str("fallback_reason", "none")
+        usesDirectIfIq = d.bool("uses_direct_if_iq")
+        usesUsbIq = d.bool("uses_usb_iq")
+        hasDirectIfIq = d.bool("has_direct_if_iq")
+        hasUsbIq = d.bool("has_usb_iq")
+        hasAudioFft = d.bool("has_audio_fft")
+    }
+
+    var isDirectIf: Bool { effectiveSource == "direct_if_40k" }
+    var isAudioFft: Bool { effectiveSource == "audio_fft" }
+    var isUsbIq: Bool { effectiveSource == "usb_iq_48k" }
+    var isAudioIq: Bool { effectiveSource == "audio_iq" }
+}
+
 struct Snapshot {
     var connected = false
     var sessionReady = false
@@ -539,6 +573,8 @@ struct Snapshot {
     var scan = ScanState()
     var dsp = DspRingStatus()
     var dspSpec = DspSpectrum()
+    var audioSpec = DspSpectrum()
+    var spectrumRoute = SpectrumRoute()
     var netAudio = NetAudioState()
     var bandwidthOptions: [BandwidthOption] = []
     var favorites: [FavoriteItem] = []
@@ -748,6 +784,8 @@ struct Snapshot {
         scan = ScanState(d.dict("scan"))
         dsp = DspRingStatus(d.dict("dsp"))
         dspSpec = DspSpectrum(d.dict("dsp_spectrum"))
+        audioSpec = DspSpectrum(d.dict("audio_spectrum"))
+        spectrumRoute = SpectrumRoute(d.dict("spectrum_route"))
         netAudio = NetAudioState(d.dict("net_audio"))
         bandwidthOptions = d.dictArray("bandwidth_options").compactMap { item in
             BandwidthOption(value: item.int("value"), label: item.str("label"))

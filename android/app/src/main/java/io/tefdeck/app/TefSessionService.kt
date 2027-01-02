@@ -900,6 +900,14 @@ class TefSessionService : Service() {
     fun setSignalMode(mode: Int): Boolean =
         withHandle(false) { h -> NativeBridge.nativeSetSignalMode(h, mode) }
 
+    fun setSpectrumSource(selection: String) {
+        withHandle(Unit) { h -> NativeBridge.nativeSetSpectrumSelection(h, selection) }
+    }
+
+    fun clearSpectrumHistory() {
+        withHandle(Unit) { h -> NativeBridge.nativeClearSpectrum(h) }
+    }
+
     fun decoderQuickPresetsJson(decoderMode: Int): String =
         NativeBridge.nativeDecoderQuickPresetsJson(decoderMode)
 

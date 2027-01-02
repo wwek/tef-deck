@@ -14,6 +14,8 @@ final class RadioViewModel: ObservableObject {
     @Published var snap = Snapshot()
     @Published var waterfallImageDark: CGImage?
     @Published var waterfallImageLight: CGImage?
+    @Published var audioWaterfallImageDark: CGImage?
+    @Published var audioWaterfallImageLight: CGImage?
     @Published private(set) var waterfallDataRows = 0
     @Published private(set) var waterfallGapRows = 0
     @Published private(set) var iqLiveRunning = false
@@ -63,6 +65,15 @@ final class RadioViewModel: ObservableObject {
     private var cachedGapFlags: [Int] = []
     private var cachedMinDb = -110.0
     private var cachedMaxDb = 0.0
+    private var audioCompactRows: [[Float]] = []
+    private var audioLastBlocksAnalyzed = -1
+    private var cachedAudioRawFloats: [Float] = []
+    private var cachedAudioRawRows = 0
+    private var cachedAudioRawCols = 0
+    private var cachedAudioMinDb = 1.5
+    private var cachedAudioMaxDb = 36.0
+    private var lastEffectiveSource = ""
+    private var spectrumSelection: String = UserDefaults.standard.string(forKey: "spectrum_source_selection") ?? "auto"
     private var autoIqStarted = false
     private var iqTuneWork: DispatchWorkItem?
     private var pendingIqTuneHz: Int?
@@ -96,6 +107,7 @@ final class RadioViewModel: ObservableObject {
 
     private init() {
         homePanel = LaunchConfig.initialHomePanel
+        bridge.setSpectrumSourceSelection(spectrumSelection)
         autoPlayAudioOnConnect = UserDefaults.standard.bool(forKey: Self.autoPlayAudioKey)
         iqShowGapRows = UserDefaults.standard.bool(forKey: "iq_show_gap_rows")
         audioRunSink = audio.$engineRunning
@@ -132,6 +144,36 @@ final class RadioViewModel: ObservableObject {
             return
         }
         let next = Snapshot(object)
+
+        // 自动/手动切源：立即清空历史瀑布与坐标轴缓存，切离机内直采时释放板端 @IQ 带宽。
+        let routeChanged = next.spectrumRoute.effectiveSource != lastEffectiveSource
+        if routeChanged {
+            let leavingDirect = (lastEffectiveSource == "direct_if_40k" ||
+                                 snap.spectrumRoute.effectiveSource == "direct_if_40k")
+            lastEffectiveSource = next.spectrumRoute.effectiveSource
+            compactRows.removeAll()
+            lastBlocksAnalyzed = -1
+            cachedRawFloats = []
+            cachedRawRows = 0
+            cachedRawCols = 0
+            waterfallImageDark = nil
+            waterfallImageLight = nil
+            audioCompactRows.removeAll()
+            audioLastBlocksAnalyzed = -1
+            cachedAudioRawFloats = []
+            cachedAudioRawRows = 0
+            cachedAudioRawCols = 0
+            audioWaterfallImageDark = nil
+            audioWaterfallImageLight = nil
+            bridge.clearSpectrumHistory()
+            if leavingDirect || !next.spectrumRoute.isDirectIf {
+                if iqLiveRunning || iqPendingActive || iqStreamActive ||
+                    snap.dsp.streamActive || snap.dsp.requestPending ||
+                    next.dsp.streamActive || next.dsp.requestPending {
+                    stopIqLiveAndRelease()
+                }
+            }
+        }
 
         if next.band != lastBandSeen {
             lastBandSeen = next.band
@@ -199,6 +241,56 @@ final class RadioViewModel: ObservableObject {
             }
         }
 
+        if next.spectrumRoute.isAudioFft && next.audioSpec.hasFrame && next.audioSpec.waterfallCols > 0 {
+            let blocks = Int(next.audioSpec.blocksAnalyzed)
+            if audioLastBlocksAnalyzed >= 0 && blocks < audioLastBlocksAnalyzed {
+                audioCompactRows.removeAll()
+                audioLastBlocksAnalyzed = -1
+            }
+            let delta: Int
+            if audioLastBlocksAnalyzed < 0 {
+                delta = min(blocks, iqWaterfallSlots)
+            } else {
+                delta = blocks - audioLastBlocksAnalyzed
+            }
+            var dirty = audioWaterfallImageDark == nil || audioWaterfallImageLight == nil
+            if delta > 0 {
+                let raw = bridge.audioWaterfallData() as Data
+                let cols = next.audioSpec.waterfallCols
+                let rows = next.audioSpec.waterfallRows
+                let floats = Self.floatArray(from: raw)
+                if floats.count >= rows * cols && rows > 0 && cols > 0 {
+                    cachedAudioRawFloats = floats
+                    cachedAudioRawRows = rows
+                    cachedAudioRawCols = cols
+                    cachedAudioMinDb = next.audioSpec.snrMinDb
+                    cachedAudioMaxDb = next.audioSpec.snrMaxDb
+                    let wanted = min(delta, iqWaterfallSlots)
+                    var newRows: [[Float]] = []
+                    newRows.reserveCapacity(wanted)
+                    var r = rows - 1
+                    while r >= 0 && newRows.count < wanted {
+                        let start = r * cols
+                        newRows.append(Array(floats[start..<(start + cols)]))
+                        r -= 1
+                    }
+                    if !newRows.isEmpty {
+                        audioCompactRows.insert(contentsOf: newRows, at: 0)
+                        if audioCompactRows.count > iqWaterfallSlots {
+                            audioCompactRows.removeLast(audioCompactRows.count - iqWaterfallSlots)
+                        }
+                    }
+                    audioLastBlocksAnalyzed = blocks
+                    dirty = true
+                }
+            } else if audioLastBlocksAnalyzed < 0 {
+                audioLastBlocksAnalyzed = blocks
+            }
+            if dirty && cachedAudioRawCols > 0 {
+                rebuildAudioWaterfallImages()
+            }
+        }
+
         snap = next
 
         if next.hasSnr {
@@ -230,8 +322,15 @@ final class RadioViewModel: ObservableObject {
         updateIqRequestState(next)
         updateIqLiveLoop(next)
 
+        // 频谱是状态视图：停留在「频谱」视图且已连接主机时自动运行机内直采流，
+        // 切到扫频/仪表/Tab/后台或断开时由生命周期钩子发送 @IQ,stop。
+        if iqVisible && next.canControl && next.spectrumRoute.isDirectIf && !iqLiveRunning {
+            startIqLive()
+        }
+
         // 自动化验收辅助：显式传入 -ui-iq-auto 且首页 IQ 视窗可见时自动开启实时瀑布
-        if LaunchConfig.autoIq && iqVisible && next.canControl && !iqLiveRunning && !autoIqStarted {
+        if LaunchConfig.autoIq && iqVisible && next.canControl && !iqLiveRunning && !autoIqStarted &&
+            next.spectrumRoute.isDirectIf {
             autoIqStarted = true
             startIqLive()
         }
@@ -292,6 +391,70 @@ final class RadioViewModel: ObservableObject {
             waterfallDataRows = min(compactRows.count, iqWaterfallSlots)
             waterfallGapRows = 0
         }
+    }
+
+    private func rebuildAudioWaterfallImages() {
+        guard cachedAudioRawCols > 0 else { return }
+        if let dark = Self.makeWaterfallImage(compactRows: audioCompactRows,
+                                              rawFloats: cachedAudioRawFloats,
+                                              rawRows: cachedAudioRawRows,
+                                              cols: cachedAudioRawCols,
+                                              gapFlags: [],
+                                              minDb: cachedAudioMinDb,
+                                              maxDb: cachedAudioMaxDb,
+                                              showGapRows: false,
+                                              visibleSlots: iqWaterfallSlots,
+                                              dark: true) {
+            audioWaterfallImageDark = dark
+        }
+        if let light = Self.makeWaterfallImage(compactRows: audioCompactRows,
+                                               rawFloats: cachedAudioRawFloats,
+                                               rawRows: cachedAudioRawRows,
+                                               cols: cachedAudioRawCols,
+                                               gapFlags: [],
+                                               minDb: cachedAudioMinDb,
+                                               maxDb: cachedAudioMaxDb,
+                                               showGapRows: false,
+                                               visibleSlots: iqWaterfallSlots,
+                                               dark: false) {
+            audioWaterfallImageLight = light
+        }
+    }
+
+    var activeWaterfallImageDark: CGImage? {
+        snap.spectrumRoute.isAudioFft ? audioWaterfallImageDark : waterfallImageDark
+    }
+
+    var activeWaterfallImageLight: CGImage? {
+        snap.spectrumRoute.isAudioFft ? audioWaterfallImageLight : waterfallImageLight
+    }
+
+    /// 切换频谱来源（auto / direct_if_40k / usb_iq_48k / audio_fft / audio_iq），
+    /// 立即清屏并按需释放 @IQ 带宽。
+    func setSpectrumSource(_ source: String) {
+        guard spectrumSelection != source else { return }
+        spectrumSelection = source
+        UserDefaults.standard.set(source, forKey: "spectrum_source_selection")
+        bridge.setSpectrumSourceSelection(source)
+        compactRows.removeAll()
+        lastBlocksAnalyzed = -1
+        cachedRawFloats = []
+        cachedRawRows = 0
+        cachedRawCols = 0
+        waterfallImageDark = nil
+        waterfallImageLight = nil
+        audioCompactRows.removeAll()
+        audioLastBlocksAnalyzed = -1
+        cachedAudioRawFloats = []
+        cachedAudioRawRows = 0
+        cachedAudioRawCols = 0
+        audioWaterfallImageDark = nil
+        audioWaterfallImageLight = nil
+        bridge.clearSpectrumHistory()
+        if source != "direct_if_40k" {
+            stopIqLiveAndRelease()
+        }
+        poll()
     }
 
     private static func paletteRGB(value: Float, lo: Float, span: Float,
@@ -644,6 +807,10 @@ final class RadioViewModel: ObservableObject {
 
     func disconnect() {
         protocolSnrAvailable = false
+        if iqLiveRunning || iqPendingActive || iqStreamActive ||
+            snap.dsp.streamActive || snap.dsp.requestPending {
+            stopIqLiveAndRelease()
+        }
         stopAudio()
         updateSnrPolling()
         let bridge = self.bridge
@@ -688,6 +855,13 @@ final class RadioViewModel: ObservableObject {
         }
         audio.setMuted(audioMuted)
         audio.setVolume(audioVolume)
+        if snap.spectrumRoute.isAudioFft {
+            audioCompactRows.removeAll()
+            audioLastBlocksAnalyzed = -1
+            audioWaterfallImageDark = nil
+            audioWaterfallImageLight = nil
+            bridge.clearSpectrumHistory()
+        }
         if audio.start() {
             audioRunning = true
         } else if isSimulator {
@@ -723,6 +897,20 @@ final class RadioViewModel: ObservableObject {
         } else {
             showToast(loc.t("toast_host_required"))
         }
+    }
+
+    /// 自动/手动切换到音频频谱后的「播放音频」一键入口。
+    func startAudioFromSpectrum() {
+        if audioRunning || snap.netAudio.connected { return }
+        guard let profile = activeProfile() else {
+            showToast(loc.t("toast_host_required"))
+            return
+        }
+        if profile.audioMode == "none" {
+            showToast(loc.t("toast_no_audio_endpoint"))
+            return
+        }
+        startAudio(profile: profile)
     }
 
     func toggleMute() {
@@ -902,6 +1090,15 @@ final class RadioViewModel: ObservableObject {
         iqSnapshotActive = false
         lastIqLiveRequestAt = 0
         _ = bridge.requestIqStop()
+    }
+
+    /// 主界面单一运行/暂停开关：运行中点击暂停定格并发送 @IQ,stop；暂停点击重新开始实时瀑布。
+    func toggleIqLive() {
+        if iqLiveRunning || iqPendingActive || iqStreamActive {
+            stopIqLiveAndRelease()
+        } else {
+            startIqLive()
+        }
     }
 
     func requestIqRead() {

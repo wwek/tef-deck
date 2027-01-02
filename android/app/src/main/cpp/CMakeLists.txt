@@ -55,6 +55,7 @@ add_library(tefdeck_jni SHARED
     ${CORE_ROOT}/src/engine/server_profiles.cpp
     ${CORE_ROOT}/src/engine/operating_mode.cpp
     ${CORE_ROOT}/src/engine/signal_routing.cpp
+    ${CORE_ROOT}/src/engine/spectrum_routing.cpp
     ${CORE_ROOT}/src/engine/radio_map.cpp
     ${CORE_ROOT}/src/engine/decode_log_exporter.cpp
     ${CORE_ROOT}/src/engine/wefax_scheduler.cpp

@@ -102,7 +102,17 @@ private class ConsoleUiState {
     var decoderIndex by mutableStateOf(0)
     var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=Map, 3=RDS
     var signalUnit by mutableStateOf(0) // 0=dBf, 1=dBµV (75 ohm), 2=dBm
-    var signalMode by mutableStateOf(0) // 0=Audio, 1=Direct IF (40 kHz), 2=Disc/IF
+    var signalMode by mutableStateOf(0) // 0=Audio, 1=Continuous IQ (48 kHz), 2=Disc/IF
+    var spectrumRouteSelection by mutableStateOf("auto")
+    var spectrumRouteEffective by mutableStateOf("audio_fft")
+    var spectrumRouteIsAuto by mutableStateOf(true)
+    var spectrumRouteAllowTap by mutableStateOf(false)
+    var spectrumRouteNeedsAudio by mutableStateOf(false)
+    var spectrumRouteFallback by mutableStateOf("none")
+    var spectrumRouteHasDirect by mutableStateOf(false)
+    var spectrumRouteHasUsb by mutableStateOf(false)
+    var spectrumDiscOverride by mutableStateOf(false)
+    var spectrumNeedsApply by mutableStateOf(false)
     var audioOnlyMode by mutableStateOf(false)
     var dismissedHintKey by mutableStateOf("")
     var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
@@ -685,6 +695,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             var lastFreq = -1
             var lastTouchedTcpProfile = ""
+            var lastSpectrumEffective = ""
             while (true) {
                 // Keep JNI snapshot JSON serialization and disk profile touch off the main thread.
                 val json = withContext(Dispatchers.Default) {
@@ -732,6 +743,49 @@ class MainActivity : ComponentActivity() {
                     ui.narrowPitch = json.optInt("narrow_pitch", ui.narrowPitch)
                     ui.ppm = json.optInt("ppm", ui.ppm)
                     ui.signalMode = json.optInt("signal_mode_int", ui.signalMode).coerceIn(0, 2)
+                    val route = json.optJSONObject("spectrum_route")
+                    if (route != null) {
+                        ui.spectrumRouteSelection = route.optString("selection", "auto")
+                        ui.spectrumRouteEffective = route.optString("effective_source", "audio_fft")
+                        ui.spectrumRouteIsAuto = route.optBoolean("is_auto", true)
+                        ui.spectrumRouteAllowTap = route.optBoolean("allow_tap_to_tune", false)
+                        ui.spectrumRouteNeedsAudio = route.optBoolean("needs_audio_playback", false)
+                        ui.spectrumRouteFallback = route.optString("fallback_reason", "none")
+                        ui.spectrumRouteHasDirect = route.optBoolean("has_direct_if_iq", false)
+                        ui.spectrumRouteHasUsb = route.optBoolean("has_usb_iq", false)
+                        val effective = ui.spectrumRouteEffective
+                        if ((effective != lastSpectrumEffective || ui.spectrumNeedsApply) &&
+                            !ui.spectrumDiscOverride
+                        ) {
+                            lastSpectrumEffective = effective
+                            ui.spectrumNeedsApply = false
+                            val svc = sessionService
+                            when (effective) {
+                                "audio_fft", "audio_iq" -> {
+                                    ui.signalMode = 0
+                                    svc?.setSignalMode(0)
+                                    svc?.configureIq(false, 0, 0.0, 2800.0, false, false)
+                                    svc?.clearSpectrumHistory()
+                                }
+                                "usb_iq_48k" -> {
+                                    ui.signalMode = 1
+                                    svc?.setSignalMode(1)
+                                    svc?.configureIq(true, 0, 0.0, 2800.0, false, false)
+                                    svc?.clearSpectrumHistory()
+                                }
+                                "direct_if_40k" -> {
+                                    // Android 无 @IQ DSP Ring 机内直采，正常由 core 回退；
+                                    // 若未来平台支持，保持音频面标准音频避免静音。
+                                    ui.signalMode = 0
+                                    svc?.setSignalMode(0)
+                                    svc?.configureIq(false, 0, 0.0, 2800.0, false, false)
+                                    svc?.clearSpectrumHistory()
+                                }
+                            }
+                        } else if (ui.spectrumNeedsApply) {
+                            ui.spectrumNeedsApply = false
+                        }
+                    }
                     val cfg = json.optJSONObject("decoder")?.optJSONObject("config")
                     if (cfg != null) {
                         ui.cwTone = cfg.optDouble("cw_tone_hz", ui.cwTone)
@@ -2077,20 +2131,117 @@ class MainActivity : ComponentActivity() {
                 val iqDc = iqSdr?.optBoolean("dc_remove", false) == true
 
                 Spacer(Modifier.height(8.dp))
-                // 3-tier Signal Morphology selector (Audio / Direct IF (40 kHz) / Disc-IF).
-                SegmentedToggle(
-                    options = listOf(
-                        stringResource(R.string.signal_mode_audio),
-                        stringResource(R.string.signal_mode_iq40k),
-                        stringResource(R.string.signal_mode_disc_if),
-                    ),
-                    selectedIndex = sigMode,
-                    onSelect = { idx ->
-                        ui.signalMode = idx
-                        ui.dismissedHintKey = ""
-                        sessionService?.setSignalMode(idx)
-                    },
+                // 频谱来源：共享 core 自动路由（默认自动）+ 手动锁定 + 不可用诚实回退。
+                Text(
+                    stringResource(R.string.route_source_title),
+                    color = ConsoleColors.TextSecondary,
+                    fontSize = 12.sp,
                 )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val routeOptions = listOf(
+                        "auto" to R.string.route_option_auto,
+                        "direct_if_40k" to R.string.route_option_direct,
+                        "usb_iq_48k" to R.string.route_option_usb,
+                        "audio_fft" to R.string.route_option_audio,
+                    )
+                    routeOptions.forEach { (key, labelRes) ->
+                        Chip(
+                            label = stringResource(labelRes),
+                            selected = !ui.spectrumDiscOverride && sigMode != 2 &&
+                                ui.spectrumRouteSelection == key,
+                            onClick = {
+                                ui.spectrumDiscOverride = false
+                                ui.spectrumRouteSelection = key
+                                ui.spectrumNeedsApply = true
+                                ui.dismissedHintKey = ""
+                                sessionService?.setSpectrumSource(key)
+                            },
+                        )
+                    }
+                    Chip(
+                        label = stringResource(R.string.signal_mode_disc_if),
+                        selected = sigMode == 2 && ui.spectrumDiscOverride,
+                        onClick = {
+                            ui.spectrumDiscOverride = true
+                            ui.spectrumNeedsApply = false
+                            ui.signalMode = 2
+                            ui.dismissedHintKey = ""
+                            sessionService?.setSignalMode(2)
+                            sessionService?.configureIq(false, 0, 0.0, 2800.0, false, false)
+                        },
+                    )
+                }
+                val routeBadgeRes = if (ui.spectrumRouteIsAuto) {
+                    when (ui.spectrumRouteEffective) {
+                        "direct_if_40k" -> R.string.route_badge_auto_direct
+                        "usb_iq_48k" -> R.string.route_badge_auto_usb
+                        else -> R.string.route_badge_auto_audio
+                    }
+                } else {
+                    when (ui.spectrumRouteEffective) {
+                        "direct_if_40k" -> R.string.route_badge_manual_direct
+                        "usb_iq_48k" -> R.string.route_badge_manual_usb
+                        "audio_iq" -> R.string.route_badge_manual_audio_iq
+                        else -> R.string.route_badge_manual_audio
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(routeBadgeRes),
+                    color = if (ui.spectrumRouteIsAuto) ConsoleColors.Accent else ConsoleColors.Warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            (if (ui.spectrumRouteIsAuto) ConsoleColors.Accent else ConsoleColors.Warning)
+                                .copy(alpha = 0.12f),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                if (ui.spectrumRouteFallback != "none") {
+                    val fallbackRes = when (ui.spectrumRouteFallback) {
+                        "direct_if_unsupported" -> R.string.route_fallback_direct_unsupported
+                        "usb_iq_unsupported" -> R.string.route_fallback_usb_unsupported
+                        "audio_fft_unsupported" -> R.string.route_fallback_audio_unsupported
+                        "audio_iq_unsupported" -> R.string.route_fallback_audio_iq_unsupported
+                        else -> null
+                    }
+                    if (fallbackRes != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            stringResource(fallbackRes),
+                            color = ConsoleColors.Warning,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+                if (ui.spectrumRouteEffective == "usb_iq_48k") {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.usb_iq_takeover_hint),
+                        color = ConsoleColors.Warning,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+                if (ui.spectrumRouteEffective == "audio_fft" && ui.spectrumRouteNeedsAudio) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.audio_fft_empty_title),
+                        color = ConsoleColors.TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
                 if (sigMode == 2) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -2175,9 +2326,11 @@ class MainActivity : ComponentActivity() {
                 val specFullMaxHz = spectrum?.optDouble("max_freq_hz", 24000.0)?.toFloat()
                     ?.takeIf { it.isFinite() && it > 0f } ?: 24000f
                 val minFreqHz = if (specIqMode) spectrum?.optDouble("min_freq_hz", -20000.0)?.toFloat() ?: -20000f else 0f
+                val isAudioFftRoute = ui.spectrumRouteEffective == "audio_fft"
                 val maxFreqHz = when {
                     specIqMode -> spectrum?.optDouble("max_freq_hz", 20000.0)?.toFloat() ?: 20000f
                     sigMode == 2 -> specFullMaxHz
+                    isAudioFftRoute -> minOf(16000f, specFullMaxHz)
                     else -> minOf(6000f, specFullMaxHz)
                 }
                 val visibleBins = computeVisibleSpectrumBins(
@@ -2193,6 +2346,10 @@ class MainActivity : ComponentActivity() {
                 val effMinDb = if (ui.wfAutoScale) autoMinDb else -110f
                 val effMaxDb = if (ui.wfAutoScale) maxOf(effMinDb + 12f, autoMaxDb) else 0f
                 var specProbeNorm by remember { mutableStateOf<Float?>(null) }
+                // 切源清屏：自动/手动切换频谱来源时清除探针标记与残留读数。
+                LaunchedEffect(ui.spectrumRouteEffective) {
+                    specProbeNorm = null
+                }
 
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -2445,6 +2602,7 @@ class MainActivity : ComponentActivity() {
                             val labels = when {
                                 specIqMode -> listOf("-20k", "-10k", "0 Hz", "+10k", "+20k")
                                 sigMode == 2 -> listOf("0 Hz", "6 kHz", "12 kHz", "18 kHz", "24 kHz")
+                                isAudioFftRoute -> listOf("0", "4k", "8k", "12k", "16k")
                                 else -> listOf("0 Hz", "2 kHz", "4 kHz", "6 kHz")
                             }
                             labels.forEach { lbl ->

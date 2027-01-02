@@ -52,6 +52,8 @@ object NativeBridge {
         dcRemove: Boolean,
     ): Boolean
     external fun nativeSetSignalMode(handle: Long, mode: Int): Boolean
+    external fun nativeSetSpectrumSelection(handle: Long, selection: String)
+    external fun nativeClearSpectrum(handle: Long)
     external fun nativeSetPlaneState(handle: Long, controlPlane: Int, dataPlane: Int, dataRunning: Boolean)
     external fun nativeDecoderQuickPresetsJson(decoderMode: Int): String
     external fun nativeApplyQuickPreset(handle: Long, presetId: String): Int

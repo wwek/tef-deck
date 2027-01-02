@@ -237,6 +237,7 @@ struct TunerView: View {
                 Spacer(minLength: 2)
                 switch vm.homePanel {
                 case .iq:
+                    // 频谱是状态视图：主画面零启停按钮，仅保留频谱详情与全屏入口。
                     CompactIconButton(icon: "slider.horizontal.3") {
                         showIqDetails = true
                     }
@@ -261,29 +262,8 @@ struct TunerView: View {
                         .lineLimit(1)
                 }
             }
-            // 第二行：当前视窗的主要操作按钮（实时 / 抓拍 / 暂停 或 开始扫频）
-            switch vm.homePanel {
-            case .iq:
-                HStack(spacing: 5) {
-                    CompactActionButton(title: loc.t("iq_live_short"), icon: "play.fill",
-                                        tint: Theme.green, active: vm.iqLiveRunning,
-                                        enabled: vm.snap.canControl && !vm.iqLiveRunning) {
-                        vm.startIqLive()
-                    }
-                    CompactActionButton(title: loc.t("iq_snapshot"), icon: "camera",
-                                        tint: Theme.accent,
-                                        enabled: vm.snap.canControl && !vm.iqLiveRunning) {
-                        vm.requestIqRead()
-                    }
-                    .accessibilityLabel(loc.t("a11y_iq_snapshot"))
-                    CompactActionButton(title: loc.t("iq_pause"), icon: "pause.fill",
-                                        tint: Theme.amber,
-                                        enabled: vm.iqLiveRunning || vm.iqPendingActive || vm.iqStreamActive) {
-                        vm.stopIqLiveAndRelease()
-                    }
-                    Spacer(minLength: 0)
-                }
-            case .sweep:
+            // 仅扫频面板保留开始/停止按钮；频谱面板已把单一运行/暂停按钮并入上方顶栏行。
+            if vm.homePanel == .sweep {
                 HStack(spacing: 5) {
                     if vm.snap.scan.active {
                         CompactActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
@@ -297,8 +277,6 @@ struct TunerView: View {
                     }
                     Spacer(minLength: 0)
                 }
-            case .meter:
-                EmptyView()
             }
         }
     }

@@ -19,6 +19,12 @@ NS_SWIFT_SENDABLE
 - (NSString *)snapshotJSON;
 /// DSP Ring IQ 瀑布数据（Float32，行优先，宽度 = dsp_spectrum.waterfall_cols）。
 - (NSData *)dspWaterfallData;
+/// 实时音频频谱瀑布数据（Float32，行优先，宽度 = audio_spectrum.waterfall_cols，0–16 kHz）。
+- (NSData *)audioWaterfallData;
+/// 设置频谱来源偏好：auto / direct_if_40k / usb_iq_48k / audio_fft / audio_iq。
+- (void)setSpectrumSourceSelection:(NSString *)selection;
+/// 清空机内直采与音频频谱的历史瀑布（切源清屏）。
+- (void)clearSpectrumHistory;
 
 #pragma mark - 连接
 

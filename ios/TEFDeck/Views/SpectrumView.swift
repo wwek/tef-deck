@@ -36,6 +36,7 @@ struct CompactActionButton: View {
 struct CompactIconButton: View {
     let icon: String
     var tint: Color = Theme.textPrimary
+    var active: Bool = false
     var enabled: Bool = true
     let action: () -> Void
 
@@ -45,8 +46,10 @@ struct CompactIconButton: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface2))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? tint.opacity(0.22) : Theme.surface2))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.65) : Theme.stroke, lineWidth: 0.8))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -61,8 +64,20 @@ struct IqPlotMetrics {
     let halfHz: Double
     let bandwidthHz: Double
     let tuneRatio: Double
+    /// 音频频谱（AF）模式：0–16 kHz 线性轴，无中心红线/通带，禁止点击调台。
+    let isAudioFft: Bool
+    let audioMaxHz: Double
 
-    init(spec: DspSpectrum, tunedHz: Int, bandwidthHz: Int) {
+    init(spec: DspSpectrum, tunedHz: Int, bandwidthHz: Int, audioFft: Bool = false) {
+        isAudioFft = audioFft
+        audioMaxHz = 16000.0
+        if audioFft {
+            centerHz = 0
+            halfHz = 8000.0
+            self.bandwidthHz = 0
+            tuneRatio = 0
+            return
+        }
         let fs = spec.sampleRate > 0 ? spec.sampleRate : Double(spec.meta.fsHz)
         halfHz = fs > 1000 ? min(20000.0, fs * 0.5) : 20000.0
         if spec.centerHz > 0 {
@@ -82,6 +97,9 @@ struct IqPlotMetrics {
     }
 
     var labels: [String] {
+        if isAudioFft {
+            return ["0", "4k", "8k", "12k", "16k"]
+        }
         if centerHz > 0 {
             return (0...4).map { i in
                 let f = centerHz - halfHz + (2.0 * halfHz) * Double(i) / 4.0
@@ -92,9 +110,35 @@ struct IqPlotMetrics {
     }
 
     func frequencyHz(atRatio ratio: Double) -> Int? {
-        guard centerHz > 0 else { return nil }
+        guard !isAudioFft, centerHz > 0 else { return nil }
         let offset = (ratio - 0.5) * 2.0 * halfHz
         return Int((centerHz + offset).rounded())
+    }
+}
+
+@MainActor
+enum SpectrumRoutePresenter {
+    static func badgeKey(_ route: SpectrumRoute) -> String {
+        if route.isAuto {
+            if route.isDirectIf { return "route_badge_auto_direct" }
+            if route.isAudioFft { return "route_badge_auto_audio" }
+            if route.isUsbIq { return "route_badge_auto_usb" }
+            return "route_badge_auto_audio"
+        }
+        if route.isDirectIf { return "route_badge_manual_direct" }
+        if route.isUsbIq { return "route_badge_manual_usb" }
+        if route.isAudioIq { return "route_badge_manual_audio_iq" }
+        return "route_badge_manual_audio"
+    }
+
+    static func fallbackKey(_ reason: String) -> String? {
+        switch reason {
+        case "direct_if_unsupported": return "route_fallback_direct_unsupported"
+        case "usb_iq_unsupported": return "route_fallback_usb_unsupported"
+        case "audio_fft_unsupported": return "route_fallback_audio_unsupported"
+        case "audio_iq_unsupported": return "route_fallback_audio_iq_unsupported"
+        default: return nil
+        }
     }
 }
 
@@ -176,22 +220,24 @@ struct IqSpectrumCanvas: View {
 
         let tuneX = plot.minX + plot.width * CGFloat(metrics.tuneRatio)
 
-        // 当前滤波带宽半透明通带阴影（中心 ±bw/2）
-        let bwRatio = metrics.bandwidthHz / (2.0 * metrics.halfHz)
-        let passHalfW = plot.width * CGFloat(bwRatio * 0.5)
-        if passHalfW > 0.5 {
-            let x0 = max(plot.minX, tuneX - passHalfW)
-            let x1 = min(plot.maxX, tuneX + passHalfW)
-            if x1 > x0 {
-                let rect = CGRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height)
-                context.fill(Path(rect), with: .color(Theme.accent.opacity(0.15)))
+        if !metrics.isAudioFft {
+            // 当前滤波带宽半透明通带阴影（中心 ±bw/2）
+            let bwRatio = metrics.bandwidthHz / (2.0 * metrics.halfHz)
+            let passHalfW = plot.width * CGFloat(bwRatio * 0.5)
+            if passHalfW > 0.5 {
+                let x0 = max(plot.minX, tuneX - passHalfW)
+                let x1 = min(plot.maxX, tuneX + passHalfW)
+                if x1 > x0 {
+                    let rect = CGRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height)
+                    context.fill(Path(rect), with: .color(Theme.accent.opacity(0.15)))
+                }
             }
-        }
 
-        var centerLine = Path()
-        centerLine.move(to: CGPoint(x: tuneX, y: plot.minY))
-        centerLine.addLine(to: CGPoint(x: tuneX, y: plot.maxY))
-        context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
+            var centerLine = Path()
+            centerLine.move(to: CGPoint(x: tuneX, y: plot.minY))
+            centerLine.addLine(to: CGPoint(x: tuneX, y: plot.maxY))
+            context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
+        }
 
         let values = spec.snrBins.count == spec.bins.count
             ? spec.snrBins
@@ -207,11 +253,21 @@ struct IqSpectrumCanvas: View {
         var peakPoint = CGPoint(x: tuneX, y: plot.maxY)
         var peakValue = -Double.greatestFiniteMagnitude
         for (index, value) in values.enumerated() {
-            let f = index < freqs.count
-                ? freqs[index]
-                : (Double(index) / Double(values.count - 1) - 0.5) * 2.0 * metrics.halfHz
-            guard abs(f) <= metrics.halfHz * 1.02 else { continue }
-            let x = plot.midX + plot.width * CGFloat(f / (2.0 * metrics.halfHz))
+            let f: Double
+            let x: CGFloat
+            if metrics.isAudioFft {
+                f = index < freqs.count
+                    ? freqs[index]
+                    : Double(index) / Double(max(values.count - 1, 1)) * metrics.audioMaxHz
+                guard f >= 0, f <= metrics.audioMaxHz * 1.005 else { continue }
+                x = plot.minX + plot.width * CGFloat(min(max(f / metrics.audioMaxHz, 0), 1))
+            } else {
+                f = index < freqs.count
+                    ? freqs[index]
+                    : (Double(index) / Double(values.count - 1) - 0.5) * 2.0 * metrics.halfHz
+                guard abs(f) <= metrics.halfHz * 1.02 else { continue }
+                x = plot.midX + plot.width * CGFloat(f / (2.0 * metrics.halfHz))
+            }
             let ratio = CGFloat(min(max((value - minSnr) / span, 0), 1))
             let y = plot.maxY - plot.height * ratio
             let p = CGPoint(x: x, y: y)
@@ -275,19 +331,21 @@ struct IqWaterfallPanel: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Theme.surface3)
-                if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
+                if let image = colorScheme == .dark ? vm.activeWaterfallImageDark : vm.activeWaterfallImageLight {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .interpolation(.medium)
                         .frame(width: plotW, height: geo.size.height, alignment: .top)
                         .clipped()
                         .offset(x: inset, y: 0)
-                    Path { path in
-                        let x = inset + plotW * CGFloat(metrics.tuneRatio)
-                        path.move(to: CGPoint(x: x, y: 0))
-                        path.addLine(to: CGPoint(x: x, y: geo.size.height))
+                    if !metrics.isAudioFft {
+                        Path { path in
+                            let x = inset + plotW * CGFloat(metrics.tuneRatio)
+                            path.move(to: CGPoint(x: x, y: 0))
+                            path.addLine(to: CGPoint(x: x, y: geo.size.height))
+                        }
+                        .stroke(Color.red.opacity(0.82), lineWidth: 1.1)
                     }
-                    .stroke(Color.red.opacity(0.82), lineWidth: 1.1)
                 } else {
                     Text(loc.t("iq_no_waterfall"))
                         .font(.system(size: 11, weight: .medium, design: .rounded))
@@ -310,29 +368,32 @@ struct IqTuneGestureModifier: ViewModifier {
     @EnvironmentObject var vm: RadioViewModel
     let metrics: IqPlotMetrics
     let inset: CGFloat
+    var enabled: Bool = true
     @State private var active = false
 
     func body(content: Content) -> some View {
         content
             .overlay(
                 GeometryReader { geo in
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                                .onChanged { value in
-                                    guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
-                                    active = true
-                                    vm.previewIqTune(hz)
-                                    vm.commitIqTune(hz, immediate: false)
-                                }
-                                .onEnded { value in
-                                    guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
-                                    active = true
-                                    vm.previewIqTune(hz)
-                                    vm.commitIqTune(hz, immediate: true)
-                                }
-                        )
+                    if enabled && !metrics.isAudioFft {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                    .onChanged { value in
+                                        guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
+                                        active = true
+                                        vm.previewIqTune(hz)
+                                        vm.commitIqTune(hz, immediate: false)
+                                    }
+                                    .onEnded { value in
+                                        guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
+                                        active = true
+                                        vm.previewIqTune(hz)
+                                        vm.commitIqTune(hz, immediate: true)
+                                    }
+                            )
+                    }
                 }
             )
             .overlay(alignment: .top) {
@@ -357,8 +418,8 @@ struct IqTuneGestureModifier: ViewModifier {
 }
 
 extension View {
-    func iqTuneGesture(metrics: IqPlotMetrics, inset: CGFloat = 8) -> some View {
-        modifier(IqTuneGestureModifier(metrics: metrics, inset: inset))
+    func iqTuneGesture(metrics: IqPlotMetrics, inset: CGFloat = 8, enabled: Bool = true) -> some View {
+        modifier(IqTuneGestureModifier(metrics: metrics, inset: inset, enabled: enabled))
     }
 }
 
@@ -368,38 +429,67 @@ struct IqInlineContent: View {
     @EnvironmentObject var vm: RadioViewModel
     @EnvironmentObject var loc: LocalizationManager
 
+    private var route: SpectrumRoute { vm.snap.spectrumRoute }
+    private var isAudioFft: Bool { route.isAudioFft }
+    private var audioStreaming: Bool { vm.audioRunning || vm.snap.netAudio.connected }
+
     var body: some View {
-        let metrics = IqPlotMetrics(spec: vm.snap.dspSpec,
+        let spec = isAudioFft ? vm.snap.audioSpec : vm.snap.dspSpec
+        let metrics = IqPlotMetrics(spec: spec,
                                     tunedHz: vm.snap.effectiveFreqHz,
-                                    bandwidthHz: vm.snap.bandwidthHz)
+                                    bandwidthHz: vm.snap.bandwidthHz,
+                                    audioFft: isAudioFft)
+        let canTap = route.allowTapToTune && !isAudioFft
         VStack(spacing: 5) {
+            routeBadgeRow
             iqWarnings
-            if vm.snap.dspSpec.hasFrame {
-                IqSpectrumCanvas(spec: vm.snap.dspSpec, metrics: metrics)
+            if isAudioFft && !audioStreaming {
+                audioGuide
+            } else if spec.hasFrame {
+                IqSpectrumCanvas(spec: spec, metrics: metrics)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
-                    .iqTuneGesture(metrics: metrics)
+                    .iqTuneGesture(metrics: metrics, enabled: canTap)
                     .frame(height: 112)
 
                 IqFrequencyScaleRow(metrics: metrics)
 
                 IqWaterfallPanel(metrics: metrics)
-                    .iqTuneGesture(metrics: metrics)
+                    .iqTuneGesture(metrics: metrics, enabled: canTap)
                     .frame(height: 132)
 
-                iqStatusLine(metrics: metrics)
+                iqStatusLine(metrics: metrics, spec: spec)
+            } else if isAudioFft {
+                audioGuide
             } else {
-                iqStatusLine(metrics: metrics)
+                iqStatusLine(metrics: metrics, spec: spec)
                 emptyPlaceholder
             }
+        }
+    }
+
+    private var routeBadgeRow: some View {
+        HStack(spacing: 5) {
+            let tint = route.isAuto ? Theme.accent : Theme.amber
+            Text(loc.t(SpectrumRoutePresenter.badgeKey(route)))
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(Capsule().fill(tint.opacity(0.12)))
+                .overlay(Capsule().strokeBorder(tint.opacity(0.42), lineWidth: 0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .accessibilityIdentifier("spectrumRouteBadge")
+            Spacer(minLength: 0)
         }
     }
 
     @ViewBuilder
     private var iqWarnings: some View {
         let errorText = IqStatusPresenter.errorText(vm)
-        if !errorText.isEmpty {
+        if !errorText.isEmpty && !isAudioFft {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
@@ -415,12 +505,26 @@ struct IqInlineContent: View {
             .background(RoundedRectangle(cornerRadius: 9).fill(Theme.red.opacity(0.10)))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.red.opacity(0.32), lineWidth: 0.8))
         }
-        if !vm.snap.canControl {
+        if let fallbackKey = SpectrumRoutePresenter.fallbackKey(route.fallbackReason) {
+            Text(loc.t(fallbackKey))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if route.isUsbIq {
+            Text(loc.t("usb_iq_takeover_hint"))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if route.isDirectIf && !vm.snap.canControl {
             Text(loc.t("iq_need_ext"))
                 .font(.system(size: 10, design: .rounded))
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } else if vm.snap.demod == "WFM" {
+        } else if route.isDirectIf && vm.snap.demod == "WFM" {
             Text(loc.t("iq_need_nonwfm"))
                 .font(.system(size: 10, weight: .medium, design: .rounded))
                 .foregroundStyle(Theme.amber)
@@ -428,23 +532,29 @@ struct IqInlineContent: View {
         }
     }
 
-    private func iqStatusLine(metrics: IqPlotMetrics) -> some View {
+    private func iqStatusLine(metrics: IqPlotMetrics, spec: DspSpectrum) -> some View {
         let halfKhz = metrics.halfHz / 1000.0
+        let liveColor = isAudioFft ? (audioStreaming ? Theme.green : Theme.muted) : IqStatusPresenter.color(vm)
+        let liveText = isAudioFft ? loc.t("iq_status_audio_badge") : IqStatusPresenter.badge(vm, loc)
+        let spanText = isAudioFft ? loc.t("route_badge_audio_span") : loc.f("iq_span_fmt", halfKhz)
         return HStack(spacing: 5) {
             Circle()
-                .fill(IqStatusPresenter.color(vm))
+                .fill(liveColor)
                 .frame(width: 5, height: 5)
-            Text(IqStatusPresenter.badge(vm, loc))
+            Text(liveText)
                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(IqStatusPresenter.color(vm))
+                .foregroundStyle(liveColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-            Text(verbatim: "· " + loc.f("iq_span_fmt", halfKhz))
+            Text(verbatim: "· " + spanText)
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
-            if vm.snap.dspSpec.hasFrame {
-                Text(verbatim: "· " + loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
+            if spec.hasFrame {
+                let peakText = isAudioFft
+                    ? String(format: "%.1f dB @ %.1f kHz", spec.peakDb, spec.peakFreqHz / 1000.0)
+                    : loc.f("iq_peak_fmt", spec.peakDb, spec.peakFreqHz)
+                Text(verbatim: "· " + peakText)
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.amber)
                     .lineLimit(1)
@@ -455,9 +565,30 @@ struct IqInlineContent: View {
         .frame(height: 14)
     }
 
+    private var audioGuide: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3)
+            VStack(spacing: 9) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(Theme.muted)
+                Text(loc.t("audio_fft_empty_title"))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+            }
+        }
+        .frame(height: 248)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.stroke, lineWidth: 0.6)
+        )
+    }
+
     private var emptyPlaceholder: some View {
-        let unavailable = !vm.snap.canControl || vm.snap.demod == "WFM"
-        return ZStack {
+        ZStack {
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3)
             VStack(spacing: 7) {
                 Image(systemName: "waveform.path.ecg")
@@ -472,24 +603,6 @@ struct IqInlineContent: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 18)
-                Button {
-                    vm.startIqLive()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        Text(loc.t("iq_start_live_cta"))
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                    }
-                    .foregroundStyle(Theme.green)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.green.opacity(0.14)))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.green.opacity(0.45), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .disabled(unavailable)
-                .opacity(unavailable ? 0.42 : 1)
             }
         }
         .frame(height: 248)
@@ -508,30 +621,39 @@ struct IqFullscreenView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showIqDetails = false
 
+    private var route: SpectrumRoute { vm.snap.spectrumRoute }
+    private var isAudioFft: Bool { route.isAudioFft }
+    private var audioStreaming: Bool { vm.audioRunning || vm.snap.netAudio.connected }
+
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             GeometryReader { geo in
-                let metrics = IqPlotMetrics(spec: vm.snap.dspSpec,
+                let spec = isAudioFft ? vm.snap.audioSpec : vm.snap.dspSpec
+                let metrics = IqPlotMetrics(spec: spec,
                                             tunedHz: vm.snap.effectiveFreqHz,
-                                            bandwidthHz: vm.snap.bandwidthHz)
+                                            bandwidthHz: vm.snap.bandwidthHz,
+                                            audioFft: isAudioFft)
+                let canTap = route.allowTapToTune && !isAudioFft
                 let plotHeight = max(170, min(280, geo.size.height * 0.28))
                 VStack(spacing: 8) {
                     header
-                    toolbar
+                    if !isAudioFft { toolbar }
                     iqDataBar(metrics: metrics)
-                    if vm.snap.dspSpec.hasFrame {
-                        IqSpectrumCanvas(spec: vm.snap.dspSpec, metrics: metrics)
+                    if isAudioFft && !audioStreaming {
+                        emptyState
+                    } else if spec.hasFrame {
+                        IqSpectrumCanvas(spec: spec, metrics: metrics)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3))
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
-                            .iqTuneGesture(metrics: metrics)
+                            .iqTuneGesture(metrics: metrics, enabled: canTap)
                             .frame(height: plotHeight)
 
                         IqFrequencyScaleRow(metrics: metrics)
 
                         IqWaterfallPanel(metrics: metrics)
-                            .iqTuneGesture(metrics: metrics)
+                            .iqTuneGesture(metrics: metrics, enabled: canTap)
                             .frame(maxHeight: .infinity)
                     } else {
                         emptyState
@@ -583,19 +705,6 @@ struct IqFullscreenView: View {
 
     private var toolbar: some View {
         HStack(spacing: 5) {
-            CompactActionButton(title: loc.t("iq_live_short"), icon: "play.fill",
-                                tint: Theme.green, active: vm.iqLiveRunning,
-                                enabled: vm.snap.canControl && !vm.iqLiveRunning) {
-                vm.startIqLive()
-            }
-            CompactActionButton(title: loc.t("iq_snapshot"), icon: "camera", tint: Theme.accent,
-                                enabled: vm.snap.canControl && !vm.iqLiveRunning) {
-                vm.requestIqRead()
-            }
-            CompactActionButton(title: loc.t("iq_pause"), icon: "pause.fill", tint: Theme.amber,
-                                enabled: vm.iqLiveRunning || vm.iqPendingActive || vm.iqStreamActive) {
-                vm.stopIqLiveAndRelease()
-            }
             CompactIconButton(icon: "slider.horizontal.3", tint: Theme.textPrimary) {
                 showIqDetails = true
             }
@@ -606,22 +715,29 @@ struct IqFullscreenView: View {
 
     private func iqDataBar(metrics: IqPlotMetrics) -> some View {
         let halfKhz = metrics.halfHz / 1000.0
+        let spec = isAudioFft ? vm.snap.audioSpec : vm.snap.dspSpec
+        let tint = isAudioFft ? Theme.accent : IqStatusPresenter.color(vm)
+        let liveText = isAudioFft ? loc.t(SpectrumRoutePresenter.badgeKey(route)) : IqStatusPresenter.badge(vm, loc)
+        let spanText = isAudioFft ? loc.t("route_badge_audio_span") : loc.f("iq_span_fmt", halfKhz)
         return HStack(spacing: 6) {
             Circle()
-                .fill(IqStatusPresenter.color(vm))
+                .fill(tint)
                 .frame(width: 6, height: 6)
-            Text(IqStatusPresenter.badge(vm, loc))
+            Text(liveText)
                 .font(.system(size: 10, weight: .bold, design: .rounded))
-                .foregroundStyle(IqStatusPresenter.color(vm))
+                .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-            Text(verbatim: "· " + loc.f("iq_span_fmt", halfKhz))
+            Text(verbatim: "· " + spanText)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if vm.snap.dspSpec.hasFrame {
-                Text(loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
+            if spec.hasFrame {
+                let peakText = isAudioFft
+                    ? String(format: "%.1f dB @ %.1f kHz", spec.peakDb, spec.peakFreqHz / 1000.0)
+                    : loc.f("iq_peak_fmt", spec.peakDb, spec.peakFreqHz)
+                Text(verbatim: peakText)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.amber)
                     .lineLimit(1)
@@ -637,35 +753,25 @@ struct IqFullscreenView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Spacer(minLength: 0)
-            Image(systemName: "waveform.path.ecg")
+            Image(systemName: isAudioFft ? "waveform" : "waveform.path.ecg")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(Theme.muted)
-            Text(loc.t("iq_empty"))
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundStyle(Theme.textPrimary)
-            Text(loc.t("iq_placeholder_hint"))
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(Theme.muted)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            Button {
-                vm.startIqLive()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(loc.t("iq_start_live_cta"))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                }
-                .foregroundStyle(Theme.green)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.green.opacity(0.14)))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.green.opacity(0.45), lineWidth: 0.8))
+            if isAudioFft {
+                Text(loc.t("audio_fft_empty_title"))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            } else {
+                Text(loc.t("iq_empty"))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(loc.t("iq_placeholder_hint"))
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
             }
-            .buttonStyle(.plain)
-            .disabled(!vm.snap.canControl || vm.snap.demod == "WFM")
-            .opacity((!vm.snap.canControl || vm.snap.demod == "WFM") ? 0.42 : 1)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1363,6 +1469,8 @@ struct IqDetailsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 8) {
+                    sourcePickerCard
+
                     Toggle(isOn: Binding(get: { vm.iqShowGapRows },
                                          set: { vm.setIqShowGapRows($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1380,42 +1488,65 @@ struct IqDetailsSheet: View {
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
 
-                    VStack(spacing: 8) {
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_details_source"), loc.t("iq_source_direct_if"))
-                            statItem(loc.t("iq_stat_tap"), IqStatusPresenter.ringTap(vm))
+                    if vm.snap.spectrumRoute.isAudioFft {
+                        let audioSpec = vm.snap.audioSpec
+                        VStack(spacing: 8) {
+                            statItem(loc.t("iq_details_source"),
+                                     loc.t(SpectrumRoutePresenter.badgeKey(vm.snap.spectrumRoute)))
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_tap"), "audio_fft")
+                                statItem(loc.t("iq_stat_fft"),
+                                         loc.f("iq_stat_fft_fmt", audioSpec.fftSize))
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_fs"),
+                                         loc.f("iq_stat_fs_fmt", Int(audioSpec.sampleRate)))
+                                statItem(loc.t("iq_stat_data_rows"), "\(audioSpec.waterfallRows)")
+                            }
+                            statItem(loc.t("iq_stat_total_blocks"), "\(Int(audioSpec.blocksAnalyzed))")
+                            Text(loc.f("iq_peak_fmt", audioSpec.peakDb, audioSpec.peakFreqHz))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.amber)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_fft"),
-                                     loc.f("iq_stat_fft_fmt", vm.snap.dspSpec.fftSize))
-                            statItem(loc.t("iq_stat_pairs"),
-                                     loc.f("iq_stat_pairs_fmt",
-                                           vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))
-                        }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_fs"),
-                                     loc.f("iq_stat_fs_fmt",
-                                           vm.snap.dsp.lastMeta.fsHz > 0 ? vm.snap.dsp.lastMeta.fsHz : Int(vm.snap.dspSpec.sampleRate)))
-                            statItem(loc.t("iq_stat_period"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgPeriodMs))
-                        }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_gap_avg"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgGapMs))
-                            statItem(loc.t("iq_stat_gap_last"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.lastGapMs))
-                        }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_data_rows"), "\(vm.snap.dspSpec.dataRows)")
-                            statItem(loc.t("iq_stat_total_blocks"), "\(vm.snap.dspSpec.blocksAnalyzed)")
-                        }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_blocks"), "\(vm.snap.dsp.stats.blocksCompleted)")
-                            statItem(loc.t("iq_stat_skipped"), "\(vm.snap.dspSpec.blocksSkipped)")
-                        }
-                        HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_seq_gaps"), "\(vm.snap.dsp.stats.seqGaps)")
+                        .card(padding: 12, radius: 14)
+                    } else {
+                        VStack(spacing: 8) {
+                            statItem(loc.t("iq_details_source"),
+                                     loc.t(SpectrumRoutePresenter.badgeKey(vm.snap.spectrumRoute)))
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_tap"), IqStatusPresenter.ringTap(vm))
+                                statItem(loc.t("iq_stat_pairs"),
+                                         loc.f("iq_stat_pairs_fmt",
+                                               vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_fft"),
+                                         loc.f("iq_stat_fft_fmt", vm.snap.dspSpec.fftSize))
+                                statItem(loc.t("iq_stat_fs"),
+                                         loc.f("iq_stat_fs_fmt",
+                                               vm.snap.dsp.lastMeta.fsHz > 0 ? vm.snap.dsp.lastMeta.fsHz : Int(vm.snap.dspSpec.sampleRate)))
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_period"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgPeriodMs))
+                                statItem(loc.t("iq_stat_gap_avg"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgGapMs))
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_gap_last"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.lastGapMs))
+                                statItem(loc.t("iq_stat_data_rows"), "\(vm.snap.dspSpec.dataRows)")
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_total_blocks"), "\(vm.snap.dspSpec.blocksAnalyzed)")
+                                statItem(loc.t("iq_stat_blocks"), "\(vm.snap.dsp.stats.blocksCompleted)")
+                            }
+                            HStack(spacing: 12) {
+                                statItem(loc.t("iq_stat_skipped"), "\(vm.snap.dspSpec.blocksSkipped)")
+                                statItem(loc.t("iq_stat_seq_gaps"), "\(vm.snap.dsp.stats.seqGaps)")
+                            }
                             statItem(loc.t("iq_stat_malformed"), "\(vm.snap.dsp.stats.malformedLines)")
                         }
+                        .card(padding: 12, radius: 14)
                     }
-                    .card(padding: 12, radius: 14)
 
                     if vm.snap.dsp.hasSummary {
                         let s = vm.snap.dsp.lastSummary
@@ -1439,6 +1570,62 @@ struct IqDetailsSheet: View {
         }
     }
 
+    private var sourcePickerCard: some View {
+        let route = vm.snap.spectrumRoute
+        let options: [(key: String, titleKey: String)] = [
+            ("auto", "route_option_auto"),
+            ("direct_if_40k", "route_option_direct"),
+            ("audio_fft", "route_option_audio"),
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(loc.t("route_source_title"))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.muted)
+            ForEach(options, id: \.key) { option in
+                let selected = route.selection == option.key
+                Button {
+                    vm.setSpectrumSource(option.key)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(selected ? Theme.accent : Theme.muted)
+                        Text(loc.t(option.titleKey))
+                            .font(.system(size: 13, weight: selected ? .bold : .medium, design: .rounded))
+                            .foregroundStyle(Theme.textPrimary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(selected ? Theme.accent.opacity(0.10) : Theme.surface2.opacity(0.6)))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(selected ? Theme.accent.opacity(0.45) : Theme.stroke, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("routeOption-\(option.key)")
+            }
+            if let fallbackKey = SpectrumRoutePresenter.fallbackKey(route.fallbackReason) {
+                Text(loc.t(fallbackKey))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if route.isAudioFft && route.needsAudioPlayback {
+                Text(loc.t("audio_fft_empty_title"))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+    }
+
     private func statItem(_ label: String, _ value: String) -> some View {
         HStack(spacing: 6) {
             Text(label)
@@ -1448,8 +1635,10 @@ struct IqDetailsSheet: View {
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .lineLimit(2)
+                .minimumScaleFactor(0.62)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

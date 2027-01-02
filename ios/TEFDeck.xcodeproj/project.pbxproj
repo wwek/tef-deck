@@ -8,61 +8,64 @@
 
 /* Begin PBXBuildFile section */
 		0FA6264BF98D54553185FC8D /* SpectrumView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFD1FE5263C2FD5976B1973A /* SpectrumView.swift */; };
-		3663645EA37303B6A8934F30 /* server_profiles.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 21685DDE1C3DC180568EF984 /* server_profiles.cpp */; };
+		141391F2C571074DCF590C8C /* tcp_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9299C93A9EDA47324BC9A952 /* tcp_transport.cpp */; };
+		2B4F2194131BB2BCB16D8609 /* rds.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F8968A1BE3ADCC48F0C797BF /* rds.cpp */; };
+		2D793A21D7C8AC6CB23CD0FC /* net_audio_receiver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 63342A9C32370AEBE8A3119C /* net_audio_receiver.cpp */; };
 		41B4451D3CF862770BF57011 /* NetworkAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2498280413FAAA4CB421E9C9 /* NetworkAudioPlayer.swift */; };
-		55D9B224C691B6311DD858D2 /* protocol.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1B25EA19F4E878A2457EEA3 /* protocol.cpp */; };
+		5B00DBC87BA382A77806D3F4 /* spectrum_routing.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 171D770ECC77A9EEA157E027 /* spectrum_routing.cpp */; };
+		5F0F6EF520A7C94183BD75E2 /* protocol.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 48CF0A3FDA1CAEB4CE64A6CD /* protocol.cpp */; };
 		6046ACA9B4D8854CF18E7F2A /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = E83B6A70AF2E54B6663FC044 /* Localizable.strings */; };
-		64C205B97E5B67F0980AED73 /* tcp_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 51C235112CB586472D99615D /* tcp_transport.cpp */; };
 		6548A52030EE1382CADD3606 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = F016AD49CA25FC049BB58A32 /* Components.swift */; };
-		853B8C29B7714BAE68BFBBBB /* queue_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6BEED8C25D59CFE18224E622 /* queue_transport.cpp */; };
-		8761A273617FC7DAA41B787B /* serial_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EC795EFC38A33064D91EACF5 /* serial_transport.cpp */; };
+		82D644D7064A02361DCECD34 /* controller.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7EBC814CEC39F479B497524C /* controller.cpp */; };
 		9174AF90C2765F3AE0534B69 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B6B63A6443CD40EA22691F3 /* Models.swift */; };
 		99E0E6B1606A4F73EA97BAEB /* FavoritesServersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3562D0965628B5D59F4D67E /* FavoritesServersView.swift */; };
+		9EDBD92DDDD697B9EC559691 /* queue_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 59C0025F5AC018A02276AEDA /* queue_transport.cpp */; };
 		A7DA2A509FC020E16CE4CBAB /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 687B97590FC819C564E7425A /* Theme.swift */; };
 		AB3BCD06CC0FA9444B13F411 /* TunerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0C61537D0B9D7596BB351A /* TunerView.swift */; };
-		BBACC833D29549C894A302C3 /* favorites.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 04B0E4C0F80ACEA26FD115FE /* favorites.cpp */; };
-		BBCC2257B9A1BE03E23F4CCE /* dsp_ring_iq.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F3181222E566C5AE4E30C585 /* dsp_ring_iq.cpp */; };
-		BEA3345E74A6D9B6AF7EB355 /* controller.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 14FE45CADE265961E06704F0 /* controller.cpp */; };
+		C13686B05077CC6C2DE278EA /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3E261500640BD72A6D8B7C33 /* spectrum.cpp */; };
 		C64696BA73FA77CB2788F221 /* TEFDeckCoreBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = F5B2D6F58B0C3842384E8F61 /* TEFDeckCoreBridge.mm */; };
 		CE0E314965861336F72CB399 /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92DCD96385DC514944A6CF8B /* SettingsSheet.swift */; };
 		CED788C77324C5803D4B08BE /* RadioViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCDBCA62536A00A549A3BC1B /* RadioViewModel.swift */; };
 		D2C7F8E0E343DD23FC4238B7 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 66C9588E37604A618A29CD50 /* InfoPlist.strings */; };
-		D4DE8A79792A25B581F721A5 /* rds.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FEBD76CD24F69EC1DE589AA /* rds.cpp */; };
-		D6836FDD5C54AD88B6FDABA8 /* net_audio_receiver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3ACE19685DA3C8D5424CD212 /* net_audio_receiver.cpp */; };
+		DC371A37A3D55CE598E227D4 /* dsp_ring_iq.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6D95B9F0F8C1483479B2F276 /* dsp_ring_iq.cpp */; };
+		E1AAA0DCF3C3A8B5D0CFEABA /* serial_transport.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EE7BEB45BCB964E6266C318F /* serial_transport.cpp */; };
 		E1F4EC8CEA9665CF3387FF44 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1076D1AA7703E7844D0EB05 /* Assets.xcassets */; };
-		ED7922EBA1B7D8C81D90A632 /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3F1FF327AFF7AAAAC5FC2FE9 /* spectrum.cpp */; };
-		EF71A31D6932D0402FE5711F /* operating_mode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CFA7CA1629C9F256F301533 /* operating_mode.cpp */; };
+		EF71F384DEABA37A927D5C63 /* favorites.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9DF49522B6F1464A3DD186C5 /* favorites.cpp */; };
+		FA068F522196CC0A90F2CB81 /* server_profiles.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A9A05C11B935585F26A12E48 /* server_profiles.cpp */; };
+		FA56D57E2993263FE1A526D8 /* operating_mode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7C2562389344274609B4EC2C /* operating_mode.cpp */; };
 		FCA4228A9A72D059A0BC1B8E /* TEFDeckApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2EFD1B576C451158EF11C73 /* TEFDeckApp.swift */; };
 		FDEF8F121F62525FB6C37DC6 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = B671407DFACA9D82E0F8D970 /* Localization.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		04B0E4C0F80ACEA26FD115FE /* favorites.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = favorites.cpp; sourceTree = "<group>"; };
-		14FE45CADE265961E06704F0 /* controller.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = controller.cpp; sourceTree = "<group>"; };
-		21685DDE1C3DC180568EF984 /* server_profiles.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = server_profiles.cpp; sourceTree = "<group>"; };
+		171D770ECC77A9EEA157E027 /* spectrum_routing.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = spectrum_routing.cpp; sourceTree = "<group>"; };
 		2498280413FAAA4CB421E9C9 /* NetworkAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkAudioPlayer.swift; sourceTree = "<group>"; };
 		2CF09FFC47DA1230E77E5D9C /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
-		3ACE19685DA3C8D5424CD212 /* net_audio_receiver.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = net_audio_receiver.cpp; sourceTree = "<group>"; };
-		3F1FF327AFF7AAAAC5FC2FE9 /* spectrum.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = spectrum.cpp; sourceTree = "<group>"; };
+		3E261500640BD72A6D8B7C33 /* spectrum.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = spectrum.cpp; sourceTree = "<group>"; };
 		447027AA496C6ADF040DD5EE /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		44FE76C29A829F0A77F085C5 /* TEFDeck-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "TEFDeck-Bridging-Header.h"; sourceTree = "<group>"; };
+		48CF0A3FDA1CAEB4CE64A6CD /* protocol.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = protocol.cpp; sourceTree = "<group>"; };
 		4B6B63A6443CD40EA22691F3 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		4F8820A1374E64090AC5AB46 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		511E2EFA1943FBC59D457F52 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
-		51C235112CB586472D99615D /* tcp_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tcp_transport.cpp; sourceTree = "<group>"; };
+		59C0025F5AC018A02276AEDA /* queue_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = queue_transport.cpp; sourceTree = "<group>"; };
 		6050161FD2FA55B70C8531F7 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		63342A9C32370AEBE8A3119C /* net_audio_receiver.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = net_audio_receiver.cpp; sourceTree = "<group>"; };
 		687B97590FC819C564E7425A /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
-		6BEED8C25D59CFE18224E622 /* queue_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = queue_transport.cpp; sourceTree = "<group>"; };
-		6CFA7CA1629C9F256F301533 /* operating_mode.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = operating_mode.cpp; sourceTree = "<group>"; };
-		6FEBD76CD24F69EC1DE589AA /* rds.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rds.cpp; sourceTree = "<group>"; };
+		6D95B9F0F8C1483479B2F276 /* dsp_ring_iq.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dsp_ring_iq.cpp; sourceTree = "<group>"; };
+		7C2562389344274609B4EC2C /* operating_mode.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = operating_mode.cpp; sourceTree = "<group>"; };
+		7EBC814CEC39F479B497524C /* controller.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = controller.cpp; sourceTree = "<group>"; };
 		8A0274944884AD3A6A43FF1E /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		8B5186A25E08245BF99EEA8E /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		9299C93A9EDA47324BC9A952 /* tcp_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tcp_transport.cpp; sourceTree = "<group>"; };
 		92DCD96385DC514944A6CF8B /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheet.swift; sourceTree = "<group>"; };
 		93508FB2558EA034FFDAE651 /* zh-HK */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-HK"; path = "zh-HK.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		96D6BB2493950851FF43B45F /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		9CF470C9A6A5D7D1A67A7A22 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		9DF49522B6F1464A3DD186C5 /* favorites.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = favorites.cpp; sourceTree = "<group>"; };
 		A2EFD1B576C451158EF11C73 /* TEFDeckApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TEFDeckApp.swift; sourceTree = "<group>"; };
 		A83733F84FFF91D3124F43A5 /* TEFDeckCoreBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TEFDeckCoreBridge.h; sourceTree = "<group>"; };
+		A9A05C11B935585F26A12E48 /* server_profiles.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = server_profiles.cpp; sourceTree = "<group>"; };
 		AC1485224F58C4C415C99A3D /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		B3562D0965628B5D59F4D67E /* FavoritesServersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesServersView.swift; sourceTree = "<group>"; };
 		B671407DFACA9D82E0F8D970 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
@@ -70,13 +73,12 @@
 		BB6E333766C7951164D81027 /* TEFDeck.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TEFDeck.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BCDBCA62536A00A549A3BC1B /* RadioViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadioViewModel.swift; sourceTree = "<group>"; };
 		BFD1FE5263C2FD5976B1973A /* SpectrumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpectrumView.swift; sourceTree = "<group>"; };
-		D1B25EA19F4E878A2457EEA3 /* protocol.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = protocol.cpp; sourceTree = "<group>"; };
 		E055A59863E3586C5C526340 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		E1076D1AA7703E7844D0EB05 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		EC795EFC38A33064D91EACF5 /* serial_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = serial_transport.cpp; sourceTree = "<group>"; };
+		EE7BEB45BCB964E6266C318F /* serial_transport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = serial_transport.cpp; sourceTree = "<group>"; };
 		F016AD49CA25FC049BB58A32 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
-		F3181222E566C5AE4E30C585 /* dsp_ring_iq.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dsp_ring_iq.cpp; sourceTree = "<group>"; };
 		F5B2D6F58B0C3842384E8F61 /* TEFDeckCoreBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = TEFDeckCoreBridge.mm; sourceTree = "<group>"; };
+		F8968A1BE3ADCC48F0C797BF /* rds.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rds.cpp; sourceTree = "<group>"; };
 		FF72D06FC2763634A8CBE48A /* zh-HK */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-HK"; path = "zh-HK.lproj/Localizable.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -100,44 +102,37 @@
 			path = Views;
 			sourceTree = "<group>";
 		};
-		1C94CC9CD2866220083179A1 /* protocol */ = {
+		336027AC4C5E380A186B4BB7 /* engine */ = {
 			isa = PBXGroup;
 			children = (
-				D1B25EA19F4E878A2457EEA3 /* protocol.cpp */,
-				6FEBD76CD24F69EC1DE589AA /* rds.cpp */,
+				7EBC814CEC39F479B497524C /* controller.cpp */,
+				9DF49522B6F1464A3DD186C5 /* favorites.cpp */,
+				7C2562389344274609B4EC2C /* operating_mode.cpp */,
+				A9A05C11B935585F26A12E48 /* server_profiles.cpp */,
+				171D770ECC77A9EEA157E027 /* spectrum_routing.cpp */,
 			);
-			path = protocol;
+			path = engine;
 			sourceTree = "<group>";
 		};
-		3042BAF14CCBE4EDE91E57BE /* io */ = {
+		361009CD7BBFA6944B657501 /* moonjelly */ = {
 			isa = PBXGroup;
 			children = (
-				6BEED8C25D59CFE18224E622 /* queue_transport.cpp */,
-				EC795EFC38A33064D91EACF5 /* serial_transport.cpp */,
-				51C235112CB586472D99615D /* tcp_transport.cpp */,
+				CFE6290A7929C84D64F38DB0 /* core */,
 			);
-			path = io;
+			name = moonjelly;
+			path = ..;
 			sourceTree = "<group>";
 		};
-		36F8202D9984D22F61588BB1 /* src */ = {
+		390059AD850E198490D5944D /* src */ = {
 			isa = PBXGroup;
 			children = (
-				A99862FB6EBE37CDBD20267F /* audio */,
-				EE6D93689398E3BDFD9A9B31 /* dsp */,
-				D1EABDFDDF2694B951703137 /* engine */,
-				3042BAF14CCBE4EDE91E57BE /* io */,
-				1C94CC9CD2866220083179A1 /* protocol */,
+				CC449CF542BA4DB92745F3B9 /* audio */,
+				713ADD36D04855B39E8C8908 /* dsp */,
+				336027AC4C5E380A186B4BB7 /* engine */,
+				81493E913C5E543927C6F65D /* io */,
+				C55302306F5AF12C607663BA /* protocol */,
 			);
 			path = src;
-			sourceTree = "<group>";
-		};
-		5A05377F01CB8708A4C56826 /* dsp-ring-iq-host */ = {
-			isa = PBXGroup;
-			children = (
-				D0E361CCE1C26D1F99E049CB /* core */,
-			);
-			name = "dsp-ring-iq-host";
-			path = ..;
 			sourceTree = "<group>";
 		};
 		6FB7936474EBAB3AD5DFC4EF /* TEFDeck */ = {
@@ -159,41 +154,58 @@
 			path = TEFDeck;
 			sourceTree = "<group>";
 		};
-		A99862FB6EBE37CDBD20267F /* audio */ = {
+		713ADD36D04855B39E8C8908 /* dsp */ = {
 			isa = PBXGroup;
 			children = (
-				3ACE19685DA3C8D5424CD212 /* net_audio_receiver.cpp */,
+				6D95B9F0F8C1483479B2F276 /* dsp_ring_iq.cpp */,
+				3E261500640BD72A6D8B7C33 /* spectrum.cpp */,
 			);
-			path = audio;
+			path = dsp;
+			sourceTree = "<group>";
+		};
+		81493E913C5E543927C6F65D /* io */ = {
+			isa = PBXGroup;
+			children = (
+				59C0025F5AC018A02276AEDA /* queue_transport.cpp */,
+				EE7BEB45BCB964E6266C318F /* serial_transport.cpp */,
+				9299C93A9EDA47324BC9A952 /* tcp_transport.cpp */,
+			);
+			path = io;
 			sourceTree = "<group>";
 		};
 		C2C1D6F40B92642DDA5D08AB = {
 			isa = PBXGroup;
 			children = (
 				DD326E069ECD6DC6DC0D05A6 /* Bridge */,
-				5A05377F01CB8708A4C56826 /* dsp-ring-iq-host */,
+				361009CD7BBFA6944B657501 /* moonjelly */,
 				6FB7936474EBAB3AD5DFC4EF /* TEFDeck */,
 				0492A279281735A98F0F9FFF /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		D0E361CCE1C26D1F99E049CB /* core */ = {
+		C55302306F5AF12C607663BA /* protocol */ = {
 			isa = PBXGroup;
 			children = (
-				36F8202D9984D22F61588BB1 /* src */,
+				48CF0A3FDA1CAEB4CE64A6CD /* protocol.cpp */,
+				F8968A1BE3ADCC48F0C797BF /* rds.cpp */,
 			);
-			path = core;
+			path = protocol;
 			sourceTree = "<group>";
 		};
-		D1EABDFDDF2694B951703137 /* engine */ = {
+		CC449CF542BA4DB92745F3B9 /* audio */ = {
 			isa = PBXGroup;
 			children = (
-				14FE45CADE265961E06704F0 /* controller.cpp */,
-				04B0E4C0F80ACEA26FD115FE /* favorites.cpp */,
-				6CFA7CA1629C9F256F301533 /* operating_mode.cpp */,
-				21685DDE1C3DC180568EF984 /* server_profiles.cpp */,
+				63342A9C32370AEBE8A3119C /* net_audio_receiver.cpp */,
 			);
-			path = engine;
+			path = audio;
+			sourceTree = "<group>";
+		};
+		CFE6290A7929C84D64F38DB0 /* core */ = {
+			isa = PBXGroup;
+			children = (
+				390059AD850E198490D5944D /* src */,
+			);
+			path = core;
 			sourceTree = "<group>";
 		};
 		DD326E069ECD6DC6DC0D05A6 /* Bridge */ = {
@@ -212,15 +224,6 @@
 				E83B6A70AF2E54B6663FC044 /* Localizable.strings */,
 			);
 			path = Resources;
-			sourceTree = "<group>";
-		};
-		EE6D93689398E3BDFD9A9B31 /* dsp */ = {
-			isa = PBXGroup;
-			children = (
-				F3181222E566C5AE4E30C585 /* dsp_ring_iq.cpp */,
-				3F1FF327AFF7AAAAC5FC2FE9 /* spectrum.cpp */,
-			);
-			path = dsp;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -313,18 +316,19 @@
 				C64696BA73FA77CB2788F221 /* TEFDeckCoreBridge.mm in Sources */,
 				A7DA2A509FC020E16CE4CBAB /* Theme.swift in Sources */,
 				AB3BCD06CC0FA9444B13F411 /* TunerView.swift in Sources */,
-				BEA3345E74A6D9B6AF7EB355 /* controller.cpp in Sources */,
-				BBCC2257B9A1BE03E23F4CCE /* dsp_ring_iq.cpp in Sources */,
-				BBACC833D29549C894A302C3 /* favorites.cpp in Sources */,
-				D6836FDD5C54AD88B6FDABA8 /* net_audio_receiver.cpp in Sources */,
-				EF71A31D6932D0402FE5711F /* operating_mode.cpp in Sources */,
-				55D9B224C691B6311DD858D2 /* protocol.cpp in Sources */,
-				853B8C29B7714BAE68BFBBBB /* queue_transport.cpp in Sources */,
-				D4DE8A79792A25B581F721A5 /* rds.cpp in Sources */,
-				8761A273617FC7DAA41B787B /* serial_transport.cpp in Sources */,
-				3663645EA37303B6A8934F30 /* server_profiles.cpp in Sources */,
-				ED7922EBA1B7D8C81D90A632 /* spectrum.cpp in Sources */,
-				64C205B97E5B67F0980AED73 /* tcp_transport.cpp in Sources */,
+				82D644D7064A02361DCECD34 /* controller.cpp in Sources */,
+				DC371A37A3D55CE598E227D4 /* dsp_ring_iq.cpp in Sources */,
+				EF71F384DEABA37A927D5C63 /* favorites.cpp in Sources */,
+				2D793A21D7C8AC6CB23CD0FC /* net_audio_receiver.cpp in Sources */,
+				FA56D57E2993263FE1A526D8 /* operating_mode.cpp in Sources */,
+				5F0F6EF520A7C94183BD75E2 /* protocol.cpp in Sources */,
+				9EDBD92DDDD697B9EC559691 /* queue_transport.cpp in Sources */,
+				2B4F2194131BB2BCB16D8609 /* rds.cpp in Sources */,
+				E1AAA0DCF3C3A8B5D0CFEABA /* serial_transport.cpp in Sources */,
+				FA068F522196CC0A90F2CB81 /* server_profiles.cpp in Sources */,
+				C13686B05077CC6C2DE278EA /* spectrum.cpp in Sources */,
+				5B00DBC87BA382A77806D3F4 /* spectrum_routing.cpp in Sources */,
+				141391F2C571074DCF590C8C /* tcp_transport.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

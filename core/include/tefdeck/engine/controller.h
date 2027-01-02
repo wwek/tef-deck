@@ -189,6 +189,10 @@ struct RadioState {
     bool cap_iq_stereo_offset = false;
     bool cap_iq_zero_if = false;
     bool cap_iq_draft_q = false;
+    // 独立能力位：@IQ 机内直采（DSP Ring，控制面 128 点快照，非 48 kHz 连续 IQ）。
+    // cap_dsp_ring_iq_known=false 时表示旧固件未声明，由各端按传输/能力特征兼容判定。
+    bool cap_dsp_ring_iq_known = false;
+    bool cap_dsp_ring_iq = false;
     bool cap_disc_supported = false;
     protocol::TriState cap_has_i2s = protocol::TriState::Unknown;
     int cap_sig_fs_hz = 0;

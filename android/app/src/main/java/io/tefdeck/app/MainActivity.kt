@@ -102,7 +102,7 @@ private class ConsoleUiState {
     var decoderIndex by mutableStateOf(0)
     var activeTab by mutableStateOf(1) // 0=Scan, 1=Audio & Decode, 2=Map, 3=RDS
     var signalUnit by mutableStateOf(0) // 0=dBf, 1=dBµV (75 ohm), 2=dBm
-    var signalMode by mutableStateOf(0) // 0=Audio, 1=40 kHz IQ, 2=Disc/IF
+    var signalMode by mutableStateOf(0) // 0=Audio, 1=Direct IF (40 kHz), 2=Disc/IF
     var audioOnlyMode by mutableStateOf(false)
     var dismissedHintKey by mutableStateOf("")
     var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
@@ -1076,7 +1076,7 @@ class MainActivity : ComponentActivity() {
                 else -> stringResource(R.string.data_plane_pill_local)
             }
             val modeShort = when (sigMode) {
-                1 -> "40k IQ"
+                1 -> stringResource(R.string.signal_mode_iq40k_short)
                 2 -> "Disc/IF"
                 else -> stringResource(R.string.signal_mode_audio)
             }
@@ -2077,7 +2077,7 @@ class MainActivity : ComponentActivity() {
                 val iqDc = iqSdr?.optBoolean("dc_remove", false) == true
 
                 Spacer(Modifier.height(8.dp))
-                // 3-tier Signal Morphology selector (Audio / 40 kHz IQ / Disc-IF).
+                // 3-tier Signal Morphology selector (Audio / Direct IF (40 kHz) / Disc-IF).
                 SegmentedToggle(
                     options = listOf(
                         stringResource(R.string.signal_mode_audio),

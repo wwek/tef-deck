@@ -19,6 +19,7 @@ final class RadioViewModel: ObservableObject {
     @Published private(set) var iqLiveRunning = false
     @Published private(set) var iqPendingActive = false
     @Published private(set) var iqStreamActive = false
+    @Published private(set) var iqSnapshotActive = false
     @Published private(set) var iqShowGapRows: Bool
     @Published var toast: String?
     @Published var localStepHz = 100000
@@ -117,6 +118,7 @@ final class RadioViewModel: ObservableObject {
     private func autoConnectOnLaunch() {
         guard !autoConnectDone else { return }
         autoConnectDone = true
+        guard !LaunchConfig.noAutoConnect else { return }
         guard let profile = defaultProfile() else { return }
         connect(profile: profile)
     }
@@ -872,7 +874,7 @@ final class RadioViewModel: ObservableObject {
         showToast(String(format: loc.t("toast_tuned_to"), "\(freqKhz) kHz"))
     }
 
-    // MARK: - DSP Ring IQ（实时瀑布循环与单次快照）
+    // MARK: - 机内直采（实时瀑布循环与抓拍）
 
     func setIqShowGapRows(_ value: Bool) {
         guard iqShowGapRows != value else { return }
@@ -885,6 +887,7 @@ final class RadioViewModel: ObservableObject {
         guard snap.canControl, !iqLiveRunning else { return }
         iqPendingActive = false
         iqStreamActive = false
+        iqSnapshotActive = false
         let now = Date().timeIntervalSince1970
         lastIqLiveRequestAt = 0
         lastIqLiveProgressAt = now
@@ -896,6 +899,7 @@ final class RadioViewModel: ObservableObject {
         iqLiveRunning = false
         iqPendingActive = false
         iqStreamActive = false
+        iqSnapshotActive = false
         lastIqLiveRequestAt = 0
         _ = bridge.requestIqStop()
     }
@@ -904,6 +908,7 @@ final class RadioViewModel: ObservableObject {
         guard requireControl(), !iqLiveRunning else { return }
         iqPendingActive = true
         iqStreamActive = false
+        iqSnapshotActive = true
         iqSingleIsStream = false
         iqSingleRequestBaseBlocks = Int(snap.dspSpec.blocksAnalyzed)
         iqSingleRequestAt = Date().timeIntervalSince1970
@@ -914,6 +919,7 @@ final class RadioViewModel: ObservableObject {
         guard requireControl(), !iqLiveRunning else { return }
         iqPendingActive = true
         iqStreamActive = true
+        iqSnapshotActive = true
         iqSingleIsStream = true
         iqSingleRequestBaseBlocks = Int(snap.dspSpec.blocksAnalyzed)
         iqSingleRequestAt = Date().timeIntervalSince1970
@@ -942,6 +948,7 @@ final class RadioViewModel: ObservableObject {
         if Date().timeIntervalSince1970 - iqSingleRequestAt > 8.0 {
             iqPendingActive = false
             iqStreamActive = false
+            iqSnapshotActive = false
         }
     }
 

@@ -51,6 +51,7 @@ private:
     void drawDecoderImages(decode::DecoderMode mode);
     void drawServerManagerModal();
     void drawDataPlaneModal();
+    void drawSpectrumDetailsModal();
     void drawAboutModal();
 
     engine::RoutingContext buildRoutingContext() const;
@@ -371,13 +372,19 @@ private:
     // 40 kHz Complex IQ SDR & Dual-Plane Data Plane UI state.
     bool data_plane_modal_open_requested_ = false;
     engine::SignalMode signal_mode_ = engine::SignalMode::Audio;
-    // 统一 IQ 源偏好：记录用户上次在 IQ 区域选中的来源（默认 USB UAC 内存 I2S）
+    // 统一频谱来源偏好：记录用户上次在频谱区域选中的来源（默认 USB 连续 IQ）
     engine::IqSourceKind preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
-    // Independent DSP Ring IQ (@IQ,read snapshot / @IQ,stream) source state.
+    // 机内直采（40 kHz）来源状态：实时循环、抓拍与暂停
     bool dsp_ring_iq_view_ = false;
+    bool dsp_ring_live_running_ = false;
+    uint64_t dsp_ring_live_last_req_ms_ = 0;
+    uint64_t dsp_ring_live_last_progress_ms_ = 0;
+    uint64_t dsp_ring_live_last_blocks_ = 0;
     int dsp_ring_iq_mode_index_ = 0; // 0=@IQ,read, 1=@IQ,stream
     int dsp_ring_iq_pairs_ = 128;
     int dsp_ring_iq_blocks_ = 8;
+    bool spectrum_details_open_requested_ = false;
+    bool iq_show_gap_rows_ = true;
     std::string dismissed_hint_key_;
     bool iq_sdr_enabled_ = false;
     int iq_sdr_mode_index_ = 0; // 0=USB, 1=LSB, 2=CW, 3=AM, 4=SAM

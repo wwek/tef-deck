@@ -1645,6 +1645,37 @@ void DesktopApp::pollEngine()
     engine_.poll();
     radio_ = engine_.radio().snapshot();
     const uint64_t now = nowMs();
+    // 机内直采实时循环：空闲后自动续发下一段流式请求，直到暂停或切换来源
+    if (dsp_ring_live_running_) {
+        const bool can_run = radio_.connected && radio_.session_ready &&
+                             radio_.auth_role != engine::AuthRole::Guest &&
+                             dsp_ring_iq_view_;
+        if (!can_run) {
+            dsp_ring_live_running_ = false;
+        } else {
+            const dsp::DspRingIqStatus iq_st =
+                engine_.radio().dspRingIqStatus();
+            const uint64_t done_blocks = iq_st.stats.blocks_completed;
+            if (done_blocks != dsp_ring_live_last_blocks_) {
+                dsp_ring_live_last_blocks_ = done_blocks;
+                dsp_ring_live_last_progress_ms_ = now;
+            }
+            const bool first = dsp_ring_live_last_req_ms_ == 0;
+            const bool busy = iq_st.stream_active || iq_st.request_pending;
+            const bool idle_ready = !busy && now - dsp_ring_live_last_req_ms_ >= 120U;
+            const bool stalled = busy && (now - dsp_ring_live_last_progress_ms_ > 4000U) &&
+                                 (now - dsp_ring_live_last_req_ms_ > 3000U);
+            if (first || idle_ready || stalled) {
+                dsp_ring_live_last_req_ms_ = now;
+                if (dsp_ring_live_last_progress_ms_ == 0) {
+                    dsp_ring_live_last_progress_ms_ = now;
+                }
+                if (!engine_.radio().requestExtIqStream(dsp_ring_iq_blocks_)) {
+                    dsp_ring_live_running_ = false;
+                }
+            }
+        }
+    }
     if (last_device_check_ms_ == 0) {
         last_device_check_ms_ = now;
     } else if (now - last_device_check_ms_ >= 3000U) {
@@ -1753,6 +1784,7 @@ void DesktopApp::pollEngine()
         smeter_peak_dbf_ = -20.0f;
         smeter_peak_ms_ = 0;
         last_surfaced_error_code_.clear();
+        dsp_ring_live_running_ = false;
         if (!radio_.endpoint_label.empty()) {
             last_endpoint_label_ = radio_.endpoint_label;
         }
@@ -1886,16 +1918,14 @@ void DesktopApp::pollEngine()
         }
         if (signal_mode_ == engine::SignalMode::Iq40k &&
             engine::isDspMemoryIqFormat(radio_.sig_format, radio_.iq_mode, radio_.sig_tap)) {
-            // 收到固件 @SIG,iq,mem 自动路由时，无缝切入 USB UAC · DSP Memory I2S 源
+            // 收到固件 @SIG,iq,mem 自动路由时，无缝切入 USB 连续 IQ（48 kHz）来源
             dsp_ring_iq_view_ = false;
             preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
             const std::string eff_tap = engine::resolveEffectiveSigTap(
                 radio_.raw_mode, radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
-            status_message_ =
-                std::string(tr("Auto-routed to IQ: USB UAC · DSP Memory I2S",
-                               "已自动切换到 IQ：USB UAC · DSP 内存 I2S")) +
-                (eff_tap.empty() ? "" : (" (tap=" + eff_tap + ")")) +
-                (radio_.sig_draft ? " · draft=1" : "");
+            (void)eff_tap;
+            status_message_ = tr("Switched to USB IQ (48 kHz)",
+                                 "已切换到 USB 连续 IQ（48 kHz）");
         }
     }
     // Apply self-described companion network audio endpoints once @CAP,net arrives on XDR TCP.
@@ -1997,6 +2027,7 @@ void DesktopApp::setSignalMode(engine::SignalMode mode)
 {
     signal_mode_ = mode;
     dsp_ring_iq_view_ = false;
+    dsp_ring_live_running_ = false;
     iq_sdr_enabled_ = (mode == engine::SignalMode::Iq40k);
     dsp::IqDemodConfig cfg;
     cfg.enabled = iq_sdr_enabled_;
@@ -2059,13 +2090,13 @@ void DesktopApp::applySceneTemplate(int scene_idx)
     };
 
     if (scene_idx == 0) {
-        // Scene 1: Single-cable digital direct (USB CDC + USB UAC / I2S).
+        // 场景 1：USB 一线数字直连（CDC 控制 + USB 连续 IQ）。
         conn_mode_ = 0;
         startLocalAudio(true);
         setSignalMode(radio_.cap_iq_complex_supported ? engine::SignalMode::Iq40k
                                                       : engine::SignalMode::Audio);
-        status_message_ = tr("Scene applied: Single-cable USB digital direct.",
-                             "已切换场景：一线数字直连（I2S / UAC）。");
+        status_message_ = tr("Scene applied: USB IQ (48 kHz).",
+                             "已切换场景：USB 连续 IQ（48 kHz）。");
     } else if (scene_idx == 1) {
         // Scene 2: Remote station (XDR TCP + Companion Network Audio).
         conn_mode_ = 1;
@@ -2112,7 +2143,7 @@ void DesktopApp::applyRoutingHintAction(engine::HintAction action)
             iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
             setSignalMode(engine::SignalMode::Iq40k);
         }
-        status_message_ = tr("Switched signal mode to 40 kHz IQ.", "已切换到 40 kHz IQ 模式。");
+        status_message_ = tr("Switched signal mode to Direct IF (40 kHz).", "已切换到机内直采（40 kHz）。");
         break;
     }
     case engine::HintAction::SwitchToDiscIf:
@@ -2141,7 +2172,7 @@ void DesktopApp::selectDecoderWithSmartRouting(decode::DecoderMode mode)
             iq_sdr_mode_index_ = static_cast<int>(rec.mode);
             iq_sdr_bw_hz_ = static_cast<int>(rec.bandwidth_hz);
             setSignalMode(engine::SignalMode::Iq40k);
-            status_message_ = std::string(tr("40 kHz IQ auto-linked: ", "40 kHz IQ 自动联动：")) +
+            status_message_ = std::string(tr("Direct IF (40 kHz) auto-linked: ", "机内直采（40 kHz）自动联动：")) +
                               dsp::iqDemodModeName(rec.mode) + " " +
                               std::to_string(iq_sdr_bw_hz_) + " Hz";
         }
@@ -2432,13 +2463,14 @@ void DesktopApp::drawToolbar()
                 pal.u32_text_primary, health_text.c_str());
     ImGui::Dummy(ImVec2(pill_w, pill_h));
     if (ImGui::IsItemHovered() && !radio_.endpoint_label.empty()) {
-        ImGui::SetTooltip("%s\n%s: %s\n%s: %s\nRTT: %d ms  RX age: %d ms\nI2S: %s",
+        ImGui::SetTooltip("%s\n%s: %s\n%s: %s\nRTT: %d ms  RX age: %d ms\n%s: %s",
                           radio_.endpoint_label.c_str(),
                           tr("Phase", "状态"),
                           engine::connectionPhaseName(radio_.conn_phase),
                           tr("Protocol", "协议模式"),
                           protocol::protocolModeName(radio_.protocol_mode),
                           radio_.rtt_ms, radio_.last_rx_age_ms,
+                          tr("Digital input", "数字输入"),
                           protocol::triStateName(radio_.cap_has_i2s));
     }
 
@@ -2477,22 +2509,16 @@ void DesktopApp::drawToolbar()
     dl->AddCircleFilled(ImVec2(dp_pos.x + 11.0f, dp_pos.y + pill_h * 0.5f), 3.8f, data_dot_col);
     dl->AddText(ImVec2(dp_pos.x + 20.0f, dp_pos.y + (pill_h - dp_ts.y) * 0.5f),
                 pal.u32_text_primary, data_btn_label.c_str());
+    (void)effective_sig_tap;
     if (dp_hovered) {
         if (dsp_memory_iq) {
-            const std::string tap_disp =
-                effective_sig_tap.empty() ? "i2s_mem" : effective_sig_tap;
             ImGui::SetTooltip(
-                ui_chinese_
-                    ? "USB UAC · DSP 内存 I2S（tap=%s）· draft=%d\n"
-                      "TEF DSP 内存 IQ 经 TEF I2S → STM32 → USB UAC 48 kHz 立体声（L=I，R=Q，±24 kHz）。\n"
-                      "由 @SIG,iq,mem 自动路由，无需 @IQ 指令。"
-                    : "USB UAC · DSP Memory I2S (tap=%s) · draft=%d\n"
-                      "TEF DSP memory IQ via TEF I2S -> STM32 -> USB UAC 48 kHz stereo (L=I, R=Q, +-24 kHz).\n"
-                      "Auto-routed from @SIG,iq,mem; no @IQ command required.",
-                tap_disp.c_str(), radio_.sig_draft ? 1 : 0);
+                "%s",
+                tr("USB IQ (48 kHz)\n48 kHz stereo L=I / R=Q (+/-24 kHz).\nOpen Spectrum Details for diagnostics.",
+                   "USB 连续 IQ（48 kHz）\n48 kHz 立体声 L=I / R=Q（±24 kHz）。\n点击「频谱详情」查看诊断信息。"));
         } else {
-            ImGui::SetTooltip("%s", tr("Data Plane & Scene Templates\nSelect audio transport and signal mode (Audio / 40 kHz IQ / Disc-IF).",
-                                       "数据面与场景中心\n选择音频传输通路与信号形态（标准音频 / 40 kHz IQ / Disc-IF）"));
+            ImGui::SetTooltip("%s", tr("Data Plane & Scene Templates\nSelect audio transport and signal mode (Audio / Direct IF (40 kHz) / Disc-IF).",
+                                       "数据面与场景中心\n选择音频传输通路与信号形态（标准音频 / 机内直采（40 kHz）/ Disc-IF）"));
         }
     }
 
@@ -3480,8 +3506,6 @@ void DesktopApp::drawSpectrumTab()
     const ThemePalette pal = makePalette(ui_light_);
     const bool dsp_memory_iq =
         engine::isDspMemoryIqFormat(radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
-    const std::string effective_sig_tap = engine::resolveEffectiveSigTap(
-        radio_.raw_mode, radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
     auto snap = engine_.audio().snapshot();
 
     // Compact Audio Capture / Monitor / Recorder toolbar strip.
@@ -3716,13 +3740,15 @@ void DesktopApp::drawSpectrumTab()
     auto selectIqSource = [&](engine::IqSourceKind target) {
         if (target == engine::IqSourceKind::UsbUacMem) {
             preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
+            dsp_ring_live_running_ = false;
             setSignalMode(engine::SignalMode::Iq40k);
         } else if (target == engine::IqSourceKind::XdrDspRing) {
             preferred_iq_source_ = engine::IqSourceKind::XdrDspRing;
-            // 切到控制面 DSP Ring 时若音频面处于 Iq40k 软解，恢复音频面为标准音频避免监听静音
+            // 切到机内直采时若音频面处于 Iq40k 软解，恢复音频面为标准音频避免监听静音
             if (signal_mode_ == engine::SignalMode::Iq40k) {
                 setSignalMode(engine::SignalMode::Audio);
             }
+            dsp_ring_live_running_ = false;
             dsp_ring_iq_view_ = true;
             scope_view_enabled_ = false;
         }
@@ -3761,17 +3787,17 @@ void DesktopApp::drawSpectrumTab()
         }
     }
 
-    // 统一 IQ Source（IQ 源）区域：仅在 IQ 激活时展开，清晰切换两种 IQ 来源
+    // 统一频谱来源区域：仅在 IQ 激活时展开，清晰切换两种 IQ 来源
     if (iq_active) {
         ImGui::Spacing();
-        ImGui::TextColored(pal.text_secondary, "%s", tr("IQ Source:", "IQ 源："));
+        ImGui::TextColored(pal.text_secondary, "%s", tr("Spectrum source:", "频谱来源："));
         ImGui::SameLine(0, 6);
-        if (segmentButton("USB UAC · DSP Memory I2S (tap=i2s_mem)",
+        if (segmentButton(tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）"),
                           active_iq_source == engine::IqSourceKind::UsbUacMem, pal)) {
             selectIqSource(engine::IqSourceKind::UsbUacMem);
         }
         ImGui::SameLine(0, 4);
-        if (segmentButton("XDR · DSP Ring (tap=dsp_ring)",
+        if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
                           active_iq_source == engine::IqSourceKind::XdrDspRing, pal)) {
             selectIqSource(engine::IqSourceKind::XdrDspRing);
         }
@@ -3792,7 +3818,7 @@ void DesktopApp::drawSpectrumTab()
                 iq_changed = true;
             }
             ImGui::SameLine(0, 6);
-            if (ImGui::Checkbox(tr("Swap I/Q", "交换I/Q"), &iq_sdr_swap_)) {
+            if (ImGui::Checkbox(tr("Swap I/Q", "交换 I/Q"), &iq_sdr_swap_)) {
                 iq_changed = true;
             }
             ImGui::SameLine(0, 6);
@@ -3802,8 +3828,8 @@ void DesktopApp::drawSpectrumTab()
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
                     "%s",
-                    tr("Remove 0 Hz complex DC component (default OFF so near-DC DSP Memory IQ carriers stay visible).",
-                       "移除 0 Hz 复数直流分量（默认关闭，避免把 DSP 内存 IQ 的近直流载波误当 DC 尖峰移除）。"));
+                    tr("Remove 0 Hz DC component (default OFF so near-DC carriers stay visible).",
+                       "移除 0 Hz 直流分量（默认关闭，避免把近直流载波误当 DC 尖峰移除）。"));
             }
             ImGui::SameLine(0, 8);
             ImGui::TextColored(pal.accent, "%+.0f Hz", static_cast<double>(iq_sdr_offset_hz_));
@@ -3817,170 +3843,66 @@ void DesktopApp::drawSpectrumTab()
             if (iq_changed) {
                 syncIqConfig();
             }
-
-            // 固件 @SIG,iq,mem / @SIG,off 快捷路由与状态摘要
-            const bool can_req_mem = engine::canRequestDspMemoryIq(radio_);
-            const bool can_send_off =
-                radio_.connected && radio_.session_ready &&
-                radio_.auth_role != engine::AuthRole::Guest &&
-                radio_.protocol_mode == protocol::ProtocolMode::Extended;
+            // 主界面仅保留产品化状态；tap/draft/设备与路由指令收进「频谱详情」
             ImGui::SameLine(0, 10);
-            if (dsp_memory_iq || radio_.raw_mode == protocol::RawMode::IQ) {
-                ImGui::BeginDisabled(!can_send_off);
-                if (ImGui::SmallButton("@SIG,off")) {
-                    (void)engine_.radio().enterSigOff();
-                }
-                ImGui::EndDisabled();
-            } else {
-                ImGui::BeginDisabled(!can_req_mem);
-                if (ImGui::SmallButton("@SIG,iq,mem")) {
-                    const std::optional<int> bw =
-                        radio_.cap_sig_bw_options.empty()
-                            ? std::nullopt
-                            : std::optional<int>(radio_.cap_sig_bw_options.back());
-                    (void)engine_.radio().enterSigIq("mem", bw);
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !can_req_mem) {
-                    ImGui::SetTooltip(
-                        "%s",
-                        tr("Requires connected Extended @CAP firmware advertising iq_modes=mem.",
-                           "需要已连接且在 @CAP 中声明支持 iq_modes=mem 的固件。"));
-                }
-                ImGui::EndDisabled();
-            }
-
-            // 展示 tap、draft、UAC 设备与 48 kHz 连续流摘要
-            const std::string tap_disp =
-                !effective_sig_tap.empty()
-                    ? effective_sig_tap
-                    : (dsp_memory_iq ? "i2s_mem" : "uac");
-            const int safe_in_idx =
-                inputs_.empty()
-                    ? 0
-                    : std::clamp(input_index_, 0, static_cast<int>(inputs_.size()) - 1);
-            const std::string dev_disp =
-                snap.running
-                    ? snap.input_name
-                    : (inputs_.empty()
-                           ? std::string(tr("No capture", "未选择采集设备"))
-                           : inputs_[static_cast<size_t>(safe_in_idx)].name +
-                                 tr(" (stopped)", "（未启动）"));
-            if (dsp_memory_iq) {
-                ImGui::TextColored(
-                    pal.warn,
-                    ui_chinese_
-                        ? "tap=%s · draft=%d · 48 kHz ±24 kHz (L=I/R=Q) · UAC: %s"
-                        : "tap=%s · draft=%d · 48 kHz +/-24 kHz (L=I/R=Q) · UAC: %s",
-                    tap_disp.c_str(), radio_.sig_draft ? 1 : 0, dev_disp.c_str());
-            } else {
-                ImGui::TextColored(
-                    pal.text_secondary,
-                    ui_chinese_
-                        ? "tap=%s · 48 kHz ±24 kHz · UAC: %s"
-                        : "tap=%s · 48 kHz +/-24 kHz · UAC: %s",
-                    tap_disp.c_str(), dev_disp.c_str());
-            }
+            ImGui::TextColored(pal.good, "%s", tr("USB IQ · 48 kHz", "USB 连续 IQ · 48 kHz"));
         } else {
-            // XDR · DSP Ring (tap=dsp_ring)：免音频口的串口快照/间歇流控制与统计
-            static const char* const kDspIqModes[] = {"@IQ,read", "@IQ,stream"};
-            ImGui::SetNextItemWidth(116.0f);
-            ImGui::Combo("##dsp_iq_mode", &dsp_ring_iq_mode_index_, kDspIqModes, 2);
-            if (dsp_ring_iq_mode_index_ == 0) {
-                ImGui::SameLine(0, 4);
-                ImGui::SetNextItemWidth(68.0f);
-                if (ImGui::InputInt("##dsp_iq_pairs", &dsp_ring_iq_pairs_, 0, 0)) {
-                    dsp_ring_iq_pairs_ = std::clamp(dsp_ring_iq_pairs_, 1, 128);
-                }
-                ImGui::SameLine(0, 3);
-                ImGui::TextColored(pal.text_secondary, "%s", tr("pairs", "对"));
-            } else {
-                ImGui::SameLine(0, 4);
-                ImGui::SetNextItemWidth(68.0f);
-                if (ImGui::InputInt("##dsp_iq_blocks", &dsp_ring_iq_blocks_, 0, 0)) {
-                    dsp_ring_iq_blocks_ = std::clamp(dsp_ring_iq_blocks_, 1, 64);
-                }
-                ImGui::SameLine(0, 3);
-                ImGui::TextColored(pal.text_secondary, "%s", tr("blocks", "块"));
-            }
+            // 机内直采（40 kHz）：实时 / 抓拍 / 暂停，工程统计收进「频谱详情」
             const dsp::DspRingIqStatus iq_status = engine_.radio().dspRingIqStatus();
             const bool iq_writable =
                 radio_.connected && radio_.session_ready &&
                 radio_.auth_role != engine::AuthRole::Guest;
-            ImGui::SameLine(0, 8);
-            if (!iq_status.request_pending) {
-                if (primaryButton(dsp_ring_iq_mode_index_ == 0 ? tr("Read", "读取")
-                                                               : tr("Stream", "流式"),
-                                  pal)) {
+            const bool snap_pending =
+                iq_status.request_pending && !iq_status.last_request_stream;
+            if (segmentButton(tr("Live", "实时"),
+                              dsp_ring_live_running_ || iq_status.stream_active, pal)) {
+                if (!iq_writable) {
+                    status_message_ = tr("Not connected / read-only", "未连接或只读");
+                } else if (!dsp_ring_live_running_) {
+                    dsp_ring_live_running_ = true;
+                    dsp_ring_live_last_req_ms_ = 0;
+                    dsp_ring_live_last_progress_ms_ = nowMs();
+                    dsp_ring_live_last_blocks_ = iq_status.stats.blocks_completed;
                     engine_.dspRingIqSpectrum().clear();
-                    const bool ok =
-                        dsp_ring_iq_mode_index_ == 0
-                            ? engine_.radio().requestExtIqRead(dsp_ring_iq_pairs_)
-                            : engine_.radio().requestExtIqStream(dsp_ring_iq_blocks_);
-                    if (!ok) {
-                        status_message_ = tr(
-                            "Failed to send @IQ command (requires connected Extended @CAP firmware).",
-                            "发送 @IQ 指令失败（需要已连接且支持 Extended @CAP 的固件）。");
+                }
+            }
+            ImGui::SameLine(0, 4);
+            if (segmentButton(tr("Snap", "抓拍"), snap_pending, pal)) {
+                if (!iq_writable) {
+                    status_message_ = tr("Not connected / read-only", "未连接或只读");
+                } else {
+                    dsp_ring_live_running_ = false;
+                    engine_.dspRingIqSpectrum().clear();
+                    if (!engine_.radio().requestExtIqRead(dsp_ring_iq_pairs_)) {
+                        status_message_ = tr("Request failed (see Spectrum Details)",
+                                             "请求失败（详见频谱详情）");
                     }
                 }
+            }
+            ImGui::SameLine(0, 4);
+            ImGui::BeginDisabled(!dsp_ring_live_running_ && !iq_status.request_pending &&
+                                 !iq_status.stream_active);
+            if (ImGui::Button(tr("Pause", "暂停"))) {
+                dsp_ring_live_running_ = false;
+                (void)engine_.radio().requestExtIqStop();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine(0, 10);
+            if (dsp_ring_live_running_ || iq_status.stream_active) {
+                ImGui::TextColored(pal.good, "%s", tr("Live · 40 kHz", "实时 · 40 kHz"));
+            } else if (snap_pending) {
+                ImGui::TextColored(pal.accent, "%s", tr("Snap · 40 kHz", "抓拍 · 40 kHz"));
             } else {
-                ImGui::TextColored(pal.warn, "%s", tr("Requesting...", "请求中..."));
+                ImGui::TextColored(pal.text_secondary, "%s", tr("Paused", "已暂停"));
             }
-            ImGui::SameLine(0, 6);
-            if (ImGui::Button(tr("Stop", "停止"))) {
-                if (!engine_.radio().requestExtIqStop()) {
-                    status_message_ = tr("Failed to send @IQ,stop.", "发送 @IQ,stop 失败。");
-                }
-            }
-            ImGui::SameLine(0, 8);
             if (!iq_writable) {
+                ImGui::SameLine(0, 8);
                 ImGui::TextColored(pal.warn, "%s", tr("Not connected / read-only", "未连接或只读"));
             } else if (!iq_status.last_error_code.empty()) {
-                if (iq_status.last_error_detail.empty()) {
-                    ImGui::TextColored(pal.danger, "@ERR,%s", iq_status.last_error_code.c_str());
-                } else {
-                    ImGui::TextColored(pal.danger, "@ERR,%s,%s", iq_status.last_error_code.c_str(),
-                                       iq_status.last_error_detail.c_str());
-                }
-            } else if (iq_status.stream_active || iq_status.request_pending) {
-                ImGui::TextColored(pal.accent, "%s",
-                                   iq_status.last_request_stream ? tr("Streaming", "连续采集中")
-                                                                 : tr("Snapshot pending", "快照请求中"));
-            } else if (iq_status.has_summary) {
-                ImGui::TextColored(pal.good, "%s", tr("Complete", "完成"));
-            } else {
-                ImGui::TextColored(pal.text_secondary, "%s", tr("Ready", "就绪"));
-            }
-
-            const dsp::DspRingIqSpectrumSnapshot iq_snap = engine_.dspRingIqSpectrum().snapshot();
-            if (iq_snap.has_meta) {
-                const dsp::DspRingIqMeta& m = iq_snap.meta;
-                ImGui::TextColored(
-                    pal.text_secondary,
-                    "seq=%u tap=%s mode=%s pairs=%d fs=%d center=%d inv=%d | blocks=%llu short=%llu avg_period=%.1fms gap=%.1fms gapRows=%d/%d",
-                    static_cast<unsigned>(m.seq), m.tap.c_str(), m.mode.c_str(), m.pairs,
-                    m.fs_hz, m.center_hz, m.inverted ? 1 : 0,
-                    static_cast<unsigned long long>(iq_status.stats.blocks_completed),
-                    static_cast<unsigned long long>(iq_status.stats.blocks_short),
-                    iq_snap.avg_period_ms, iq_snap.avg_gap_ms, iq_snap.gap_rows, iq_snap.data_rows);
-            } else if (iq_status.has_last_block) {
-                const dsp::DspRingIqMeta& m = iq_status.last_block_meta;
-                ImGui::TextColored(pal.text_secondary,
-                                   "last block seq=%u pairs=%d samples=%d complete=%d",
-                                   static_cast<unsigned>(m.seq), m.pairs,
-                                   iq_status.last_block_samples,
-                                   iq_status.last_block_complete ? 1 : 0);
-            } else {
-                ImGui::TextColored(
-                    pal.text_secondary, "%s",
-                    tr("In-band serial snapshot/burst without audio port (non-WFM, @SIG,off; gaps shown as dark rows).",
-                       "免音频口串口直读（需非 WFM 且 @SIG,off；块间缺口以深色瀑布空行显示）。"));
-            }
-            if (iq_status.has_summary) {
-                const auto& sm = iq_status.last_summary;
-                ImGui::TextColored(
-                    pal.accent,
-                    "@IQ,stream,end ok=%d failed=%d elapsed_ms=%d avg_block_ms=%.1f blocks=%d",
-                    sm.ok, sm.failed, sm.elapsed_ms, sm.avg_block_ms, sm.blocks);
+                ImGui::SameLine(0, 8);
+                ImGui::TextColored(pal.danger, "%s",
+                                   tr("Read failed (see Spectrum Details)",
+                                      "读取失败（详见频谱详情）"));
             }
         }
     }
@@ -4005,6 +3927,10 @@ void DesktopApp::drawSpectrumTab()
     ImGui::SameLine(0, 3);
     if (segmentButton(tr("Scope", "示波器"), scope_view_enabled_, pal)) {
         scope_view_enabled_ = true;
+    }
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button(tr("Spectrum Details", "频谱详情"))) {
+        spectrum_details_open_requested_ = true;
     }
     ImGui::SameLine(0, 8);
     if (!iq_sdr_enabled_ && !dsp_ring_iq_view_) {
@@ -4225,10 +4151,10 @@ void DesktopApp::drawSpectrumTab()
         } else {
             const char* hint =
                 dsp_ring_iq_view_
-                    ? tr("DSP Ring IQ: choose @IQ,read / @IQ,stream and click Start",
-                         "DSP Ring IQ：选择 @IQ,read / @IQ,stream 后点击「开始」")
-                    : tr("Start audio capture to view real-time FFT spectrum",
-                         "点击「开始采集」查看实时音频 FFT 频谱");
+                    ? tr("Tap Live or Snap to start the spectrum",
+                         "点击「实时」或「抓拍」开始频谱")
+                    : tr("Start audio capture to view real-time spectrum",
+                         "点击「开始采集」查看实时频谱");
             const ImVec2 ts = ImGui::CalcTextSize(hint);
             dl->AddText(ImVec2(p0.x + (spec_size.x - ts.x) * 0.5f,
                                p0.y + (spec_size.y - ts.y) * 0.5f),
@@ -4278,23 +4204,38 @@ void DesktopApp::drawSpectrumTab()
                              static_cast<size_t>(spec.waterfall_rows) *
                                  static_cast<size_t>(spec.waterfall_cols);
     if (have_wf) {
-        const int rows = spec.waterfall_rows;
+        const int raw_rows = spec.waterfall_rows;
         const int cols = visible_cols;
+        const bool has_gap_flags =
+            spec.waterfall_gap_flags.size() == static_cast<size_t>(raw_rows);
+        std::vector<int> display_rows;
+        display_rows.reserve(static_cast<size_t>(raw_rows));
+        for (int r = 0; r < raw_rows; ++r) {
+            const bool is_gap =
+                has_gap_flags && spec.waterfall_gap_flags[static_cast<size_t>(r)] != 0;
+            if (is_gap && !iq_show_gap_rows_) {
+                continue;
+            }
+            display_rows.push_back(r);
+        }
+        const int rows = static_cast<int>(display_rows.size());
         const bool dims_changed = wf_tex_cols_ != cols || wf_tex_rows_ != rows;
         const bool scale_changed = std::fabs(eff_wf_lo - wf_tex_lo_db_) > 0.5f ||
                                    std::fabs(eff_wf_hi - wf_tex_hi_db_) > 0.5f;
         const uint64_t now = nowMs();
         const bool frame_changed = wf_tex_frame_ != spec.frames_analyzed;
-        if (dims_changed || scale_changed || (frame_changed && now - wf_tex_last_upload_ms_ >= 30U)) {
+        if (rows > 0 &&
+            (dims_changed || scale_changed || (frame_changed && now - wf_tex_last_upload_ms_ >= 30U))) {
             wf_rgba_scratch_.resize(static_cast<size_t>(rows) * static_cast<size_t>(cols) * 4U);
             const float lo = eff_wf_lo;
             const float hi = eff_wf_hi;
             for (int r = 0; r < rows; ++r) {
-                const size_t src_row = static_cast<size_t>(r) *
+                const int src_idx = display_rows[static_cast<size_t>(r)];
+                const size_t src_row = static_cast<size_t>(src_idx) *
                                        static_cast<size_t>(spec.waterfall_cols);
                 const bool is_gap_row =
-                    spec.waterfall_gap_flags.size() == static_cast<size_t>(rows) &&
-                    spec.waterfall_gap_flags[static_cast<size_t>(r)] != 0;
+                    has_gap_flags &&
+                    spec.waterfall_gap_flags[static_cast<size_t>(src_idx)] != 0;
                 for (int c = 0; c < cols; ++c) {
                     const float db = spec.waterfall_db[src_row + static_cast<size_t>(c)];
                     const ImU32 color =
@@ -4328,7 +4269,7 @@ void DesktopApp::drawSpectrumTab()
             wf_tex_lo_db_ = eff_wf_lo;
             wf_tex_hi_db_ = eff_wf_hi;
         }
-        if (waterfall_texture_ != 0) {
+        if (waterfall_texture_ != 0 && rows > 0) {
             dl->AddImage(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(waterfall_texture_)),
                          ImVec2(w0.x + 1, w0.y + 1),
                          ImVec2(w0.x + wf_size.x - 1, w0.y + wf_size.y - 1),
@@ -4370,8 +4311,8 @@ void DesktopApp::drawSpectrumTab()
     } else {
         const char* hint =
             dsp_ring_iq_view_
-                ? tr("DSP Ring IQ waterfall (block gaps appear as dark rows)",
-                     "DSP Ring IQ 瀑布（块间缺口以深色空行显示）")
+                ? tr("Waterfall standby (tap Live or Snap to start)",
+                     "瀑布图待机（点击「实时」或「抓拍」开始）")
                 : tr("Waterfall standby (click spectrum to set decoder tone marker)",
                      "瀑布图待机（采集后点击可锁定解码音调标尺）");
         const ImVec2 ts = ImGui::CalcTextSize(hint);
@@ -4412,7 +4353,7 @@ void DesktopApp::drawSpectrumTab()
             }
         }
         if (dsp_ring_iq_view_) {
-            // DSP Ring IQ view is read-only; hover readout shows absolute RF frequency.
+            // 机内直采视图为只读；悬停读数显示绝对射频频率。
         } else if (iq_sdr_enabled_) {
             if (clicked || any_drag) {
                 iq_sdr_offset_hz_ = std::clamp(std::round(hz / 10.0f) * 10.0f, -20000.0f, 20000.0f);
@@ -6134,17 +6075,17 @@ void DesktopApp::drawDataPlaneModal()
             const char* tag_zh;
         };
         static const SceneCard kScenes[4] = {
-            {"Single-Cable Digital (I2S / UAC)", "一线数字直连（I2S / UAC）",
-             "USB CDC control + USB audio card direct input.",
-             "一根 USB 线同时走串口控制与数字音频输入。",
-             "USB + UAC", "USB + 数字音频"},
+            {"USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）",
+             "USB CDC control + continuous 48 kHz IQ input.",
+             "一根 USB 线同时走串口控制与 48 kHz 连续 IQ 输入。",
+             "USB + IQ", "USB + 连续 IQ"},
             {"Remote Station (TCP + Net Audio)", "远程接收站（TCP + 网络音频）",
              "XDR-GTK TCP control + HTTP Pull or RTP Push audio.",
              "XDR TCP 远程控台 + HTTP / RTP 伴随网络音频。",
              "TCP + RTP/HTTP", "远程网络"},
             {"Analog + 3.5 mm Cable (DP-666)", "模拟机 + 3.5mm 音频线",
-             "USB/Serial tuner control (no I2S) + sound card Line-In.",
-             "适配 DP-666 等无 I2S 机型，串口控制配 3.5mm 音频线。",
+             "USB/Serial tuner control + sound card Line-In.",
+             "适配 DP-666 等常规机型，串口控制配 3.5mm 音频线。",
              "USB + Line-In", "DP-666 / 模拟机"},
             {"Audio-Only / External Radio", "纯音频 / 外置电台解码",
              "No serial/TCP required; feed any SSB/VHF radio via sound card.",
@@ -6184,7 +6125,7 @@ void DesktopApp::drawDataPlaneModal()
         ImGui::Text("%s", tr("Audio Transport Source", "音频传输通路"));
         const auto audio_snap = engine_.audio().snapshot();
         const auto na_stat = engine_.netAudio().status();
-        if (segmentButton(tr("Local Sound Card / UAC", "本机声卡 / USB UAC"),
+        if (segmentButton(tr("Local Sound Card / USB Audio", "本机声卡 / USB 音频"),
                           net_audio_mode_idx_ == 0, pal)) {
             net_audio_mode_idx_ = 0;
             if (na_stat.running) {
@@ -6296,7 +6237,8 @@ void DesktopApp::drawDataPlaneModal()
             setSignalMode(engine::SignalMode::Audio);
         }
         ImGui::SameLine(0, 6);
-        if (segmentButton("40 kHz IQ (SDR)", signal_mode_ == engine::SignalMode::Iq40k, pal)) {
+        if (segmentButton(tr("Direct IF (40 kHz)", "机内直采（40 kHz）"),
+                          signal_mode_ == engine::SignalMode::Iq40k, pal)) {
             setSignalMode(engine::SignalMode::Iq40k);
         }
         ImGui::SameLine(0, 6);
@@ -6318,25 +6260,15 @@ void DesktopApp::drawDataPlaneModal()
                    "常规已解调音频，适配 FM/AM 广播收听及外接 SSB 电台声卡解码。"));
         } else if (signal_mode_ == engine::SignalMode::Iq40k) {
             if (engine::isDspMemoryIqFormat(radio_.sig_format, radio_.iq_mode, radio_.sig_tap)) {
-                const std::string tap_disp = engine::resolveEffectiveSigTap(
-                    radio_.raw_mode, radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
-                const char* tap_cstr = tap_disp.empty() ? "i2s_mem" : tap_disp.c_str();
-                if (ui_chinese_) {
-                    ImGui::TextColored(
-                        pal.warn,
-                        "USB UAC · DSP 内存 I2S（tap=%s）· draft=%d · 48 kHz 立体声 L=I/R=Q（±24 kHz 轴；无需 @IQ）。",
-                        tap_cstr, radio_.sig_draft ? 1 : 0);
-                } else {
-                    ImGui::TextColored(
-                        pal.warn,
-                        "USB UAC · DSP Memory I2S (tap=%s) · draft=%d · 48 kHz stereo L=I/R=Q (+/-24 kHz axis; no @IQ).",
-                        tap_cstr, radio_.sig_draft ? 1 : 0);
-                }
+                ImGui::TextColored(
+                    pal.warn, "%s",
+                    tr("USB IQ (48 kHz) · Stereo L=I / R=Q (+/-24 kHz).",
+                       "USB 连续 IQ（48 kHz） · 立体声 L=I / R=Q（±24 kHz）。"));
             }
             ImGui::TextColored(
                 pal.accent, "%s",
-                tr("48 kHz stereo complex I/Q (+/-24 kHz waterfall + software USB/LSB/CW/AM/SAM demod).",
-                   "48 kHz 复数 I/Q 流：联动 ±24 kHz 复数瀑布图与正交软解（USB/LSB/CW/AM/SAM）。"));
+                tr("48 kHz continuous IQ · +/-24 kHz waterfall with USB/LSB/CW/AM/SAM demod.",
+                   "48 kHz 连续 IQ · ±24 kHz 瀑布与 USB/LSB/CW/AM/SAM 软解。"));
             static const char* const kIqModes[] = {"USB", "LSB", "CW", "AM", "SAM"};
             ImGui::SetNextItemWidth(100.0f);
             bool changed = ImGui::Combo(tr("Soft Demod", "软解模式"), &iq_sdr_mode_index_, kIqModes, 5);
@@ -6373,6 +6305,163 @@ void DesktopApp::drawDataPlaneModal()
         }
         ImGui::EndPopup();
     }
+}
+
+void DesktopApp::drawSpectrumDetailsModal()
+{
+    const ThemePalette pal = makePalette(ui_light_);
+    if (spectrum_details_open_requested_) {
+        ImGui::OpenPopup("Spectrum Details");
+        spectrum_details_open_requested_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(640.0f * ui_scale_, 0.0f), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Spectrum Details", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+
+    const dsp::DspRingIqSpectrumSnapshot iq_snap =
+        engine_.dspRingIqSpectrum().snapshot();
+    const dsp::DspRingIqStatus iq_status = engine_.radio().dspRingIqStatus();
+    const dsp::SpectrumSnapshot spec =
+        dsp_ring_iq_view_ ? iq_snap.spectrum : engine_.spectrum().snapshot();
+    const bool direct_if = dsp_ring_iq_view_;
+    const bool usb_iq = !direct_if && signal_mode_ == engine::SignalMode::Iq40k;
+    const char* source_txt =
+        direct_if ? tr("Direct IF (40 kHz)", "机内直采（40 kHz）")
+                  : (usb_iq ? tr("USB IQ (48 kHz)", "USB 连续 IQ（48 kHz）")
+                            : tr("Audio input", "音频输入"));
+    ImGui::TextColored(pal.accent, "%s: %s", tr("Source", "频谱来源"), source_txt);
+    ImGui::TextColored(
+        pal.text_secondary, "%s",
+        direct_if
+            ? tr("tap=dsp_ring (control-plane direct read; non-WFM, @SIG,off)",
+                 "tap=dsp_ring（控制面直读；非 WFM，@SIG,off）")
+            : (usb_iq ? tr("USB IQ (48 kHz) · L=I / R=Q",
+                           "USB 连续 IQ（48 kHz）· L=I / R=Q")
+                      : tr("Standard audio spectrum", "标准音频频谱")));
+    ImGui::Separator();
+
+    if (direct_if) {
+        ImGui::TextColored(pal.text_secondary, "%s", tr("Display", "显示"));
+        ImGui::Checkbox(tr("Show gap rows on timeline", "按时间轴显示间隔行"),
+                        &iq_show_gap_rows_);
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("Advanced @IQ controls", "高级 @IQ 控制"));
+        static const char* const kDspIqModes[] = {"@IQ,read", "@IQ,stream"};
+        ImGui::SetNextItemWidth(116.0f);
+        ImGui::Combo("##dsp_iq_mode", &dsp_ring_iq_mode_index_, kDspIqModes, 2);
+        if (dsp_ring_iq_mode_index_ == 0) {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(72.0f);
+            if (ImGui::InputInt("##dsp_iq_pairs", &dsp_ring_iq_pairs_, 0, 0)) {
+                dsp_ring_iq_pairs_ = std::clamp(dsp_ring_iq_pairs_, 1, 128);
+            }
+            ImGui::SameLine(0, 4);
+            ImGui::TextColored(pal.text_secondary, "%s", tr("pairs", "对"));
+        } else {
+            ImGui::SameLine(0, 6);
+            ImGui::SetNextItemWidth(72.0f);
+            if (ImGui::InputInt("##dsp_iq_blocks", &dsp_ring_iq_blocks_, 0, 0)) {
+                dsp_ring_iq_blocks_ = std::clamp(dsp_ring_iq_blocks_, 1, 64);
+            }
+            ImGui::SameLine(0, 4);
+            ImGui::TextColored(pal.text_secondary, "%s", tr("blocks", "块"));
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_secondary, "%s", tr("Diagnostics", "诊断"));
+        const int fs_hz =
+            iq_snap.has_meta && iq_snap.meta.fs_hz > 0
+                ? iq_snap.meta.fs_hz
+                : static_cast<int>(spec.sample_rate);
+        ImGui::Text("tap=%s  mode=%s  pairs=%d  fs=%d  fft=%d  center=%d",
+                    iq_snap.has_meta ? iq_snap.meta.tap.c_str() : "dsp_ring",
+                    iq_snap.has_meta ? iq_snap.meta.mode.c_str() : "-",
+                    iq_snap.has_meta ? iq_snap.meta.pairs : dsp_ring_iq_pairs_,
+                    fs_hz, spec.fft_size,
+                    iq_snap.has_meta ? iq_snap.meta.center_hz : 0);
+        ImGui::Text("%s: %d  %s: %d  %s: %.1f ms",
+                    tr("Data rows", "有效数据行"), iq_snap.data_rows,
+                    tr("Gap rows", "间隔行"), iq_snap.gap_rows,
+                    tr("Block interval", "块间隔"), iq_snap.avg_period_ms);
+        ImGui::Text("%s: %.1f ms  %s: %.1f ms",
+                    tr("Avg gap", "平均间隔"), iq_snap.avg_gap_ms,
+                    tr("Last gap", "上次间隔"), iq_snap.last_gap_ms);
+        ImGui::Text("%s: %llu  %s: %llu  %s: %llu  %s: %llu",
+                    tr("Total blocks", "总块数"),
+                    static_cast<unsigned long long>(iq_snap.blocks_analyzed),
+                    tr("Completed blocks", "完成块"),
+                    static_cast<unsigned long long>(iq_status.stats.blocks_completed),
+                    tr("Short blocks", "短块"),
+                    static_cast<unsigned long long>(iq_status.stats.blocks_short),
+                    tr("Skipped", "跳过块"),
+                    static_cast<unsigned long long>(iq_snap.blocks_skipped));
+        if (!iq_status.last_error_code.empty()) {
+            ImGui::TextColored(pal.danger, "@ERR,%s%s%s",
+                               iq_status.last_error_code.c_str(),
+                               iq_status.last_error_detail.empty() ? "" : ",",
+                               iq_status.last_error_detail.c_str());
+        }
+        if (iq_status.has_summary) {
+            const auto& sm = iq_status.last_summary;
+            ImGui::TextColored(
+                pal.accent,
+                "@IQ,stream,end ok=%d failed=%d elapsed_ms=%d avg_block_ms=%.1f blocks=%d",
+                sm.ok, sm.failed, sm.elapsed_ms, sm.avg_block_ms, sm.blocks);
+        }
+    } else if (usb_iq) {
+        const bool dsp_memory_iq = engine::isDspMemoryIqFormat(
+            radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
+        const std::string eff_tap = engine::resolveEffectiveSigTap(
+            radio_.raw_mode, radio_.sig_format, radio_.iq_mode, radio_.sig_tap);
+        const std::string tap_disp =
+            !eff_tap.empty() ? eff_tap : (dsp_memory_iq ? "i2s_mem" : "uac");
+        const int fs_hz =
+            spec.sample_rate > 0.0 ? static_cast<int>(spec.sample_rate) : 48000;
+        ImGui::Text("%s: tap=%s  draft=%d  fs=%d  fft=%d",
+                    tr("Diagnostics", "诊断"), tap_disp.c_str(),
+                    radio_.sig_draft ? 1 : 0, fs_hz, spec.fft_size);
+        const auto audio_snap = engine_.audio().snapshot();
+        ImGui::Text("%s: %s", tr("Input device", "输入设备"),
+                    audio_snap.input_name.empty() ? tr("(none)", "（未选择）")
+                                                  : audio_snap.input_name.c_str());
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_secondary, "%s",
+                           tr("Advanced @SIG routing", "高级 @SIG 路由"));
+        const bool can_req_mem = engine::canRequestDspMemoryIq(radio_);
+        const bool can_send_off =
+            radio_.connected && radio_.session_ready &&
+            radio_.auth_role != engine::AuthRole::Guest &&
+            radio_.protocol_mode == protocol::ProtocolMode::Extended;
+        if (dsp_memory_iq || radio_.raw_mode == protocol::RawMode::IQ) {
+            ImGui::BeginDisabled(!can_send_off);
+            if (ImGui::SmallButton("@SIG,off")) {
+                (void)engine_.radio().enterSigOff();
+            }
+            ImGui::EndDisabled();
+        } else {
+            ImGui::BeginDisabled(!can_req_mem);
+            if (ImGui::SmallButton("@SIG,iq,mem")) {
+                const std::optional<int> bw =
+                    radio_.cap_sig_bw_options.empty()
+                        ? std::nullopt
+                        : std::optional<int>(radio_.cap_sig_bw_options.back());
+                (void)engine_.radio().enterSigIq("mem", bw);
+            }
+            ImGui::EndDisabled();
+        }
+    } else {
+        ImGui::Text("%s: %d  %s: %.0f Hz", tr("FFT size", "FFT 点数"), spec.fft_size,
+                    tr("Sample rate", "采样率"), static_cast<double>(spec.sample_rate));
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (primaryButton(tr("Close", "关闭"), pal, ImVec2(100.0f, 0.0f))) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void DesktopApp::drawAboutModal()
@@ -6550,6 +6639,7 @@ void DesktopApp::drawUi()
     ImGui::End();
     drawServerManagerModal();
     drawDataPlaneModal();
+    drawSpectrumDetailsModal();
     drawAboutModal();
 }
 

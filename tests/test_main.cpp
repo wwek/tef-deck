@@ -5746,14 +5746,14 @@ void testDspMemoryIqUacPipeline()
           "isDspMemoryIqFormat detects @SIG,iq,mem complex IQ");
     check(engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
                                            engine::SignalMode::Iq40k, true, false) ==
-                  "USB UAC · IQ (DSP Memory I2S)" &&
+                  "USB IQ (48 kHz)" &&
               engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
                                                engine::SignalMode::Iq40k, true, true)
-                      .find("DSP 内存 I2S") != std::string::npos &&
+                      .find("USB 连续 IQ（48 kHz）") != std::string::npos &&
               engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
                                                engine::SignalMode::Iq40k, false, false) ==
-                  "USB UAC · 40 kHz IQ",
-          "formatDataPlaneSlotLabel renders USB UAC · IQ (DSP Memory I2S) and draft label");
+                  "USB IQ (48 kHz)",
+          "formatDataPlaneSlotLabel renders product copy for USB IQ (48 kHz)");
 
     // 3. STM32 @SIG,iq,mem echo auto-routes to Iq40k without any @IQ command.
     {
@@ -7045,10 +7045,10 @@ void testDualPlaneSignalRoutingAndPresets()
         ctx.iq_bandwidth_hz = 2700.0;
         const auto adv = SignalRoutingAdvisor::evaluate(ctx);
         check(adv.severity == HintSeverity::None &&
-                  adv.flow_chain_en.find("40 kHz IQ") != std::string::npos &&
+                  adv.flow_chain_en.find("Direct IF (40 kHz)") != std::string::npos &&
                   adv.flow_chain_en.find("USB 2.7k") != std::string::npos &&
                   adv.flow_chain_en.find("FT8") != std::string::npos,
-              "Case 1 (USB UAC + 40 kHz IQ + FT8) emits flow chain and stays quiet");
+              "Case 1 (USB IQ + FT8) emits flow chain and stays quiet");
     }
 
     // Case 2: Remote XDR TCP + RTP Push + Audio + APRS -> clean match, hint hidden.
@@ -7100,7 +7100,7 @@ void testDualPlaneSignalRoutingAndPresets()
         check(adv.severity == HintSeverity::Warning &&
                   adv.hint_key == "ssb_decoder_on_am_fm" &&
                   adv.action == HintAction::SwitchToIq40k &&
-                  adv.hint_zh.find("40 kHz IQ") != std::string::npos,
+                  adv.hint_zh.find("机内直采（40 kHz）") != std::string::npos,
               "Case 4 (Audio mode + TEF6686 AM + FT8) shows amber hint with SwitchToIq40k action");
     }
 

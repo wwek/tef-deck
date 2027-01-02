@@ -95,10 +95,18 @@ enum LaunchConfig {
         }
     }
 
-    static var openSettings: Bool {
-        guard let v = value("-ui-settings")?.lowercased() else { return false }
+    private static func flag(_ name: String) -> Bool {
+        guard let v = value(name)?.lowercased() else { return false }
         return v != "0" && v != "false"
     }
+
+    static var openSettings: Bool { flag("-ui-settings") }
+
+    // 自动化截图与离线核验：禁用启动自动连接，避免误连真实主机
+    static var noAutoConnect: Bool { flag("-ui-no-autoconnect") }
+
+    // 自动化截图：启动后直接展开「频谱详情」弹窗
+    static var openIqDetails: Bool { flag("-ui-iq-details") }
 
     static var autoIq: Bool {
         let v = value("-ui-iq-auto")?.lowercased() ?? ""

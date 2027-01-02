@@ -71,7 +71,7 @@ const char* dataPlaneLabelEn(DataPlane plane)
 {
     switch (plane) {
     case DataPlane::UsbUac:
-        return "USB UAC";
+        return "USB Audio";
     case DataPlane::LocalSoundCard:
         return "Sound Card";
     case DataPlane::HttpPull:
@@ -88,7 +88,7 @@ const char* dataPlaneLabelZh(DataPlane plane)
 {
     switch (plane) {
     case DataPlane::UsbUac:
-        return "USB UAC";
+        return "USB Audio";
     case DataPlane::LocalSoundCard:
         return "声卡音频";
     case DataPlane::HttpPull:
@@ -155,7 +155,7 @@ const char* signalModeDisplayEn(SignalMode mode)
     case SignalMode::Audio:
         return "Audio";
     case SignalMode::Iq40k:
-        return "40 kHz IQ";
+        return "Direct IF (40 kHz)";
     case SignalMode::DiscIf:
         return "Disc / IF";
     default:
@@ -169,7 +169,7 @@ const char* signalModeDisplayZh(SignalMode mode)
     case SignalMode::Audio:
         return "标准音频";
     case SignalMode::Iq40k:
-        return "40 kHz IQ";
+        return "机内直采（40 kHz）";
     case SignalMode::DiscIf:
         return "Disc / IF";
     default:
@@ -248,11 +248,11 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         const std::string iq_stage = std::string(dsp::iqDemodModeName(ctx.iq_demod_mode)) + " " +
                                      formatIqBwShort(ctx.iq_bandwidth_hz);
         if (has_decoder) {
-            out.flow_chain_en = "40 kHz IQ -> " + iq_stage + " -> " + dec_name;
-            out.flow_chain_zh = "40 kHz IQ -> " + iq_stage + " -> " + dec_name;
+            out.flow_chain_en = "Direct IF (40 kHz) -> " + iq_stage + " -> " + dec_name;
+            out.flow_chain_zh = "机内直采（40 kHz） -> " + iq_stage + " -> " + dec_name;
         } else {
-            out.flow_chain_en = "40 kHz IQ -> " + iq_stage + " -> Monitor";
-            out.flow_chain_zh = "40 kHz IQ -> " + iq_stage + " -> 监听";
+            out.flow_chain_en = "Direct IF (40 kHz) -> " + iq_stage + " -> Monitor";
+            out.flow_chain_zh = "机内直采（40 kHz） -> " + iq_stage + " -> 监听";
         }
     } else if (ctx.signal_mode == SignalMode::DiscIf) {
         if (has_decoder) {
@@ -282,9 +282,9 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = has_decoder ? HintSeverity::Warning : HintSeverity::Info;
         out.hint_key = "no_i2s_audio";
         out.hint_en =
-            "Firmware reports no digital I2S audio (e.g. DP-666). Connect a 3.5 mm audio cable and select sound card input for waterfall, recording, or decoding.";
+            "Firmware reports no digital audio input (e.g. DP-666). Connect a 3.5 mm audio cable and select sound card input for waterfall, recording, or decoding.";
         out.hint_zh =
-            "当前固件无数字 I2S 音频（如 DP-666）；如需瀑布图、录音或解码，请接 3.5mm 音频线并选择声卡输入。";
+            "当前固件无数字音频输入（如 DP-666）；如需瀑布图、录音或解码，请接 3.5mm 音频线并选择声卡输入。";
         out.action = HintAction::OpenDataPlane;
         out.action_label_en = "Select Audio";
         out.action_label_zh = "选择声卡输入";
@@ -315,15 +315,15 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Warning;
         out.hint_key = "drm_needs_if_or_iq";
         out.hint_en =
-            "DRM30 requires 12 kHz IF (Disc / IF) or 40 kHz IQ stereo input; standard demodulated audio cannot decode OFDM.";
+            "DRM30 requires 12 kHz IF (Disc / IF) or Direct IF (40 kHz) input; standard demodulated audio cannot decode OFDM.";
         out.hint_zh =
-            "DRM30 需要 12 kHz 中频（Disc / IF）或 40 kHz IQ 输入，标准已解调音频无法解调 OFDM。";
+            "DRM30 需要 12 kHz 中频（Disc / IF）或机内直采（40 kHz）输入，标准已解调音频无法解调 OFDM。";
         // Only recommend 40 kHz complex IQ when firmware explicitly advertises complex IQ;
         // real 12 kHz Low-IF (lowif12) belongs in Disc / IF passthrough.
         if (ctx.cap_iq_complex_supported) {
             out.action = HintAction::SwitchToIq40k;
-            out.action_label_en = "Switch to 40 kHz IQ";
-            out.action_label_zh = "切到 40 kHz IQ";
+            out.action_label_en = "Switch to Direct IF (40 kHz)";
+            out.action_label_zh = "切到机内直采（40 kHz）";
         } else {
             out.action = HintAction::SwitchToDiscIf;
             out.action_label_en = "Switch to Disc / IF";
@@ -342,12 +342,12 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Warning;
         out.hint_key = "ssb_decoder_on_am_fm";
         out.hint_en =
-            "Needs USB single-sideband audio or 40 kHz IQ; ignore if your sound card is fed by an external SSB radio.";
+            "Needs USB single-sideband audio or Direct IF (40 kHz); ignore if your sound card is fed by an external SSB radio.";
         out.hint_zh =
-            "需要 USB 单边带音频或 40 kHz IQ；若声卡接外置 SSB 电台请忽略。";
+            "需要 USB 单边带音频或机内直采（40 kHz）；若声卡接外置 SSB 电台请忽略。";
         out.action = HintAction::SwitchToIq40k;
-        out.action_label_en = "Switch to 40 kHz IQ";
-        out.action_label_zh = "切到 40 kHz IQ";
+        out.action_label_en = "Switch to Direct IF (40 kHz)";
+        out.action_label_zh = "切到机内直采（40 kHz）";
         return out;
     }
 
@@ -358,9 +358,9 @@ RoutingAdvice SignalRoutingAdvisor::evaluate(const RoutingContext& ctx)
         out.severity = HintSeverity::Info;
         out.hint_key = "disc_if_with_af_decoder";
         out.hint_en =
-            "Signal mode is Disc / IF passthrough; standard decoders usually expect demodulated Audio or 40 kHz IQ.";
+            "Signal mode is Disc / IF passthrough; standard decoders usually expect demodulated Audio or Direct IF (40 kHz).";
         out.hint_zh =
-            "当前为 Disc / IF 宽带直通形态，常规数字解码器通常需要标准音频或 40 kHz IQ 软解。";
+            "当前为 Disc / IF 宽带直通形态，常规数字解码器通常需要标准音频或机内直采（40 kHz）软解。";
         out.action = HintAction::SwitchToAudio;
         out.action_label_en = "Switch to Audio";
         out.action_label_zh = "切回标准音频";
@@ -592,13 +592,13 @@ std::string formatDataPlaneSlotLabel(DataPlane plane, SignalMode mode,
 {
     const std::string mode_lbl =
         chinese ? signalModeDisplayZh(mode) : signalModeDisplayEn(mode);
+    (void)dsp_memory_iq;
     switch (plane) {
     case DataPlane::UsbUac:
-        if (mode == SignalMode::Iq40k && dsp_memory_iq) {
-            return chinese ? "USB UAC · IQ (DSP 内存 I2S)"
-                           : "USB UAC · IQ (DSP Memory I2S)";
+        if (mode == SignalMode::Iq40k) {
+            return chinese ? "USB 连续 IQ（48 kHz）" : "USB IQ (48 kHz)";
         }
-        return "USB UAC · " + mode_lbl;
+        return (chinese ? "USB 音频 · " : "USB Audio · ") + mode_lbl;
     case DataPlane::HttpPull:
         return (chinese ? "HTTP 网络音频 · " : "HTTP Audio · ") + mode_lbl;
     case DataPlane::RtpPush:

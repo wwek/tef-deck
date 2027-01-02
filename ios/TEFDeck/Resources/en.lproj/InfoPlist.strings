@@ -1,2 +1,2 @@
 /* TEFDeck iOS InfoPlist {lang} */
-"NSLocalNetworkUsageDescription" = "TEFDeck needs local network access to connect to TEF6686 radio hosts for XDR tuning control, band scan, DSP Ring IQ spectrum readout and network audio playback.";
+"NSLocalNetworkUsageDescription" = "TEFDeck needs local network access to connect to TEF6686 radio hosts for XDR tuning control, band scan, spectrum readout and network audio playback.";

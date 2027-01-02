@@ -1,2 +1,2 @@
 /* TEFDeck iOS InfoPlist {lang} */
-"NSLocalNetworkUsageDescription" = "TEFDeck은 XDR 튜닝 제어, 밴드 스캔, DSP Ring IQ 스펙트럼 판독 및 네트워크 오디오 재생을 위해 TEF6686 라디오 호스트에 연결할 로컬 네트워크 접근 권한이 필요합니다.";
+"NSLocalNetworkUsageDescription" = "TEFDeck은 XDR 튜닝 제어, 밴드 스캔, 스펙트럼 판독 및 네트워크 오디오 재생을 위해 TEF6686 라디오 호스트에 연결할 로컬 네트워크 접근 권한이 필요합니다.";

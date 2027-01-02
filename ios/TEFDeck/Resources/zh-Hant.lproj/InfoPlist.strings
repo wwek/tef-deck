@@ -1,2 +1,2 @@
 /* TEFDeck iOS InfoPlist {lang} */
-"NSLocalNetworkUsageDescription" = "TEFDeck 需要存取區域網路以連線 TEF6686 收音機主機，進行 XDR 調諧控制、掃頻、DSP Ring IQ 頻譜讀取以及網路音訊串流播放。";
+"NSLocalNetworkUsageDescription" = "TEFDeck 需要存取區域網路以連線 TEF6686 收音機主機，進行 XDR 調諧控制、掃頻、頻譜讀取以及網路音訊串流播放。";

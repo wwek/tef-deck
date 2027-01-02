@@ -108,16 +108,15 @@ enum IqStatusPresenter {
         return detail
     }
 
-    static func text(_ vm: RadioViewModel, _ loc: LocalizationManager) -> String {
-        if vm.iqLiveRunning { return loc.t("iq_status_live") }
-        if vm.iqStreamActive { return loc.t("iq_status_streaming") }
-        if vm.iqPendingActive { return loc.t("iq_status_pending") }
-        return loc.t("iq_status_idle")
+    static func badge(_ vm: RadioViewModel, _ loc: LocalizationManager) -> String {
+        if vm.iqLiveRunning || vm.iqStreamActive { return loc.t("iq_status_live_badge") }
+        if vm.iqPendingActive || vm.iqSnapshotActive { return loc.t("iq_status_snap_badge") }
+        return loc.t("iq_status_paused_badge")
     }
 
     static func color(_ vm: RadioViewModel) -> Color {
         if vm.iqLiveRunning || vm.iqStreamActive { return Theme.green }
-        if vm.iqPendingActive { return Theme.amber }
+        if vm.iqPendingActive || vm.iqSnapshotActive { return Theme.accent }
         return Theme.muted
     }
 
@@ -143,7 +142,7 @@ struct IqTunePreviewBadge: View {
     }
 }
 
-// MARK: - IQ 频谱绘制（自适应噪底 + 固定 SNR 色带 + 通带阴影 + 中心红线）
+// MARK: - 频谱绘制（自适应噪底 + 固定 SNR 色带 + 通带阴影 + 中心红线）
 
 struct IqSpectrumCanvas: View {
     let spec: DspSpectrum
@@ -389,8 +388,9 @@ struct IqInlineContent: View {
                     .iqTuneGesture(metrics: metrics)
                     .frame(height: 132)
 
-                iqStatusLine
+                iqStatusLine(metrics: metrics)
             } else {
+                iqStatusLine(metrics: metrics)
                 emptyPlaceholder
             }
         }
@@ -428,14 +428,21 @@ struct IqInlineContent: View {
         }
     }
 
-    private var iqStatusLine: some View {
-        HStack(spacing: 5) {
+    private func iqStatusLine(metrics: IqPlotMetrics) -> some View {
+        let halfKhz = metrics.halfHz / 1000.0
+        return HStack(spacing: 5) {
             Circle()
                 .fill(IqStatusPresenter.color(vm))
                 .frame(width: 5, height: 5)
-            Text(IqStatusPresenter.text(vm, loc))
+            Text(IqStatusPresenter.badge(vm, loc))
                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
                 .foregroundStyle(IqStatusPresenter.color(vm))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(verbatim: "· " + loc.f("iq_span_fmt", halfKhz))
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
             if vm.snap.dspSpec.hasFrame {
                 Text(verbatim: "· " + loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
@@ -493,7 +500,7 @@ struct IqInlineContent: View {
     }
 }
 
-// MARK: - 全屏 IQ 频谱与瀑布
+// MARK: - 全屏频谱与瀑布
 
 struct IqFullscreenView: View {
     @EnvironmentObject var vm: RadioViewModel
@@ -512,7 +519,7 @@ struct IqFullscreenView: View {
                 VStack(spacing: 8) {
                     header
                     toolbar
-                    iqDataBar
+                    iqDataBar(metrics: metrics)
                     if vm.snap.dspSpec.hasFrame {
                         IqSpectrumCanvas(spec: vm.snap.dspSpec, metrics: metrics)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3))
@@ -526,13 +533,6 @@ struct IqFullscreenView: View {
                         IqWaterfallPanel(metrics: metrics)
                             .iqTuneGesture(metrics: metrics)
                             .frame(maxHeight: .infinity)
-
-                        Text(loc.t(vm.iqShowGapRows ? "iq_gap_note" : "iq_gap_note_compact"))
-                            .font(.system(size: 9.5, design: .rounded))
-                            .foregroundStyle(Theme.muted)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         emptyState
                     }
@@ -583,53 +583,50 @@ struct IqFullscreenView: View {
 
     private var toolbar: some View {
         HStack(spacing: 5) {
-            CompactActionButton(title: vm.iqLiveRunning ? loc.t("iq_stop") : loc.t("iq_live_short"),
-                                icon: vm.iqLiveRunning ? "stop.fill" : "play.fill",
-                                tint: vm.iqLiveRunning ? Theme.red : Theme.green,
-                                active: vm.iqLiveRunning,
-                                enabled: vm.snap.canControl) {
-                if vm.iqLiveRunning {
-                    vm.stopIqLiveAndRelease()
-                } else {
-                    vm.startIqLive()
-                }
+            CompactActionButton(title: loc.t("iq_live_short"), icon: "play.fill",
+                                tint: Theme.green, active: vm.iqLiveRunning,
+                                enabled: vm.snap.canControl && !vm.iqLiveRunning) {
+                vm.startIqLive()
             }
             CompactActionButton(title: loc.t("iq_snapshot"), icon: "camera", tint: Theme.accent,
                                 enabled: vm.snap.canControl && !vm.iqLiveRunning) {
                 vm.requestIqRead()
             }
-            CompactActionButton(title: loc.t("param_options"), icon: "slider.horizontal.3", tint: Theme.textPrimary) {
+            CompactActionButton(title: loc.t("iq_pause"), icon: "pause.fill", tint: Theme.amber,
+                                enabled: vm.iqLiveRunning || vm.iqPendingActive || vm.iqStreamActive) {
+                vm.stopIqLiveAndRelease()
+            }
+            CompactIconButton(icon: "slider.horizontal.3", tint: Theme.textPrimary) {
                 showIqDetails = true
             }
+            .accessibilityLabel(loc.t("a11y_iq_params"))
             Spacer(minLength: 0)
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(IqStatusPresenter.color(vm))
-                    .frame(width: 6, height: 6)
-                Text(IqStatusPresenter.text(vm, loc))
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(IqStatusPresenter.color(vm))
-            }
         }
     }
 
-    private var iqDataBar: some View {
-        HStack(spacing: 6) {
+    private func iqDataBar(metrics: IqPlotMetrics) -> some View {
+        let halfKhz = metrics.halfHz / 1000.0
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(IqStatusPresenter.color(vm))
+                .frame(width: 6, height: 6)
+            Text(IqStatusPresenter.badge(vm, loc))
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(IqStatusPresenter.color(vm))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(verbatim: "· " + loc.f("iq_span_fmt", halfKhz))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+            Spacer(minLength: 0)
             if vm.snap.dspSpec.hasFrame {
                 Text(loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.amber)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
-            Spacer(minLength: 0)
-            Text(loc.f("iq_data_bar_fmt", IqStatusPresenter.ringTap(vm),
-                       vm.snap.dspSpec.avgPeriodMs,
-                       vm.snap.dspSpec.avgGapMs,
-                       vm.snap.dspSpec.blocksAnalyzed))
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(Theme.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
@@ -1355,7 +1352,7 @@ struct ScanSettingsSheet: View {
     }
 }
 
-// MARK: - DSP Ring IQ 详情弹窗
+// MARK: - 频谱详情弹窗
 
 struct IqDetailsSheet: View {
     @EnvironmentObject var vm: RadioViewModel
@@ -1385,7 +1382,12 @@ struct IqDetailsSheet: View {
 
                     VStack(spacing: 8) {
                         HStack(spacing: 12) {
+                            statItem(loc.t("iq_details_source"), loc.t("iq_source_direct_if"))
                             statItem(loc.t("iq_stat_tap"), IqStatusPresenter.ringTap(vm))
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_fft"),
+                                     loc.f("iq_stat_fft_fmt", vm.snap.dspSpec.fftSize))
                             statItem(loc.t("iq_stat_pairs"),
                                      loc.f("iq_stat_pairs_fmt",
                                            vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))
@@ -1399,6 +1401,10 @@ struct IqDetailsSheet: View {
                         HStack(spacing: 12) {
                             statItem(loc.t("iq_stat_gap_avg"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgGapMs))
                             statItem(loc.t("iq_stat_gap_last"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.lastGapMs))
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_data_rows"), "\(vm.snap.dspSpec.dataRows)")
+                            statItem(loc.t("iq_stat_total_blocks"), "\(vm.snap.dspSpec.blocksAnalyzed)")
                         }
                         HStack(spacing: 12) {
                             statItem(loc.t("iq_stat_blocks"), "\(vm.snap.dsp.stats.blocksCompleted)")

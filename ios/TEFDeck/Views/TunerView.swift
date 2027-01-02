@@ -65,6 +65,7 @@ struct TunerView: View {
         }
         .onAppear {
             if LaunchConfig.openSettings { showSettings = true }
+            if LaunchConfig.openIqDetails { showIqDetails = true }
             if let full = LaunchConfig.initialFullscreen {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     if full == "iq" {
@@ -205,7 +206,7 @@ struct TunerView: View {
         .card(padding: 10, radius: 16)
     }
 
-    // MARK: - 首页原位主视窗卡片（IQ 频谱 / 扫频 / 仪表）
+    // MARK: - 首页原位主视窗卡片（频谱 / 扫频 / 仪表）
 
     private var mainViewportCard: some View {
         VStack(spacing: 6) {
@@ -223,65 +224,81 @@ struct TunerView: View {
     }
 
     private var viewportToolbar: some View {
-        HStack(spacing: 4) {
-            CompactSegmented(items: HomePanel.allCases.map { loc.t($0.titleKey) },
-                             selected: loc.t(vm.homePanel.titleKey),
-                             tint: Theme.accent) { title in
-                if let panel = HomePanel.allCases.first(where: { loc.t($0.titleKey) == title }) {
-                    vm.setHomePanel(panel)
+        VStack(spacing: 5) {
+            // 第一行：首页视图切换 Tab + 详情/全屏图标，保证多语言下 Tab 文案完整显示
+            HStack(spacing: 4) {
+                CompactSegmented(items: HomePanel.allCases.map { loc.t($0.titleKey) },
+                                 selected: loc.t(vm.homePanel.titleKey),
+                                 tint: Theme.accent) { title in
+                    if let panel = HomePanel.allCases.first(where: { loc.t($0.titleKey) == title }) {
+                        vm.setHomePanel(panel)
+                    }
+                }
+                Spacer(minLength: 2)
+                switch vm.homePanel {
+                case .iq:
+                    CompactIconButton(icon: "slider.horizontal.3") {
+                        showIqDetails = true
+                    }
+                    .accessibilityLabel(loc.t("a11y_iq_params"))
+                    CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
+                        showIqFullscreen = true
+                    }
+                    .accessibilityLabel(loc.t("a11y_fullscreen"))
+                case .sweep:
+                    CompactIconButton(icon: "slider.horizontal.3") {
+                        showScanSettings = true
+                    }
+                    .accessibilityLabel(loc.t("scan_settings_title"))
+                    CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
+                        showSweepFullscreen = true
+                    }
+                    .accessibilityLabel(loc.t("a11y_fullscreen"))
+                case .meter:
+                    Text(loc.t("meter_title_short"))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
                 }
             }
-            Spacer(minLength: 2)
+            // 第二行：当前视窗的主要操作按钮（实时 / 抓拍 / 暂停 或 开始扫频）
             switch vm.homePanel {
             case .iq:
-                CompactActionButton(title: vm.iqLiveRunning ? loc.t("iq_stop") : loc.t("iq_live_short"),
-                                    icon: vm.iqLiveRunning ? "stop.fill" : "play.fill",
-                                    tint: vm.iqLiveRunning ? Theme.red : Theme.green,
-                                    active: vm.iqLiveRunning,
-                                    enabled: vm.snap.canControl) {
-                    if vm.iqLiveRunning {
-                        vm.stopIqLiveAndRelease()
-                    } else {
+                HStack(spacing: 5) {
+                    CompactActionButton(title: loc.t("iq_live_short"), icon: "play.fill",
+                                        tint: Theme.green, active: vm.iqLiveRunning,
+                                        enabled: vm.snap.canControl && !vm.iqLiveRunning) {
                         vm.startIqLive()
                     }
+                    CompactActionButton(title: loc.t("iq_snapshot"), icon: "camera",
+                                        tint: Theme.accent,
+                                        enabled: vm.snap.canControl && !vm.iqLiveRunning) {
+                        vm.requestIqRead()
+                    }
+                    .accessibilityLabel(loc.t("a11y_iq_snapshot"))
+                    CompactActionButton(title: loc.t("iq_pause"), icon: "pause.fill",
+                                        tint: Theme.amber,
+                                        enabled: vm.iqLiveRunning || vm.iqPendingActive || vm.iqStreamActive) {
+                        vm.stopIqLiveAndRelease()
+                    }
+                    Spacer(minLength: 0)
                 }
-                CompactIconButton(icon: "camera", tint: Theme.accent,
-                                  enabled: vm.snap.canControl && !vm.iqLiveRunning) {
-                    vm.requestIqRead()
-                }
-                .accessibilityLabel(loc.t("a11y_iq_snapshot"))
-                CompactIconButton(icon: "slider.horizontal.3") {
-                    showIqDetails = true
-                }
-                .accessibilityLabel(loc.t("a11y_iq_params"))
-                CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
-                    showIqFullscreen = true
-                }
-                .accessibilityLabel(loc.t("a11y_fullscreen"))
             case .sweep:
-                if vm.snap.scan.active {
-                    CompactActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
-                        vm.stopScan()
+                HStack(spacing: 5) {
+                    if vm.snap.scan.active {
+                        CompactActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
+                            vm.stopScan()
+                        }
+                    } else {
+                        CompactActionButton(title: loc.t("home_panel_sweep"), icon: "play.fill", tint: Theme.accent,
+                                            enabled: vm.snap.canControl) {
+                            vm.startScan()
+                        }
                     }
-                } else {
-                    CompactActionButton(title: loc.t("home_panel_sweep"), icon: "play.fill", tint: Theme.accent,
-                                        enabled: vm.snap.canControl) {
-                        vm.startScan()
-                    }
+                    Spacer(minLength: 0)
                 }
-                CompactIconButton(icon: "slider.horizontal.3") {
-                    showScanSettings = true
-                }
-                .accessibilityLabel(loc.t("scan_settings_title"))
-                CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
-                    showSweepFullscreen = true
-                }
-                .accessibilityLabel(loc.t("a11y_fullscreen"))
             case .meter:
-                Text(loc.t("meter_title_short"))
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
+                EmptyView()
             }
         }
     }

@@ -77,7 +77,7 @@ struct IosSession {
     IosSession()
     {
         tefdeck::dsp::DspRingIqSpectrumConfig cfg;
-        cfg.waterfall_rows = 216;
+        cfg.waterfall_rows = 512;
         cfg.min_db = -110.0f;
         cfg.max_db = 0.0f;
         iq_spectrum.configure(cfg);

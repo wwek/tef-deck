@@ -213,3 +213,10 @@
 "about_bundle" = "App ID";
 "about_network_mode" = "網路模式";
 "about_network_only" = "純網路（XDR TCP / HTTP 音訊）";
+"iq_live_start" = "即時瀑布";
+"iq_live_running" = "即時中";
+"iq_snapshot" = "單次快照";
+"iq_status_live" = "即時";
+"iq_show_gap_rows" = "依時間軸顯示 gap 列";
+"iq_show_gap_rows_detail" = "預設關閉：緊湊連續堆疊真實資料列；開啟後依時間軸插入 gap 列。";
+"iq_gap_note_compact" = "緊湊瀑布僅連續堆疊真實 IQ 資料列；gap 週期與區塊率見上方狀態列，不將不連續區塊拼接為連續取樣";

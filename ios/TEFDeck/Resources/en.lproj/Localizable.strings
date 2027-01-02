@@ -213,3 +213,10 @@
 "about_bundle" = "App ID";
 "about_network_mode" = "Network mode";
 "about_network_only" = "Network-only (XDR TCP / HTTP audio)";
+"iq_live_start" = "Live";
+"iq_live_running" = "Live On";
+"iq_snapshot" = "Snapshot";
+"iq_status_live" = "Live";
+"iq_show_gap_rows" = "Show gap rows on timeline";
+"iq_show_gap_rows_detail" = "Off by default: stacks real data rows compactly; enable to insert gap rows on the timeline.";
+"iq_gap_note_compact" = "Compact waterfall stacks real IQ rows only; gap timing stays in the status bar and discontinuous blocks are never stitched";

@@ -213,3 +213,10 @@
 "about_bundle" = "App ID";
 "about_network_mode" = "네트워크 모드";
 "about_network_only" = "순수 네트워크(XDR TCP / HTTP 오디오)";
+"iq_live_start" = "실시간";
+"iq_live_running" = "실시간 중";
+"iq_snapshot" = "단일 스냅샷";
+"iq_status_live" = "실시간";
+"iq_show_gap_rows" = "시간축에 gap 행 표시";
+"iq_show_gap_rows_detail" = "기본 꺼짐: 실제 데이터 행을 연속 표시. 켜면 시간축에 gap 행 삽입.";
+"iq_gap_note_compact" = "컴팩트 워터폴은 실제 IQ 데이터 행만 연속 표시합니다. gap 주기와 블록률은 상단 상태 표시줄에 표시하며 불연속 블록을 합치지 않습니다";

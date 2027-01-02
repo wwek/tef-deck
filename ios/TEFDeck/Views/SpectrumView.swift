@@ -51,8 +51,17 @@ struct SpectrumView: View {
         }
         .sheet(isPresented: $showIqDetails) {
             IqDetailsSheet()
-                .presentationDetents([.height(460)])
+                .presentationDetents([.height(520)])
                 .presentationDragIndicator(.visible)
+        }
+        .onAppear {
+            vm.setIqPageVisible(mode == 1)
+        }
+        .onDisappear {
+            vm.setIqPageVisible(false)
+        }
+        .onChange(of: mode) { newMode in
+            vm.setIqPageVisible(newMode == 1)
         }
     }
 
@@ -328,29 +337,38 @@ struct SpectrumView: View {
     }
 
     private var iqStatusText: String {
-        if vm.snap.dsp.streamActive { return loc.t("iq_status_streaming") }
-        if vm.snap.dsp.requestPending { return loc.t("iq_status_pending") }
+        if vm.iqLiveRunning { return loc.t("iq_status_live") }
+        if vm.iqStreamActive { return loc.t("iq_status_streaming") }
+        if vm.iqPendingActive { return loc.t("iq_status_pending") }
         return loc.t("iq_status_idle")
     }
 
     private var iqStatusColor: Color {
-        if vm.snap.dsp.streamActive { return Theme.green }
-        if vm.snap.dsp.requestPending { return Theme.amber }
+        if vm.iqLiveRunning || vm.iqStreamActive { return Theme.green }
+        if vm.iqPendingActive { return Theme.amber }
         return Theme.muted
     }
 
     private var iqSection: some View {
         VStack(spacing: 8) {
-            // 单行工具条：读取 / 流式 / 停止 / 详情设置
+            // 单行工具条：实时瀑布 / 单次快照 / 停止 / 详情设置
             HStack(spacing: 5) {
-                iqActionButton(title: loc.f("iq_read_fmt", 128), icon: "waveform.path", tint: Theme.accent) {
+                iqActionButton(title: vm.iqLiveRunning ? loc.t("iq_live_running") : loc.t("iq_live_start"),
+                               icon: vm.iqLiveRunning ? "waveform" : "play.fill",
+                               tint: Theme.green,
+                               active: vm.iqLiveRunning) {
+                    if vm.iqLiveRunning {
+                        vm.stopIqLiveAndRelease()
+                    } else {
+                        vm.startIqLive()
+                    }
+                }
+                iqActionButton(title: loc.t("iq_snapshot"), icon: "camera", tint: Theme.accent,
+                               enabled: !vm.iqLiveRunning) {
                     vm.requestIqRead()
                 }
-                iqActionButton(title: loc.f("iq_stream_fmt", 16), icon: "square.stack.3d.up", tint: Theme.green) {
-                    vm.requestIqStream()
-                }
                 iqActionButton(title: loc.t("iq_stop"), icon: "stop.fill", tint: Theme.red) {
-                    vm.requestIqStop()
+                    vm.stopIqLiveAndRelease()
                 }
                 Button {
                     showIqDetails = true
@@ -459,7 +477,7 @@ struct SpectrumView: View {
                 HStack {
                     SectionLabel(loc.t("iq_waterfall_title"))
                     Spacer()
-                    Text(loc.f("iq_rows_fmt", vm.snap.dspSpec.dataRows, vm.snap.dspSpec.gapRows))
+                    Text(loc.f("iq_rows_fmt", vm.waterfallDataRows, vm.waterfallGapRows))
                         .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -468,10 +486,10 @@ struct SpectrumView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
                     if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
                         GeometryReader { geo in
+                            // 固定 128 列 × 120 槽位：整宽拉伸映射全部 bin，禁止任何横向裁切
                             Image(decorative: image, scale: 1)
                                 .resizable()
-                                .interpolation(.low)
-                                .scaledToFill()
+                                .interpolation(.none)
                                 .frame(width: geo.size.width, height: 250, alignment: .top)
                                 .clipped()
                         }
@@ -489,7 +507,7 @@ struct SpectrumView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
                 )
 
-                Text(loc.t("iq_gap_note"))
+                Text(loc.t(vm.iqShowGapRows ? "iq_gap_note" : "iq_gap_note_compact"))
                     .font(.system(size: 9.5, design: .rounded))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(2)
@@ -501,6 +519,7 @@ struct SpectrumView: View {
     }
 
     private func iqActionButton(title: String, icon: String, tint: Color,
+                                active: Bool = false, enabled: Bool = true,
                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -514,12 +533,12 @@ struct SpectrumView: View {
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
             .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.36), lineWidth: 0.8))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(active ? 0.26 : 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(active ? 0.78 : 0.36), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
-        .disabled(!vm.snap.canControl)
-        .opacity(vm.snap.canControl ? 1 : 0.45)
+        .disabled(!vm.snap.canControl || !enabled)
+        .opacity((vm.snap.canControl && enabled) ? 1 : 0.45)
     }
 
     private func drawDspSpectrum(context: inout GraphicsContext, size: CGSize) {
@@ -696,6 +715,23 @@ struct IqDetailsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 8) {
+                    Toggle(isOn: Binding(get: { vm.iqShowGapRows },
+                                         set: { vm.setIqShowGapRows($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(loc.t("iq_show_gap_rows"))
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Theme.textPrimary)
+                            Text(loc.t("iq_show_gap_rows_detail"))
+                                .font(.system(size: 10.5, design: .rounded))
+                                .foregroundStyle(Theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(Theme.accent)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+
                     VStack(spacing: 8) {
                         HStack(spacing: 12) {
                             statItem(loc.t("iq_stat_tap"), dspRingTap)

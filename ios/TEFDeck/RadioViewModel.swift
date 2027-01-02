@@ -13,6 +13,12 @@ final class RadioViewModel: ObservableObject {
     @Published var snap = Snapshot()
     @Published var waterfallImageDark: CGImage?
     @Published var waterfallImageLight: CGImage?
+    @Published private(set) var waterfallDataRows = 0
+    @Published private(set) var waterfallGapRows = 0
+    @Published private(set) var iqLiveRunning = false
+    @Published private(set) var iqPendingActive = false
+    @Published private(set) var iqStreamActive = false
+    @Published private(set) var iqShowGapRows: Bool
     @Published var toast: String?
     @Published var localStepHz = 100000
     @Published var audioRunning = false
@@ -36,10 +42,25 @@ final class RadioViewModel: ObservableObject {
     private let netQueue = DispatchQueue(label: "io.tefdeck.netaudio", qos: .userInitiated)
     private var lastBandSeen = ""
     private var lastTouchedProfileId = ""
-    private var lastWaterfallSignature = -1
+    private let iqWaterfallSlots = 120
+    private var compactRows: [[Float]] = []
+    private var lastBlocksAnalyzed = -1
+    private var cachedRawFloats: [Float] = []
+    private var cachedRawRows = 0
+    private var cachedRawCols = 0
+    private var cachedGapFlags: [Int] = []
+    private var cachedMinDb = -110.0
+    private var cachedMaxDb = 0.0
+    private var iqPageActive = false
+    private var autoIqStarted = false
+    private var lastIqLiveRequestAt: TimeInterval = 0
+    private var lastIqLiveProgressAt: TimeInterval = 0
+    private var lastIqLiveBlockCount = 0
+    private var iqSingleRequestBaseBlocks = 0
+    private var iqSingleRequestAt: TimeInterval = 0
+    private var iqSingleIsStream = false
     private var autoConnectDone = false
     private var lastAudioProfile: ServerProfile?
-    private var lastAutoIqAt: TimeInterval = 0
     private var snrFetchInFlight = false
 
     private var loc: LocalizationManager { LocalizationManager.shared }
@@ -53,6 +74,7 @@ final class RadioViewModel: ObservableObject {
     }()
 
     private init() {
+        iqShowGapRows = UserDefaults.standard.bool(forKey: "iq_show_gap_rows")
         audioRunSink = audio.$engineRunning
             .receive(on: RunLoop.main)
             .sink { [weak self] value in
@@ -104,49 +126,74 @@ final class RadioViewModel: ObservableObject {
             bridge.touchServerProfileId(next.activeProfileId, rttMs: next.rttMs)
         }
 
-        var updatedDark = waterfallImageDark
-        var updatedLight = waterfallImageLight
         if next.dspSpec.hasFrame && next.dspSpec.waterfallCols > 0 {
-            let signature = next.dspSpec.blocksAnalyzed * 1000 + next.dspSpec.gapRows
-            if signature != lastWaterfallSignature || waterfallImageDark == nil || waterfallImageLight == nil {
+            let blocks = Int(next.dspSpec.blocksAnalyzed)
+            if lastBlocksAnalyzed >= 0 && blocks < lastBlocksAnalyzed {
+                compactRows.removeAll()
+                lastBlocksAnalyzed = -1
+            }
+            let delta: Int
+            if lastBlocksAnalyzed < 0 {
+                delta = min(blocks, iqWaterfallSlots)
+            } else {
+                delta = blocks - lastBlocksAnalyzed
+            }
+            var dirty = waterfallImageDark == nil || waterfallImageLight == nil
+            if delta > 0 {
                 let raw = bridge.dspWaterfallData() as Data
                 let cols = next.dspSpec.waterfallCols
                 let rows = next.dspSpec.waterfallRows
                 let floats = Self.floatArray(from: raw)
-                if floats.count >= rows * cols && rows > 0 {
-                    let minDb = next.dspSpec.autoMinDb
-                    let maxDb = next.dspSpec.autoMaxDb
-                    updatedDark = Self.makeWaterfallImage(floats: floats, rows: rows, cols: cols,
-                                                          minDb: minDb, maxDb: maxDb,
-                                                          gapFlags: next.dspSpec.gapFlags, dark: true)
-                    updatedLight = Self.makeWaterfallImage(floats: floats, rows: rows, cols: cols,
-                                                           minDb: minDb, maxDb: maxDb,
-                                                           gapFlags: next.dspSpec.gapFlags, dark: false)
-                    lastWaterfallSignature = signature
+                if floats.count >= rows * cols && rows > 0 && cols > 0 {
+                    cachedRawFloats = floats
+                    cachedRawRows = rows
+                    cachedRawCols = cols
+                    cachedGapFlags = next.dspSpec.gapFlags
+                    cachedMinDb = next.dspSpec.autoMinDb
+                    cachedMaxDb = next.dspSpec.autoMaxDb
+                    // 只提取非 gap 的真实数据行，最新行在前，用于紧凑连续瀑布
+                    let wanted = min(delta, iqWaterfallSlots)
+                    var newRows: [[Float]] = []
+                    newRows.reserveCapacity(wanted)
+                    var r = rows - 1
+                    while r >= 0 && newRows.count < wanted {
+                        let isGap = r < cachedGapFlags.count && cachedGapFlags[r] != 0
+                        if !isGap {
+                            let start = r * cols
+                            newRows.append(Array(floats[start..<(start + cols)]))
+                        }
+                        r -= 1
+                    }
+                    if !newRows.isEmpty {
+                        compactRows.insert(contentsOf: newRows, at: 0)
+                        if compactRows.count > iqWaterfallSlots {
+                            compactRows.removeLast(compactRows.count - iqWaterfallSlots)
+                        }
+                    }
+                    lastBlocksAnalyzed = blocks
+                    dirty = true
                 }
+            } else if lastBlocksAnalyzed < 0 {
+                lastBlocksAnalyzed = blocks
+            }
+            if dirty && cachedRawCols > 0 {
+                rebuildWaterfallImages()
             }
         }
 
         snap = next
-        if let image = updatedDark { waterfallImageDark = image }
-        if let image = updatedLight { waterfallImageLight = image }
 
         if next.netAudio.running && !audioRunning {
             audioRunning = true
         }
 
-        // 自动化截图辅助：仅在显式传入 -ui-iq-auto 时主动读取 DSP Ring IQ
-        if LaunchConfig.autoIq && next.canControl {
-            let now = Date().timeIntervalSince1970
-            if next.dspSpec.blocksAnalyzed < 56 && !next.dsp.streamActive &&
-                now - lastAutoIqAt > 1.0 {
-                lastAutoIqAt = now
-                if next.dspSpec.blocksAnalyzed == 0 {
-                    _ = bridge.requestIqRead(128)
-                } else {
-                    _ = bridge.requestIqStream(64)
-                }
-            }
+        updateIqRequestState(next)
+        updateIqLiveLoop(next)
+
+        // 自动化验收辅助：显式传入 -ui-iq-auto 且 IQ 页面可见时自动开启实时瀑布
+        if LaunchConfig.autoIq && iqPageActive && next.canControl && !iqLiveRunning && !autoIqStarted {
+            autoIqStarted = true
+            startIqLive()
         }
     }
 
@@ -164,57 +211,148 @@ final class RadioViewModel: ObservableObject {
         return values
     }
 
-    private static func makeWaterfallImage(floats: [Float], rows: Int, cols: Int,
-                                           minDb: Double, maxDb: Double,
-                                           gapFlags: [Int], dark: Bool) -> CGImage? {
-        let count = rows * cols
-        guard count > 0, floats.count >= count else { return nil }
+    // MARK: - 瀑布图渲染（固定 120 槽、整宽 128 列、最新行在顶部）
+
+    private func rebuildWaterfallImages() {
+        guard cachedRawCols > 0 else { return }
+        if let dark = Self.makeWaterfallImage(compactRows: compactRows,
+                                              rawFloats: cachedRawFloats,
+                                              rawRows: cachedRawRows,
+                                              cols: cachedRawCols,
+                                              gapFlags: cachedGapFlags,
+                                              minDb: cachedMinDb,
+                                              maxDb: cachedMaxDb,
+                                              showGapRows: iqShowGapRows,
+                                              visibleSlots: iqWaterfallSlots,
+                                              dark: true) {
+            waterfallImageDark = dark
+        }
+        if let light = Self.makeWaterfallImage(compactRows: compactRows,
+                                               rawFloats: cachedRawFloats,
+                                               rawRows: cachedRawRows,
+                                               cols: cachedRawCols,
+                                               gapFlags: cachedGapFlags,
+                                               minDb: cachedMinDb,
+                                               maxDb: cachedMaxDb,
+                                               showGapRows: iqShowGapRows,
+                                               visibleSlots: iqWaterfallSlots,
+                                               dark: false) {
+            waterfallImageLight = light
+        }
+        if iqShowGapRows {
+            let slots = min(cachedRawRows, iqWaterfallSlots)
+            var gaps = 0
+            for k in 0..<slots {
+                let rawRow = cachedRawRows - 1 - k
+                if rawRow < cachedGapFlags.count && cachedGapFlags[rawRow] != 0 { gaps += 1 }
+            }
+            waterfallDataRows = slots - gaps
+            waterfallGapRows = gaps
+        } else {
+            waterfallDataRows = min(compactRows.count, iqWaterfallSlots)
+            waterfallGapRows = 0
+        }
+    }
+
+    private static func paletteRGB(value: Float, lo: Float, span: Float,
+                                   stops: [(Float, Float, Float, Float)]) -> (UInt8, UInt8, UInt8) {
+        var t = (value - lo) / span
+        if !t.isFinite { t = 0 }
+        t = min(max(t, 0), 1)
+        var k = 0
+        while k < stops.count - 2 && t > stops[k + 1].0 { k += 1 }
+        let a = stops[k]
+        let b = stops[k + 1]
+        let f = (t - a.0) / max(b.0 - a.0, 0.0001)
+        let r = UInt8(max(0, min(255, a.1 + (b.1 - a.1) * f)))
+        let g = UInt8(max(0, min(255, a.2 + (b.2 - a.2) * f)))
+        let bl = UInt8(max(0, min(255, a.3 + (b.3 - a.3) * f)))
+        return (r, g, bl)
+    }
+
+    private static func gapRowRGB(slot: Int, dark: Bool) -> (UInt8, UInt8, UInt8) {
+        let beat = slot % 2
+        if dark {
+            return beat == 0 ? (10, 15, 24) : (13, 20, 31)
+        }
+        return beat == 0 ? (232, 238, 245) : (237, 242, 248)
+    }
+
+    private static func emptyRowRGB(dark: Bool) -> (UInt8, UInt8, UInt8) {
+        dark ? (10, 15, 24) : (245, 248, 252)
+    }
+
+    private static func makeWaterfallImage(compactRows: [[Float]],
+                                           rawFloats: [Float],
+                                           rawRows: Int,
+                                           cols: Int,
+                                           gapFlags: [Int],
+                                           minDb: Double,
+                                           maxDb: Double,
+                                           showGapRows: Bool,
+                                           visibleSlots: Int,
+                                           dark: Bool) -> CGImage? {
+        guard cols > 0, visibleSlots > 0 else { return nil }
         let lo = Float(minDb)
         let hi = Float(maxDb > minDb + 6 ? maxDb : minDb + 40)
         let span = max(hi - lo, 1)
         let stops = Theme.waterfallStops(dark: dark)
+        let outputBytes = cols * visibleSlots * 4
+        var bytes = [UInt8](repeating: 255, count: outputBytes)
 
-        var bytes = [UInt8](repeating: 255, count: count * 4)
-        for i in 0..<count {
-            let row = i / cols
-            let isGap = row < gapFlags.count && gapFlags[row] != 0
-            let idx = i * 4
-            if isGap {
-                // 不连续块之间的 gap 行以低对比中性色带呈现，避免误当作连续采样
-                let beat = row % 2
-                if dark {
-                    bytes[idx] = beat == 0 ? 10 : 13
-                    bytes[idx + 1] = beat == 0 ? 15 : 20
-                    bytes[idx + 2] = beat == 0 ? 24 : 31
-                } else {
-                    bytes[idx] = beat == 0 ? 232 : 237
-                    bytes[idx + 1] = beat == 0 ? 238 : 242
-                    bytes[idx + 2] = beat == 0 ? 245 : 248
-                }
-                bytes[idx + 3] = 255
-                continue
-            }
-            var t = (floats[i] - lo) / span
-            if !t.isFinite { t = 0 }
-            t = min(max(t, 0), 1)
-            var k = 0
-            while k < stops.count - 2 && t > stops[k + 1].0 { k += 1 }
-            let a = stops[k]
-            let b = stops[k + 1]
-            let f = (t - a.0) / max(b.0 - a.0, 0.0001)
-            let r = UInt8(max(0, min(255, a.1 + (b.1 - a.1) * f)))
-            let g = UInt8(max(0, min(255, a.2 + (b.2 - a.2) * f)))
-            let bl = UInt8(max(0, min(255, a.3 + (b.3 - a.3) * f)))
-            bytes[idx] = r
-            bytes[idx + 1] = g
-            bytes[idx + 2] = bl
+        func writeColor(slot: Int, col: Int, rgb: (UInt8, UInt8, UInt8)) {
+            let idx = (slot * cols + col) * 4
+            bytes[idx] = rgb.0
+            bytes[idx + 1] = rgb.1
+            bytes[idx + 2] = rgb.2
             bytes[idx + 3] = 255
+        }
+
+        if showGapRows {
+            // 时间轴模式：最近 120 行原始时间轴，最新行在顶部，gap 行以中性色带呈现
+            let slots = min(rawRows, visibleSlots)
+            guard rawFloats.count >= rawRows * cols else { return nil }
+            let empty = emptyRowRGB(dark: dark)
+            for slot in 0..<visibleSlots {
+                if slot >= slots {
+                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: empty) }
+                    continue
+                }
+                let srcRow = rawRows - 1 - slot
+                let isGap = srcRow < gapFlags.count && gapFlags[srcRow] != 0
+                if isGap {
+                    let gap = gapRowRGB(slot: slot, dark: dark)
+                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: gap) }
+                } else {
+                    let base = srcRow * cols
+                    for c in 0..<cols {
+                        let rgb = paletteRGB(value: rawFloats[base + c], lo: lo, span: span, stops: stops)
+                        writeColor(slot: slot, col: c, rgb: rgb)
+                    }
+                }
+            }
+        } else {
+            // 紧凑连续瀑布：仅堆叠真实数据行，最新行在顶部，不足 120 行时按固定行高向下生长
+            let count = min(compactRows.count, visibleSlots)
+            let empty = emptyRowRGB(dark: dark)
+            for slot in 0..<visibleSlots {
+                if slot >= count {
+                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: empty) }
+                    continue
+                }
+                let row = compactRows[slot]
+                guard row.count >= cols else { continue }
+                for c in 0..<cols {
+                    let rgb = paletteRGB(value: row[c], lo: lo, span: span, stops: stops)
+                    writeColor(slot: slot, col: c, rgb: rgb)
+                }
+            }
         }
 
         let provider = CGDataProvider(data: Data(bytes) as CFData)
         guard let provider else { return nil }
         return CGImage(width: cols,
-                       height: rows,
+                       height: visibleSlots,
                        bitsPerComponent: 8,
                        bitsPerPixel: 32,
                        bytesPerRow: cols * 4,
@@ -548,20 +686,112 @@ final class RadioViewModel: ObservableObject {
         showToast(String(format: loc.t("toast_tuned_to"), "\(freqKhz) kHz"))
     }
 
-    // MARK: - DSP Ring IQ
+    // MARK: - DSP Ring IQ（实时瀑布循环与单次快照）
+
+    func setIqPageVisible(_ visible: Bool) {
+        iqPageActive = visible
+        if !visible {
+            if iqLiveRunning || iqPendingActive || iqStreamActive {
+                stopIqLiveAndRelease()
+            }
+        }
+    }
+
+    func setIqShowGapRows(_ value: Bool) {
+        guard iqShowGapRows != value else { return }
+        iqShowGapRows = value
+        UserDefaults.standard.set(value, forKey: "iq_show_gap_rows")
+        rebuildWaterfallImages()
+    }
+
+    func startIqLive() {
+        guard snap.canControl, !iqLiveRunning else { return }
+        iqPendingActive = false
+        iqStreamActive = false
+        let now = Date().timeIntervalSince1970
+        lastIqLiveRequestAt = 0
+        lastIqLiveProgressAt = now
+        lastIqLiveBlockCount = Int(snap.dspSpec.blocksAnalyzed)
+        iqLiveRunning = true
+    }
+
+    func stopIqLiveAndRelease() {
+        iqLiveRunning = false
+        iqPendingActive = false
+        iqStreamActive = false
+        lastIqLiveRequestAt = 0
+        _ = bridge.requestIqStop()
+    }
 
     func requestIqRead() {
-        guard requireControl() else { return }
+        guard requireControl(), !iqLiveRunning else { return }
+        iqPendingActive = true
+        iqStreamActive = false
+        iqSingleIsStream = false
+        iqSingleRequestBaseBlocks = Int(snap.dspSpec.blocksAnalyzed)
+        iqSingleRequestAt = Date().timeIntervalSince1970
         _ = bridge.requestIqRead(128)
     }
 
     func requestIqStream() {
-        guard requireControl() else { return }
+        guard requireControl(), !iqLiveRunning else { return }
+        iqPendingActive = true
+        iqStreamActive = true
+        iqSingleIsStream = true
+        iqSingleRequestBaseBlocks = Int(snap.dspSpec.blocksAnalyzed)
+        iqSingleRequestAt = Date().timeIntervalSince1970
         _ = bridge.requestIqStream(16)
     }
 
     func requestIqStop() {
-        _ = bridge.requestIqStop()
+        stopIqLiveAndRelease()
+    }
+
+    private func updateIqRequestState(_ next: Snapshot) {
+        guard iqPendingActive || iqStreamActive else { return }
+        let blocks = Int(next.dspSpec.blocksAnalyzed)
+        let progressed = blocks > iqSingleRequestBaseBlocks
+        if iqSingleIsStream {
+            if progressed && !next.dsp.streamActive {
+                iqStreamActive = false
+                iqPendingActive = false
+            } else if !next.dsp.requestPending && !next.dsp.streamActive {
+                iqStreamActive = false
+                iqPendingActive = false
+            }
+        } else if progressed || (!next.dsp.requestPending && !next.dsp.streamActive) {
+            iqPendingActive = false
+        }
+        if Date().timeIntervalSince1970 - iqSingleRequestAt > 8.0 {
+            iqPendingActive = false
+            iqStreamActive = false
+        }
+    }
+
+    private func updateIqLiveLoop(_ next: Snapshot) {
+        guard iqLiveRunning else { return }
+        guard next.canControl else {
+            if !next.isReady {
+                iqLiveRunning = false
+                lastIqLiveRequestAt = 0
+            }
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        let blocks = Int(next.dspSpec.blocksAnalyzed)
+        if blocks != lastIqLiveBlockCount {
+            lastIqLiveBlockCount = blocks
+            lastIqLiveProgressAt = now
+        }
+        let busy = next.dsp.streamActive || next.dsp.requestPending
+        let first = lastIqLiveRequestAt == 0
+        let idleReady = !busy && (now - lastIqLiveRequestAt >= 0.12)
+        let stalled = busy && (now - lastIqLiveProgressAt > 4.0) && (now - lastIqLiveRequestAt > 3.0)
+        if first || idleReady || stalled {
+            lastIqLiveRequestAt = now
+            lastIqLiveProgressAt = now
+            _ = bridge.requestIqStream(8)
+        }
     }
 
     // MARK: - 收藏与主机

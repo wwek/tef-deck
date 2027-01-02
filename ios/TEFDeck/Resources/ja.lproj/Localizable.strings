@@ -213,3 +213,10 @@
 "about_bundle" = "App ID";
 "about_network_mode" = "ネットワークモード";
 "about_network_only" = "ネットワーク専用（XDR TCP / HTTP オーディオ）";
+"iq_live_start" = "ライブ";
+"iq_live_running" = "ライブ中";
+"iq_snapshot" = "単発スナップ";
+"iq_status_live" = "ライブ";
+"iq_show_gap_rows" = "時間軸に gap 行を表示";
+"iq_show_gap_rows_detail" = "既定オフ：実データ行を連続表示。オンにすると時間軸に gap 行を挿入。";
+"iq_gap_note_compact" = "コンパクト表示は実 IQ データ行のみを連続表示。gap 周期とブロック率は上部ステータスに表示し、不連続ブロックは結合しません";

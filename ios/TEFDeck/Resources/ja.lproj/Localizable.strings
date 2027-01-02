@@ -1,4 +1,4 @@
-/* TEFDeck iOS ja localization (225 keys) */
+/* TEFDeck iOS ja localization (233 keys) */
 "tab_tuner" = "チューナー";
 "tab_spectrum" = "スペクトラム";
 "tab_servers" = "お気に入りとホスト";
@@ -60,7 +60,7 @@
 "audio_playing" = "ネットワークオーディオ · 再生中";
 "audio_connecting" = "ネットワークオーディオ · 接続中…";
 "audio_error" = "ネットワークオーディオエラー";
-"audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_detail_stopped" = "WebSocket · /ws/audio";
 "audio_ready" = "オーディオ準備完了 · タップして再生";
 "audio_session_failed" = "オーディオセッションの有効化に失敗";
 "audio_engine_failed_fmt" = "オーディオエンジン起動失敗：%@";
@@ -155,7 +155,7 @@
 "seg_hosts" = "ホスト";
 "seg_favorites" = "お気に入り";
 "servers_header" = "ホストをタップして接続 · 左スワイプで編集/削除";
-"servers_footer" = "ローカル 10.8.8.56 テンプレートをプリセット。XDR 制御は TCP（既定 7373）、オーディオは HTTP Pull（/audio）または RTP Push。";
+"servers_footer" = "ローカル 10.8.8.56 テンプレートをプリセット。XDR 制御は TCP（既定 7373）、オーディオは WebSocket Pull（/ws/audio）または RTP Push。";
 "server_connected" = "接続済み";
 "server_current" = "現在";
 "server_guest" = "ゲスト";
@@ -210,13 +210,13 @@
 "lang_ko" = "韓国語";
 "settings_audio" = "ネットワークオーディオ";
 "settings_auto_audio" = "接続時にオーディオを自動再生";
-"settings_auto_audio_footer" = "既定オフ：オーディオカプセルの再生ボタンをタップしたときのみ /audio ストリームを開始し、停止中またはミュート状態でバックグラウンドへ移行すると解放します。";
+"settings_auto_audio_footer" = "既定オフ：オーディオカプセルの再生ボタンをタップしたときのみ /ws/audio ストリームを開始し、停止中またはミュート状態でバックグラウンドへ移行すると解放します。";
 "settings_about" = "このアプリ";
 "about_app" = "アプリ";
 "about_version" = "バージョン";
 "about_bundle" = "App ID";
 "about_network_mode" = "ネットワークモード";
-"about_network_only" = "ネットワーク専用（XDR TCP / HTTP オーディオ）";
+"about_network_only" = "ネットワーク専用（XDR TCP / WebSocket オーディオ）";
 "iq_live_start" = "ライブ";
 "iq_live_running" = "ライブ中";
 "iq_snapshot" = "単発スナップ";
@@ -224,3 +224,11 @@
 "iq_show_gap_rows" = "時間軸に gap 行を表示";
 "iq_show_gap_rows_detail" = "既定オフ：実データ行を連続表示。オンにすると時間軸に gap 行を挿入。";
 "iq_gap_note_compact" = "コンパクト表示は実 IQ データ行のみを連続表示。gap 周期とブロック率は上部ステータスに表示し、不連続ブロックは結合しません";
+"host_audio_ws" = "WebSocket オーディオ";
+"audio_taken_over" = "別のデバイスがオーディオを引き継ぎました";
+"audio_drop_fmt" = "ドロップ %d";
+"server_audio_ws_option" = "WebSocket（/ws/audio）";
+"server_audio_hint_ws" = "既定は ws://<host>/ws/audio（ファームウェア既定は IMA-ADPCM、約 397 kbps）。ロスレス PCM は ?fmt=pcm（1536 kbps）を使用。";
+"server_audio_format" = "コーデック";
+"server_audio_format_adpcm" = "ADPCM（約 397 kbps）";
+"server_audio_format_pcm" = "PCM（1536 kbps）";

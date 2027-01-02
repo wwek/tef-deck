@@ -338,10 +338,14 @@ struct DspSpectrum {
     var peakFreqHz = 0.0
     var autoMinDb = -110.0
     var autoMaxDb = 0.0
+    var noiseFloorDb = -120.0
+    var snrMinDb = 1.5
+    var snrMaxDb = 36.0
     var waterfallRows = 0
     var waterfallCols = 0
     var frequencies: [Double] = []
     var bins: [Double] = []
+    var snrBins: [Double] = []
     var gapFlags: [Int] = []
     var meta = DspMeta()
 
@@ -369,10 +373,14 @@ struct DspSpectrum {
         peakFreqHz = d.double("peak_freq_hz")
         autoMinDb = d.double("auto_min_db", -110)
         autoMaxDb = d.double("auto_max_db", 0)
+        noiseFloorDb = d.double("noise_floor_db", -120)
+        snrMinDb = d.double("snr_min_db", 1.5)
+        snrMaxDb = d.double("snr_max_db", 36.0)
         waterfallRows = d.int("waterfall_rows")
         waterfallCols = d.int("waterfall_cols")
         frequencies = d.doubleArray("frequencies")
         bins = d.doubleArray("bins")
+        snrBins = d.doubleArray("snr_bins")
         gapFlags = d.intArray("gap_flags")
         meta = DspMeta(d.dict("meta"))
     }
@@ -386,14 +394,20 @@ struct NetAudioState {
     var channels = 2
     var packetsReceived = 0
     var packetsLost = 0
+    var droppedPackets = 0
+    var badPackets = 0
     var framesReceived = 0
     var bufferOverruns = 0
     var bufferedFrames = 0
+    var serverBitrateKbps = 0
+    var codec = ""
+    var takenOver = false
     var boundRtpPort = 0
     var endpoint = ""
     var lastError = ""
 
     var bitrateKbps: Int {
+        if connected && serverBitrateKbps > 0 { return serverBitrateKbps }
         guard connected, sampleRate > 0, channels > 0 else { return 0 }
         return sampleRate * channels * 16 / 1000
     }
@@ -405,6 +419,7 @@ struct NetAudioState {
 
     var protocolLabel: String {
         switch mode {
+        case "ws_pull": return codec == "pcm" ? "WS PCM" : "WS ADPCM"
         case "http_pull": return "HTTP Pull"
         case "rtp_push": return "RTP Push"
         default: return "—"
@@ -420,9 +435,14 @@ struct NetAudioState {
         channels = d.int("channels", 2)
         packetsReceived = d.int("packets_received")
         packetsLost = d.int("packets_lost")
+        droppedPackets = d.int("dropped_packets")
+        badPackets = d.int("bad_packets")
         framesReceived = d.int("frames_received")
         bufferOverruns = d.int("buffer_overruns")
         bufferedFrames = d.int("buffered_frames")
+        serverBitrateKbps = d.int("bitrate_kbps")
+        codec = d.str("codec")
+        takenOver = d.bool("taken_over")
         boundRtpPort = d.int("bound_rtp_port")
         endpoint = d.str("endpoint")
         lastError = d.str("last_error")

@@ -172,7 +172,7 @@ private:
     bool srv_edit_guest_ = false;
     bool srv_edit_auto_reconnect_ = true;
     char srv_edit_note_[160] = {};
-    int srv_edit_audio_mode_ = 0; // 0=None, 1=HTTP Pull, 2=RTP Push
+    int srv_edit_audio_mode_ = 0; // 0=None, 1=HTTP Pull, 2=RTP Push, 3=WebSocket Pull
     char srv_edit_audio_url_[256] = {};
     int srv_edit_rtp_port_ = 5004;
     std::string active_tcp_profile_id_;
@@ -259,7 +259,7 @@ private:
     int rec_gate_threshold_db_ = -40;
     float rec_gate_hold_sec_ = 0.5f;
     std::string audio_error_;
-    int net_audio_mode_idx_ = 0; // 0=Local, 1=HTTP Pull, 2=RTP Push
+    int net_audio_mode_idx_ = 0; // 0=Local, 1=HTTP Pull, 2=RTP Push, 3=WebSocket Pull
     char net_audio_url_buf_[256] = "http://127.0.0.1/audio";
     int net_audio_rtp_port_ = 5004;
     bool active_profile_has_custom_audio_url_ = false;

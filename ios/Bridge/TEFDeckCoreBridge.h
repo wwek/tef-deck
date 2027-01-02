@@ -76,7 +76,7 @@ NS_SWIFT_SENDABLE
 
 #pragma mark - 网络音频
 
-- (BOOL)startNetAudioMode:(NSInteger)mode url:(NSString *)url rtpPort:(NSInteger)rtpPort;
+- (BOOL)startNetAudioMode:(NSInteger)mode url:(NSString *)url rtpPort:(NSInteger)rtpPort password:(NSString *)password;
 - (void)requestStopNetAudio;
 - (void)stopNetAudio;
 /// 供 AVAudioSourceNode 音频渲染线程拉取交错立体声 float32 帧。

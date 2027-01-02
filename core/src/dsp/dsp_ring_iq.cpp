@@ -401,6 +401,17 @@ void DspRingIqSpectrum::configure(const DspRingIqSpectrumConfig& config)
     if (!std::isfinite(config_.min_db)) config_.min_db = -110.0f;
     if (!std::isfinite(config_.max_db)) config_.max_db = 0.0f;
     if (config_.max_db <= config_.min_db) config_.max_db = config_.min_db + 40.0f;
+    if (!std::isfinite(config_.snr_min_db)) config_.snr_min_db = 1.5f;
+    if (!std::isfinite(config_.snr_max_db)) config_.snr_max_db = 36.0f;
+    if (config_.snr_max_db <= config_.snr_min_db + 6.0f) {
+        config_.snr_max_db = config_.snr_min_db + 34.5f;
+    }
+    if (!std::isfinite(config_.display_alpha)) config_.display_alpha = 0.13f;
+    if (!std::isfinite(config_.floor_alpha)) config_.floor_alpha = 0.06f;
+    if (!std::isfinite(config_.floor_percentile)) config_.floor_percentile = 0.32f;
+    config_.display_alpha = std::clamp(config_.display_alpha, 0.05f, 1.0f);
+    config_.floor_alpha = std::clamp(config_.floor_alpha, 0.01f, 1.0f);
+    config_.floor_percentile = std::clamp(config_.floor_percentile, 0.10f, 0.60f);
     WaterfallAutoScaleConfig acfg;
     acfg.enabled = true;
     acfg.fixed_min_db = config_.min_db;
@@ -417,7 +428,12 @@ void DspRingIqSpectrum::clear()
     meta_ = DspRingIqMeta {};
     frequencies_.clear();
     latest_bins_.clear();
+    smoothed_power_.clear();
+    snr_bins_.clear();
     waterfall_.clear();
+    waterfall_snr_.clear();
+    floor_db_ = -120.0f;
+    has_floor_ = false;
     waterfall_times_ms_.clear();
     waterfall_gap_flags_.clear();
     auto_scale_.reset();
@@ -443,9 +459,12 @@ void DspRingIqSpectrum::clear()
     gap_rows_ = 0;
 }
 
-void DspRingIqSpectrum::pushRowLocked(const std::vector<float>& row, uint64_t time_ms, bool gap)
+void DspRingIqSpectrum::pushRowLocked(const std::vector<float>& row,
+                                       const std::vector<float>& snr_row,
+                                       uint64_t time_ms, bool gap)
 {
     waterfall_.push_back(row);
+    waterfall_snr_.push_back(snr_row);
     waterfall_times_ms_.push_back(time_ms);
     waterfall_gap_flags_.push_back(gap ? 1 : 0);
     if (gap) {
@@ -467,6 +486,7 @@ void DspRingIqSpectrum::trimWaterfallLocked()
             }
         }
         waterfall_.pop_front();
+        if (!waterfall_snr_.empty()) waterfall_snr_.pop_front();
         if (!waterfall_times_ms_.empty()) waterfall_times_ms_.pop_front();
         if (!waterfall_gap_flags_.empty()) waterfall_gap_flags_.pop_front();
     }
@@ -528,6 +548,37 @@ bool DspRingIqSpectrum::processBlock(const DspRingIqBlock& block, uint64_t arriv
     peak_freq_hz_ = max_freq;
     auto_scale_.update(latest_bins_.data(), latest_bins_.size());
 
+    // Adaptive noise floor: low percentile with slow EMA to resist strong carriers/jitter.
+    {
+        std::vector<float> sorted = latest_bins_;
+        std::sort(sorted.begin(), sorted.end());
+        const size_t n_bins = sorted.size();
+        const float pos = config_.floor_percentile * static_cast<float>(n_bins - 1U);
+        const size_t lo = static_cast<size_t>(pos);
+        const size_t hi = std::min(n_bins - 1U, lo + 1U);
+        const float frac = pos - static_cast<float>(lo);
+        const float target_floor = sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+        floor_db_ = has_floor_ ? (floor_db_ + config_.floor_alpha * (target_floor - floor_db_))
+                               : target_floor;
+        has_floor_ = true;
+    }
+
+    // Inter-frame power EMA smoothing: flatten short-window jitter while keeping carriers.
+    const bool had_smoothed = smoothed_power_.size() == latest_bins_.size();
+    if (!had_smoothed) {
+        smoothed_power_.assign(latest_bins_.size(), 0.0f);
+    }
+    snr_bins_.assign(latest_bins_.size(), 0.0f);
+    for (size_t i = 0; i < latest_bins_.size(); ++i) {
+        const float raw_power = std::pow(10.0f, latest_bins_[i] / 10.0f);
+        smoothed_power_[i] = had_smoothed
+                                 ? (smoothed_power_[i] +
+                                    config_.display_alpha * (raw_power - smoothed_power_[i]))
+                                 : raw_power;
+        const float smooth_db = 10.0f * std::log10(std::max(smoothed_power_[i], 1e-20f));
+        snr_bins_[i] = std::clamp(smooth_db - floor_db_, -12.0f, 80.0f);
+    }
+
     const double sample_ms =
         1000.0 * static_cast<double>(block.meta.pairs) / static_cast<double>(block.meta.fs_hz);
     int pending_gap_rows = 0;
@@ -568,11 +619,12 @@ bool DspRingIqSpectrum::processBlock(const DspRingIqBlock& block, uint64_t arriv
     const uint64_t row_time_ms = arrival_ms > 0 ? arrival_ms : nowUtcMs();
     if (pending_gap_rows > 0) {
         const std::vector<float> gap_row(static_cast<size_t>(n), config_.min_db);
+        const std::vector<float> gap_snr(static_cast<size_t>(n), -12.0f);
         for (int i = 0; i < pending_gap_rows; ++i) {
-            pushRowLocked(gap_row, row_time_ms, true);
+            pushRowLocked(gap_row, gap_snr, row_time_ms, true);
         }
     }
-    pushRowLocked(latest_bins_, row_time_ms, false);
+    pushRowLocked(latest_bins_, snr_bins_, row_time_ms, false);
 
     meta_ = block.meta;
     has_meta_ = true;
@@ -595,6 +647,10 @@ SpectrumSnapshot DspRingIqSpectrum::buildSpectrumLocked() const
     out.inverted = meta_.inverted;
     out.frequencies_hz = frequencies_;
     out.bins_db = latest_bins_;
+    out.snr_bins_db = snr_bins_;
+    out.noise_floor_db = floor_db_;
+    out.snr_min_db = config_.snr_min_db;
+    out.snr_max_db = config_.snr_max_db;
     if (!frequencies_.empty()) {
         out.min_freq_hz = frequencies_.front();
         out.max_freq_hz = frequencies_.back();
@@ -609,6 +665,11 @@ SpectrumSnapshot DspRingIqSpectrum::buildSpectrumLocked() const
                              static_cast<size_t>(out.waterfall_cols));
     for (const auto& row : waterfall_) {
         out.waterfall_db.insert(out.waterfall_db.end(), row.begin(), row.end());
+    }
+    out.waterfall_snr_db.reserve(static_cast<size_t>(waterfall_snr_.size()) *
+                                 static_cast<size_t>(out.waterfall_cols));
+    for (const auto& row : waterfall_snr_) {
+        out.waterfall_snr_db.insert(out.waterfall_snr_db.end(), row.begin(), row.end());
     }
     out.waterfall_times_ms.assign(waterfall_times_ms_.begin(), waterfall_times_ms_.end());
     out.waterfall_gap_flags.assign(waterfall_gap_flags_.begin(), waterfall_gap_flags_.end());

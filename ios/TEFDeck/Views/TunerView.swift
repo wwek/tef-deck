@@ -770,7 +770,13 @@ struct TunerView: View {
 
     private var audioDetailText: String {
         if vm.audioRunning && vm.snap.netAudio.connected {
-            return "\(vm.snap.netAudio.protocolLabel) · \(vm.snap.netAudio.bitrateKbps) kbps · \(vm.snap.netAudio.bufferMs) ms"
+            let label = vm.snap.netAudio.protocolLabel
+            let bitratePrefix = label == "WS ADPCM" ? "~" : ""
+            var text = "\(label) · \(bitratePrefix)\(vm.snap.netAudio.bitrateKbps) kbps · \(vm.snap.netAudio.bufferMs) ms"
+            if vm.snap.netAudio.droppedPackets > 0 {
+                text += " · " + loc.f("audio_drop_fmt", vm.snap.netAudio.droppedPackets)
+            }
+            return text
         }
         if vm.audioRunning, !vm.snap.netAudio.lastError.isEmpty {
             return vm.snap.netAudio.lastError
@@ -990,6 +996,7 @@ struct ServerPickerSheet: View {
 
     private func audioLabel(_ mode: String) -> String {
         switch mode {
+        case "ws_pull": return loc.t("host_audio_ws")
         case "http_pull": return loc.t("host_audio_http")
         case "rtp_push": return loc.t("host_audio_rtp")
         default: return loc.t("host_audio_none")

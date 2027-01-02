@@ -149,6 +149,12 @@ struct DspRingIqSpectrumConfig {
     int waterfall_rows = 64;
     float min_db = -110.0f;
     float max_db = 0.0f;
+    // Display SNR range and smoothing parameters relative to adaptive noise floor.
+    float snr_min_db = 1.5f;
+    float snr_max_db = 36.0f;
+    float display_alpha = 0.13f;
+    float floor_alpha = 0.06f;
+    float floor_percentile = 0.32f;
 };
 
 struct DspRingIqSpectrumSnapshot {
@@ -189,7 +195,12 @@ private:
     DspRingIqMeta meta_;
     std::vector<float> frequencies_;
     std::vector<float> latest_bins_;
+    std::vector<float> smoothed_power_;
+    std::vector<float> snr_bins_;
     std::deque<std::vector<float>> waterfall_;
+    std::deque<std::vector<float>> waterfall_snr_;
+    float floor_db_ = -120.0f;
+    bool has_floor_ = false;
     std::deque<uint64_t> waterfall_times_ms_;
     std::deque<uint8_t> waterfall_gap_flags_;
     WaterfallAutoScale auto_scale_;
@@ -214,7 +225,8 @@ private:
     int data_rows_ = 0;
     int gap_rows_ = 0;
 
-    void pushRowLocked(const std::vector<float>& row, uint64_t time_ms, bool gap);
+    void pushRowLocked(const std::vector<float>& row, const std::vector<float>& snr_row,
+                       uint64_t time_ms, bool gap);
     void trimWaterfallLocked();
     SpectrumSnapshot buildSpectrumLocked() const;
 };

@@ -486,12 +486,21 @@ struct SpectrumView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
                     if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
                         GeometryReader { geo in
-                            // 固定 128 列 × 120 槽位：整宽拉伸映射全部 bin，禁止任何横向裁切
-                            Image(decorative: image, scale: 1)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(width: geo.size.width, height: 250, alignment: .top)
-                                .clipped()
+                            ZStack(alignment: .topLeading) {
+                                // 已横向线性重采样到 384 列，配合 medium 插值告别马赛克
+                                Image(decorative: image, scale: 1)
+                                    .resizable()
+                                    .interpolation(.medium)
+                                    .frame(width: geo.size.width, height: 250, alignment: .top)
+                                    .clipped()
+                                // 中心调谐红色细竖线贯通瀑布图
+                                Path { path in
+                                    let x = iqTuningX(width: geo.size.width)
+                                    path.move(to: CGPoint(x: x, y: 0))
+                                    path.addLine(to: CGPoint(x: x, y: 250))
+                                }
+                                .stroke(Color.red.opacity(0.82), lineWidth: 1.1)
+                            }
                         }
                         .frame(height: 250)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -506,6 +515,18 @@ struct SpectrumView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
                 )
+
+                HStack(spacing: 0) {
+                    let labels = iqFrequencyLabels()
+                    ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                        Text(label)
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity,
+                                   alignment: index == 0 ? .leading : (index == labels.count - 1 ? .trailing : .center))
+                    }
+                }
+                .padding(.horizontal, 2)
 
                 Text(loc.t(vm.iqShowGapRows ? "iq_gap_note" : "iq_gap_note_compact"))
                     .font(.system(size: 9.5, design: .rounded))
@@ -541,6 +562,52 @@ struct SpectrumView: View {
         .opacity((vm.snap.canControl && enabled) ? 1 : 0.45)
     }
 
+    // MARK: - IQ 频率轴辅助
+
+    private var iqDisplayHalfHz: Double {
+        let fs = vm.snap.dspSpec.sampleRate > 0
+            ? vm.snap.dspSpec.sampleRate
+            : Double(vm.snap.dspSpec.meta.fsHz)
+        if fs > 1000 { return min(20000.0, fs * 0.5) }
+        return 20000.0
+    }
+
+    private var iqCenterHz: Double {
+        if vm.snap.dspSpec.centerHz > 0 { return vm.snap.dspSpec.centerHz }
+        if vm.snap.dspSpec.meta.centerHz > 0 { return Double(vm.snap.dspSpec.meta.centerHz) }
+        return 0
+    }
+
+    private var iqTuneRatio: Double {
+        let center = iqCenterHz
+        guard center > 0 else { return 0.5 }
+        let tuned = Double(vm.snap.effectiveFreqHz)
+        let offset = tuned > 0 ? (tuned - center) : 0
+        let ratio = 0.5 + offset / (2.0 * iqDisplayHalfHz)
+        return min(max(ratio, 0), 1)
+    }
+
+    private func iqTuningX(width: CGFloat) -> CGFloat {
+        CGFloat(iqTuneRatio) * width
+    }
+
+    private func iqFrequencyLabels() -> [String] {
+        let center = iqCenterHz
+        if center > 0 {
+            let half = iqDisplayHalfHz
+            return (0...4).map { i in
+                let f = center - half + (2.0 * half) * Double(i) / 4.0
+                return String(format: "%.0f", f / 1000.0)
+            }
+        }
+        return ["-20k", "-10k", "0", "+10k", "+20k"]
+    }
+
+    private var iqBandwidthHz: Double {
+        if vm.snap.bandwidthHz > 0 { return Double(vm.snap.bandwidthHz) }
+        return 6000.0
+    }
+
     private func drawDspSpectrum(context: inout GraphicsContext, size: CGSize) {
         let insetLeft: CGFloat = 8
         let insetRight: CGFloat = 8
@@ -565,74 +632,86 @@ struct SpectrumView: View {
             context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
         }
 
-        // 频率轴标注：-Fs/2、0、+Fs/2（中心频）
-        let fs = vm.snap.dspSpec.sampleRate > 0 ? vm.snap.dspSpec.sampleRate : Double(vm.snap.dspSpec.meta.fsHz)
-        let labels: [String]
-        if fs > 0 {
-            let half = fs / 2000.0
-            if half >= 10 {
-                labels = [String(format: "-%.0fk", half), "0", String(format: "+%.0fk", half)]
-            } else {
-                labels = [String(format: "-%.1fk", half), "0", String(format: "+%.1fk", half)]
-            }
-        } else {
-            labels = ["-Fs/2", "0", "+Fs/2"]
+        // 真实绝对频率刻度（基于 center_hz 与显示 span；未知中心频回退相对刻度）
+        let labels = iqFrequencyLabels()
+        for (i, label) in labels.enumerated() {
+            let x = plot.minX + plot.width * CGFloat(i) / 4.0
+            context.draw(Text(label)
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(Theme.muted),
+                         at: CGPoint(x: x, y: plot.maxY + 9),
+                         anchor: i == 0 ? .leading : (i == 4 ? .trailing : .center))
         }
-        context.draw(Text(labels[0]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
-                     at: CGPoint(x: plot.minX, y: plot.maxY + 9), anchor: .leading)
-        context.draw(Text(labels[1]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
-                     at: CGPoint(x: plot.midX, y: plot.maxY + 9), anchor: .center)
-        context.draw(Text(labels[2]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
-                     at: CGPoint(x: plot.maxX, y: plot.maxY + 9), anchor: .trailing)
 
-        // 中心频竖线
+        let halfHz = iqDisplayHalfHz
+        let tuneX = plot.minX + plot.width * CGFloat(iqTuneRatio)
+
+        // 当前滤波带宽半透明通带阴影（中心 ±bw/2）
+        let bwRatio = iqBandwidthHz / (2.0 * halfHz)
+        let passHalfW = plot.width * CGFloat(bwRatio * 0.5)
+        if passHalfW > 0.5 {
+            let x0 = max(plot.minX, tuneX - passHalfW)
+            let x1 = min(plot.maxX, tuneX + passHalfW)
+            if x1 > x0 {
+                let rect = CGRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height)
+                context.fill(Path(rect), with: .color(Theme.accent.opacity(0.15)))
+            }
+        }
+
+        // 中心调谐红色细竖线
         var centerLine = Path()
-        centerLine.move(to: CGPoint(x: plot.midX, y: plot.minY))
-        centerLine.addLine(to: CGPoint(x: plot.midX, y: plot.maxY))
-        context.stroke(centerLine, with: .color(Theme.accent.opacity(0.55)),
-                       style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        centerLine.move(to: CGPoint(x: tuneX, y: plot.minY))
+        centerLine.addLine(to: CGPoint(x: tuneX, y: plot.maxY))
+        context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
 
-        let bins = vm.snap.dspSpec.bins
-        guard bins.count >= 2 else { return }
-        let minDb = vm.snap.dspSpec.autoMinDb
-        let maxDb = vm.snap.dspSpec.autoMaxDb > minDb + 6 ? vm.snap.dspSpec.autoMaxDb : minDb + 40
-        let span = max(maxDb - minDb, 1)
+        // 显示曲线：SNR 相对自适应噪底，固定物理动态范围
+        let spec = vm.snap.dspSpec
+        let values = spec.snrBins.count == spec.bins.count
+            ? spec.snrBins
+            : spec.bins.map { $0 - spec.noiseFloorDb }
+        guard values.count >= 2 else { return }
+        let freqs = spec.frequencies
+        let minSnr = spec.snrMinDb
+        let maxSnr = spec.snrMaxDb > minSnr + 6 ? spec.snrMaxDb : minSnr + 34.5
+        let span = max(maxSnr - minSnr, 1)
 
-        var line = Path()
-        var area = Path()
-        var peakIndex = 0
+        var points: [CGPoint] = []
+        points.reserveCapacity(values.count)
+        var peakPoint = CGPoint(x: tuneX, y: plot.maxY)
         var peakValue = -Double.greatestFiniteMagnitude
-        for (index, value) in bins.enumerated() {
-            let x = plot.minX + plot.width * CGFloat(index) / CGFloat(bins.count - 1)
-            let ratio = CGFloat(min(max((value - minDb) / span, 0), 1))
+        for (index, value) in values.enumerated() {
+            let f = index < freqs.count
+                ? freqs[index]
+                : (Double(index) / Double(values.count - 1) - 0.5) * 2.0 * halfHz
+            guard abs(f) <= halfHz * 1.02 else { continue }
+            let x = plot.midX + plot.width * CGFloat(f / (2.0 * halfHz))
+            let ratio = CGFloat(min(max((value - minSnr) / span, 0), 1))
             let y = plot.maxY - plot.height * ratio
             let p = CGPoint(x: x, y: y)
+            points.append(p)
             if value > peakValue {
                 peakValue = value
-                peakIndex = index
-            }
-            if index == 0 {
-                line.move(to: p)
-                area.move(to: CGPoint(x: x, y: plot.maxY))
-                area.addLine(to: p)
-            } else {
-                line.addLine(to: p)
-                area.addLine(to: p)
+                peakPoint = p
             }
         }
-        area.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
+        guard points.count >= 2 else { return }
+
+        var line = Path()
+        line.move(to: points[0])
+        for p in points.dropFirst() { line.addLine(to: p) }
+        var area = Path()
+        area.move(to: CGPoint(x: points[0].x, y: plot.maxY))
+        for p in points { area.addLine(to: p) }
+        area.addLine(to: CGPoint(x: points[points.count - 1].x, y: plot.maxY))
         area.closeSubpath()
         context.fill(area, with: .linearGradient(
-            Gradient(colors: [Theme.accent.opacity(0.34), Theme.accent.opacity(0.02)]),
+            Gradient(colors: [Theme.accent.opacity(0.30), Theme.accent.opacity(0.02)]),
             startPoint: CGPoint(x: 0, y: plot.minY),
             endPoint: CGPoint(x: 0, y: plot.maxY)))
-        context.stroke(line, with: .color(Theme.accent), lineWidth: 1.6)
+        context.stroke(line, with: .color(Theme.accent), lineWidth: 1.5)
 
-        // 峰值标注点
-        let px = plot.minX + plot.width * CGFloat(peakIndex) / CGFloat(bins.count - 1)
-        let pr = CGFloat(min(max((peakValue - minDb) / span, 0), 1))
-        let py = plot.maxY - plot.height * pr
-        let dot = Path(ellipseIn: CGRect(x: px - 2.5, y: py - 2.5, width: 5, height: 5))
+        let dot = Path(ellipseIn: CGRect(x: peakPoint.x - 2.5, y: peakPoint.y - 2.5,
+                                         width: 5, height: 5))
         context.fill(dot, with: .color(Theme.amber))
     }
 }

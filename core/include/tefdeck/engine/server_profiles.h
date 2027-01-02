@@ -15,7 +15,7 @@ struct ServerProfile {
     bool guest_only = false;
     bool auto_reconnect = true;
     std::string note;
-    std::string audio_mode = "none"; // "none", "http_pull", "rtp_push"
+    std::string audio_mode = "none"; // "none", "ws_pull", "http_pull", "rtp_push"
     std::string audio_stream_url;
     uint16_t rtp_port = 5004;
     uint64_t last_connected_ms = 0;

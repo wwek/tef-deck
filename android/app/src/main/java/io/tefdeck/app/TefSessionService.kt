@@ -468,7 +468,7 @@ class TefSessionService : Service() {
         return withHandle(false) { h -> NativeBridge.nativeTouchServerProfile(h, id, rttMs) }
     }
 
-    fun startNetAudio(mode: Int, httpUrl: String, rtpPort: Int): Boolean {
+    fun startNetAudio(mode: Int, httpUrl: String, rtpPort: Int, password: String = ""): Boolean {
         val h = handleRwLock.read { handle }
         if (h == 0L || destroying.get()) {
             statusMessage = getString(R.string.status_native_unavailable)
@@ -496,7 +496,7 @@ class TefSessionService : Service() {
                 return@submitConnTask
             }
             val ok = withHandle(false) { hh ->
-                NativeBridge.nativeStartNetAudio(hh, mode, httpUrl, clampedPort)
+                NativeBridge.nativeStartNetAudio(hh, mode, httpUrl, clampedPort, password)
             }
             if (!ok) {
                 if (netAudioGen.get() == myGen) {
@@ -811,6 +811,9 @@ class TefSessionService : Service() {
     }
 
     fun hasServerPassword(id: String): Boolean = credentialVault.hasPassword(id)
+
+    fun serverPassword(id: String): String =
+        if (id.isBlank()) "" else credentialVault.loadPassword(id)
 
     fun removeServerProfile(id: String): Boolean {
         val ok = withHandle(false) { h -> NativeBridge.nativeRemoveServerProfile(h, id) }

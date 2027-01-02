@@ -1,4 +1,4 @@
-/* TEFDeck iOS en localization (225 keys) */
+/* TEFDeck iOS en localization (233 keys) */
 "tab_tuner" = "Tuner";
 "tab_spectrum" = "Spectrum";
 "tab_servers" = "Hosts & Favorites";
@@ -60,7 +60,7 @@
 "audio_playing" = "Network audio · Playing";
 "audio_connecting" = "Network audio · Connecting…";
 "audio_error" = "Network audio error";
-"audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_detail_stopped" = "WebSocket · /ws/audio";
 "audio_ready" = "Audio ready · Tap to play";
 "audio_session_failed" = "Audio session activation failed";
 "audio_engine_failed_fmt" = "Audio engine failed: %@";
@@ -155,7 +155,7 @@
 "seg_hosts" = "Hosts";
 "seg_favorites" = "Favorites";
 "servers_header" = "Tap a host to connect · Swipe left to edit or delete";
-"servers_footer" = "Preset 10.8.8.56 template; XDR control over TCP (7373), audio via HTTP Pull (/audio) or RTP Push.";
+"servers_footer" = "Preset 10.8.8.56 template; XDR control over TCP (7373), audio via WebSocket Pull (/ws/audio) or RTP Push.";
 "server_connected" = "Connected";
 "server_current" = "Current";
 "server_guest" = "Guest";
@@ -210,13 +210,13 @@
 "lang_ko" = "Korean";
 "settings_audio" = "Network Audio";
 "settings_auto_audio" = "Auto-play audio on connect";
-"settings_auto_audio_footer" = "Off by default: the /audio stream starts only when you tap play in the audio capsule and is released when the app is backgrounded while stopped or muted.";
+"settings_auto_audio_footer" = "Off by default: the /ws/audio stream starts only when you tap play in the audio capsule and is released when the app is backgrounded while stopped or muted.";
 "settings_about" = "About";
 "about_app" = "App";
 "about_version" = "Version";
 "about_bundle" = "App ID";
 "about_network_mode" = "Network mode";
-"about_network_only" = "Network-only (XDR TCP / HTTP audio)";
+"about_network_only" = "Network-only (XDR TCP / WebSocket audio)";
 "iq_live_start" = "Live";
 "iq_live_running" = "Live On";
 "iq_snapshot" = "Snapshot";
@@ -224,3 +224,11 @@
 "iq_show_gap_rows" = "Show gap rows on timeline";
 "iq_show_gap_rows_detail" = "Off by default: stacks real data rows compactly; enable to insert gap rows on the timeline.";
 "iq_gap_note_compact" = "Compact waterfall stacks real IQ rows only; gap timing stays in the status bar and discontinuous blocks are never stitched";
+"host_audio_ws" = "WebSocket Audio";
+"audio_taken_over" = "Audio taken over by another device";
+"audio_drop_fmt" = "Dropped %d";
+"server_audio_ws_option" = "WebSocket (/ws/audio)";
+"server_audio_hint_ws" = "Defaults to ws://<host>/ws/audio (firmware default is IMA-ADPCM, ~397 kbps); use ?fmt=pcm for lossless PCM (1536 kbps).";
+"server_audio_format" = "Codec";
+"server_audio_format_adpcm" = "ADPCM (~397 kbps)";
+"server_audio_format_pcm" = "PCM (1536 kbps)";

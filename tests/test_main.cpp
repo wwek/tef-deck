@@ -1115,6 +1115,24 @@ void testDspRingIqSpectrum()
                   snap.spectrum.min_freq_hz == snap.spectrum.frequencies_hz.front() &&
                   snap.spectrum.max_freq_hz == snap.spectrum.frequencies_hz.back(),
               "fixture 15000 frequency axis spans +-fs/2 in ascending order");
+        check(snap.spectrum.snr_bins_db.size() == 128 &&
+                  snap.spectrum.waterfall_snr_db.size() ==
+                      snap.spectrum.waterfall_db.size() &&
+                  snap.spectrum.noise_floor_db < 0.0f &&
+                  snap.spectrum.snr_min_db == 1.5f && snap.spectrum.snr_max_db == 36.0f,
+              "DSP Ring IQ exports adaptive noise floor SNR bins and waterfall rows",
+              "floor=" + std::to_string(snap.spectrum.noise_floor_db) +
+                  " snr_rows=" + std::to_string(snap.spectrum.waterfall_snr_db.size()));
+        if (snap.spectrum.snr_bins_db.size() == snap.spectrum.bins_db.size()) {
+            std::vector<float> snr_sorted = snap.spectrum.snr_bins_db;
+            std::sort(snr_sorted.begin(), snr_sorted.end());
+            const float floor_snr = snr_sorted[snr_sorted.size() * 32 / 100];
+            const float peak_snr =
+                *std::max_element(snap.spectrum.snr_bins_db.begin(), snap.spectrum.snr_bins_db.end());
+            check(std::fabs(floor_snr) < 3.0f && peak_snr > 18.0f,
+                  "DSP Ring IQ SNR display curve keeps noise near 0 dB and carrier sharp",
+                  "floor_snr=" + std::to_string(floor_snr) + " peak_snr=" + std::to_string(peak_snr));
+        }
 
         // Noise floor from median bin; strong station features at 0 Hz carrier and
         // sidelobes near +-317 Hz (+-330 Hz bin) / +-635 Hz (+-659 Hz bin).
@@ -5908,6 +5926,181 @@ void testDspMemoryIqUacPipeline()
     }
 }
 
+void testWsAudioProtocol()
+{
+    // 1. IADP IMA-ADPCM block decode: known vector checks L/R output and index advance.
+    {
+        std::vector<uint8_t> block(18, 0);
+        block[0] = 'I'; block[1] = 'A'; block[2] = 'D'; block[3] = 'P';
+        block[4] = 1;
+        block[6] = 2; // frames = 2
+        // pred[0]=0 index[0]=0, pred[1]=1000 index[1]=10
+        block[8] = 0; block[9] = 0; block[10] = 0;
+        block[12] = static_cast<uint8_t>(1000 & 0xFF);
+        block[13] = static_cast<uint8_t>((1000 >> 8) & 0xFF);
+        block[14] = 10;
+        block[16] = 0x07; // L=7 (delta 11), R=0 (delta 2)
+        block[17] = 0x81; // L=1 (delta 6), R=8 (delta 2 negative)
+        std::vector<int16_t> pcm;
+        uint16_t frames = 0;
+        check(audio::decodeImaAdpcmBlock(block.data(), block.size(), &pcm, &frames) &&
+                  frames == 2 && pcm.size() == 4 && pcm[0] == 11 && pcm[1] == 1002 &&
+                  pcm[2] == 17 && pcm[3] == 1000,
+              "IADP IMA-ADPCM known vector decodes left/right samples and advances indexes",
+              pcm.size() == 4 ? ("pcm=" + std::to_string(pcm[0]) + "," + std::to_string(pcm[1]) +
+                                 "," + std::to_string(pcm[2]) + "," + std::to_string(pcm[3]))
+                              : "empty");
+        block[0] = 'X';
+        check(!audio::decodeImaAdpcmBlock(block.data(), block.size(), &pcm, &frames),
+              "IADP decoder rejects bad magic");
+        block[0] = 'I'; block[10] = 99;
+        check(!audio::decodeImaAdpcmBlock(block.data(), block.size(), &pcm, &frames),
+              "IADP decoder rejects out-of-range step index");
+        block[10] = 0;
+        check(!audio::decodeImaAdpcmBlock(block.data(), 17, &pcm, &frames),
+              "IADP decoder rejects truncated payload");
+    }
+
+    // 2. 8-byte 0x54 header, PCM unpack, raw_iq safe gain, seq loss and wrap.
+    {
+        auto makePacket = [](uint8_t flags, uint16_t seq, uint8_t raw_iq,
+                             const std::vector<uint8_t>& payload) {
+            std::vector<uint8_t> msg(8U + payload.size(), 0);
+            msg[0] = 0x54;
+            msg[1] = flags;
+            msg[2] = static_cast<uint8_t>(seq & 0xFFU);
+            msg[3] = static_cast<uint8_t>((seq >> 8) & 0xFFU);
+            msg[4] = raw_iq;
+            msg[5] = 0;
+            msg[6] = static_cast<uint8_t>(payload.size() & 0xFFU);
+            msg[7] = static_cast<uint8_t>((payload.size() >> 8) & 0xFFU);
+            std::copy(payload.begin(), payload.end(), msg.begin() + 8);
+            return msg;
+        };
+        auto pcm16 = [](int16_t l, int16_t r) {
+            std::vector<uint8_t> out(4);
+            const uint16_t ul = static_cast<uint16_t>(l);
+            const uint16_t ur = static_cast<uint16_t>(r);
+            out[0] = static_cast<uint8_t>(ul & 0xFFU);
+            out[1] = static_cast<uint8_t>((ul >> 8) & 0xFFU);
+            out[2] = static_cast<uint8_t>(ur & 0xFFU);
+            out[3] = static_cast<uint8_t>((ur >> 8) & 0xFFU);
+            return out;
+        };
+        auto pkt = makePacket(0, 7, 0, pcm16(16384, -16384));
+        audio::WsAudioPacketView view;
+        check(audio::parseWsAudioPacket(pkt.data(), pkt.size(), &view) &&
+                  view.flags == 0 && view.seq == 7 && view.raw_iq == 0 &&
+                  view.payload_len == 4 && view.payload == pkt.data() + 8,
+              "8-byte 0x54 audio packet header parses flags/seq/raw_iq/payload_len");
+        auto bad_magic = pkt; bad_magic[0] = 0x55;
+        check(!audio::parseWsAudioPacket(bad_magic.data(), bad_magic.size(), &view),
+              "audio packet parser rejects non-0x54 magic");
+        auto truncated = pkt; truncated.pop_back();
+        check(!audio::parseWsAudioPacket(truncated.data(), truncated.size(), &view),
+              "audio packet parser rejects payload shorter than declared length");
+
+        audio::WsAudioPacketDecoder dec;
+        std::vector<float> out;
+        check(dec.feed(pkt.data(), pkt.size(), &out) && out.size() == 2 &&
+                  std::fabs(out[0] - 0.5f) < 1e-4f && std::fabs(out[1] + 0.5f) < 1e-4f,
+              "WS audio decoder unpacks PCM16 stereo little-endian to float");
+        auto raw_pkt = makePacket(0, 8, 1, pcm16(16384, -16384));
+        check(dec.feed(raw_pkt.data(), raw_pkt.size(), &out) && out.size() == 2 &&
+                  std::fabs(out[0] - 0.125f) < 1e-4f && std::fabs(out[1] + 0.125f) < 1e-4f,
+              "WS audio decoder applies 0.25 safe gain for raw_iq packets");
+        auto loss_pkt = makePacket(0, 11, 0, pcm16(1000, 2000)); // expected 9 -> jump to 11 => 2 lost
+        check(dec.feed(loss_pkt.data(), loss_pkt.size(), &out) &&
+                  dec.stats().dropped_packets == 2 && dec.stats().packets == 3,
+              "WS audio decoder counts seq gaps as dropped_packets");
+        auto bad_pkt = pkt; bad_pkt[0] = 0x00;
+        check(!dec.feed(bad_pkt.data(), bad_pkt.size(), &out) &&
+                  dec.stats().invalid_packets == 1,
+              "WS audio decoder counts malformed packets");
+
+        audio::WsAudioPacketDecoder wrap;
+        wrap.feed(makePacket(0, 0xFFFE, 0, pcm16(1, 1)).data(), 12, &out);
+        const auto wrap_pkt_a = makePacket(0, 0xFFFF, 0, pcm16(1, 1));
+        const auto wrap_pkt_b = makePacket(0, 0x0000, 0, pcm16(1, 1));
+        const auto wrap_pkt_c = makePacket(0, 0x0003, 0, pcm16(1, 1));
+        wrap.feed(wrap_pkt_a.data(), wrap_pkt_a.size(), &out);
+        wrap.feed(wrap_pkt_b.data(), wrap_pkt_b.size(), &out);
+        check(wrap.stats().dropped_packets == 0, "WS audio seq tracking wraps 0xFFFF -> 0x0000 cleanly");
+        wrap.feed(wrap_pkt_c.data(), wrap_pkt_c.size(), &out);
+        check(wrap.stats().dropped_packets == 2, "WS audio seq tracking counts loss across wrap");
+
+        // ADPCM packet uses flags.bit0=1 and decodes IADP payload.
+        std::vector<uint8_t> block(18, 0);
+        block[0] = 'I'; block[1] = 'A'; block[2] = 'D'; block[3] = 'P';
+        block[4] = 1; block[6] = 2; block[14] = 10; block[16] = 0x07; block[17] = 0x81;
+        auto adpcm_pkt = makePacket(1, 12, 0, block);
+        audio::WsAudioPacketDecoder adpcm_dec;
+        check(adpcm_dec.feed(adpcm_pkt.data(), adpcm_pkt.size(), &out) && out.size() == 4 &&
+                  adpcm_dec.stats().last_packet_adpcm && adpcm_dec.stats().frames == 2,
+              "WS audio packet decoder adaptively decodes IMA-ADPCM via flags.bit0");
+    }
+
+    // 3. RFC6455 frame parse, masked client frames, and CLOSE codes.
+    {
+        const uint8_t bin5[] = {0x82, 0x05, 1, 2, 3, 4, 5};
+        audio::WsFrameHeader hdr;
+        check(audio::parseWsFrameHeader(bin5, sizeof(bin5), &hdr) == audio::WsFrameParseResult::Ok &&
+                  hdr.fin && hdr.opcode == 0x2 && !hdr.masked && hdr.payload_len == 5 &&
+                  hdr.header_len == 2,
+              "RFC6455 parses unmasked binary frame with 7-bit length");
+        const uint8_t bin16[] = {0x82, 126, 0x00, 0xC8};
+        check(audio::parseWsFrameHeader(bin16, sizeof(bin16), &hdr) ==
+                      audio::WsFrameParseResult::NeedMore &&
+                  audio::parseWsFrameHeader(bin16, sizeof(bin16), &hdr, 200) ==
+                      audio::WsFrameParseResult::NeedMore,
+              "RFC6455 16-bit length frame waits for full payload");
+        std::vector<uint8_t> bin16_full(4 + 200, 0);
+        std::memcpy(bin16_full.data(), bin16, sizeof(bin16));
+        check(audio::parseWsFrameHeader(bin16_full.data(), bin16_full.size(), &hdr) ==
+                      audio::WsFrameParseResult::Ok &&
+                  hdr.payload_len == 200 && hdr.header_len == 4,
+              "RFC6455 parses 16-bit extended payload length");
+        std::vector<uint8_t> bin64_full(10 + 66000, 0);
+        bin64_full[0] = 0x82; bin64_full[1] = 127;
+        const uint64_t plen = 66000;
+        for (int i = 0; i < 8; ++i) {
+            bin64_full[2 + i] = static_cast<uint8_t>((plen >> ((7 - i) * 8)) & 0xFFU);
+        }
+        check(audio::parseWsFrameHeader(bin64_full.data(), bin64_full.size(), &hdr) ==
+                      audio::WsFrameParseResult::Ok &&
+                  hdr.payload_len == 66000 && hdr.header_len == 10,
+              "RFC6455 parses 64-bit extended payload length");
+        const uint8_t bad_rsv[] = {0xC2, 0x00};
+        check(audio::parseWsFrameHeader(bad_rsv, sizeof(bad_rsv), &hdr) ==
+                  audio::WsFrameParseResult::Error,
+              "RFC6455 rejects non-zero RSV bits");
+        const uint8_t bad_ctl[] = {0x89, 126, 0x00, 0x7E};
+        check(audio::parseWsFrameHeader(bad_ctl, sizeof(bad_ctl), &hdr, 200) ==
+                  audio::WsFrameParseResult::Error,
+              "RFC6455 rejects oversized control frame");
+
+        const uint8_t pong_payload[] = {'h', 'i'};
+        const auto masked = audio::buildWsClientFrame(0xAU, pong_payload, 2, 0x11223344U);
+        check(masked.size() == 8 && masked[0] == 0x8A && (masked[1] & 0x80U) != 0 &&
+                  (masked[1] & 0x7FU) == 2 &&
+                  static_cast<uint8_t>(masked[6] ^ 0x44U) == 'h' &&
+                  static_cast<uint8_t>(masked[7] ^ 0x33U) == 'i',
+              "RFC6455 client frame builder masks PONG payload");
+        check(audio::parseWsFrameHeader(masked.data(), masked.size(), &hdr) ==
+                      audio::WsFrameParseResult::Ok &&
+                  hdr.masked && hdr.opcode == 0xAU && hdr.payload_len == 2 &&
+                  hdr.mask[0] == 0x44 && hdr.mask[1] == 0x33,
+              "RFC6455 parser decodes masked client frame header");
+
+        const uint8_t close_1008[] = {0x03, 0xF0};
+        uint16_t close_code = 0;
+        check(audio::parseWsCloseCode(close_1008, 2, &close_code) && close_code == 1008,
+              "RFC6455 CLOSE payload parses 1008 policy violation code");
+        check(!audio::parseWsCloseCode(nullptr, 0, &close_code) && close_code == 1005,
+              "RFC6455 empty CLOSE payload yields 1005 no-status");
+    }
+}
+
 void testNetAudioReceiverAndProfiles()
 {
     // 1. Safe HTTP URL validation (CRLF injection, bad scheme, port bounds).
@@ -5928,6 +6121,16 @@ void testNetAudioReceiverAndProfiles()
           "HTTP audio URL rejects out-of-range port");
     check(audio::defaultHttpAudioUrlForHost("10.0.0.8") == "http://10.0.0.8/audio",
           "Default HTTP audio URL derives from host");
+    check(audio::defaultWsAudioUrlForHost("10.8.8.56") == "ws://10.8.8.56/ws/audio",
+          "Default WebSocket audio URL is minimal /ws/audio without fmt query");
+    check(audio::parseSafeWsAudioUrl("ws://10.8.8.56/ws/audio?fmt=pcm", &parsed, &err) &&
+              parsed.host == "10.8.8.56" && parsed.port == 80 &&
+              parsed.path == "/ws/audio?fmt=pcm",
+          "Valid ws:// audio URL parses host, port, and query path");
+    check(!audio::parseSafeWsAudioUrl("http://10.8.8.56/audio", &parsed, &err),
+          "ws URL parser rejects http scheme");
+    check(!audio::parseSafeWsAudioUrl("ws://10.8.8.56/ws/audio\r\nX-Inject: 1", &parsed, &err),
+          "ws URL parser rejects CRLF injection");
 
     // 2. ServerProfileStore backward compatibility (legacy JSON without audio_mode/rtp_port)
     //    and round-trip persistence of new fields.
@@ -5963,6 +6166,55 @@ void testNetAudioReceiverAndProfiles()
                   reloaded.findProfile(pid)->audio_stream_url == "http://192.168.50.10/audio",
               "Reloads server profile audio_mode, audio_stream_url, and rtp_port");
         std::remove(new_path.c_str());
+
+        // ws_pull serialization and legacy http://host/audio -> ws://host/ws/audio migration.
+        const std::string ws_path = tempTestPath("tefdeck_ws_audio_servers.json");
+        engine::ServerProfile w;
+        w.name = "ESP32 WS";
+        w.host = "10.8.8.56";
+        w.port = 7373;
+        w.audio_mode = "ws_pull";
+        w.audio_stream_url = "ws://10.8.8.56/ws/audio";
+        std::string wid;
+        check(store.addProfile(w, &wid) && store.save(ws_path, true),
+              "Saves ws_pull server profile");
+        engine::ServerProfileStore ws_loaded;
+        check(ws_loaded.load(ws_path) && ws_loaded.findProfile(wid) != nullptr &&
+                  ws_loaded.findProfile(wid)->audio_mode == "ws_pull" &&
+                  ws_loaded.findProfile(wid)->audio_stream_url == "ws://10.8.8.56/ws/audio",
+              "Reloads ws_pull server profile audio_mode and ws URL");
+        std::remove(ws_path.c_str());
+
+        engine::ServerProfile legacy_http;
+        legacy_http.name = "Legacy ESP32";
+        legacy_http.host = "10.8.8.56";
+        legacy_http.port = 7373;
+        legacy_http.audio_mode = "http_pull";
+        legacy_http.audio_stream_url = "http://10.8.8.56/audio";
+        std::string lid;
+        check(store.addProfile(legacy_http, &lid) && store.findProfile(lid) != nullptr,
+              "Adds legacy http://10.8.8.56/audio profile");
+        const auto* migrated_l = store.findProfile(lid);
+        check(migrated_l != nullptr && migrated_l->audio_mode == "ws_pull" &&
+                  migrated_l->audio_stream_url == "ws://10.8.8.56/ws/audio",
+              "Legacy http://host/audio profile migrates to ws://host/ws/audio ws_pull");
+
+        const std::string legacy_json_path = tempTestPath("tefdeck_legacy_http_audio.json");
+        {
+            std::ofstream out(legacy_json_path, std::ios::trunc);
+            out << "{\"version\":1,\"profiles\":[{\"id\":\"legacy_ws\","
+                   "\"name\":\"Legacy\",\"host\":\"10.8.8.56\",\"port\":7373,"
+                   "\"audio_mode\":\"http_pull\","
+                   "\"audio_stream_url\":\"http://10.8.8.56/audio\"}]}\n";
+        }
+        engine::ServerProfileStore legacy_loaded;
+        check(legacy_loaded.load(legacy_json_path) &&
+                  legacy_loaded.findProfile("legacy_ws") != nullptr &&
+                  legacy_loaded.findProfile("legacy_ws")->audio_mode == "ws_pull" &&
+                  legacy_loaded.findProfile("legacy_ws")->audio_stream_url ==
+                      "ws://10.8.8.56/ws/audio",
+              "Loading legacy http://10.8.8.56/audio JSON migrates to ws://10.8.8.56/ws/audio");
+        std::remove(legacy_json_path.c_str());
     }
 
 #ifndef _WIN32
@@ -6065,6 +6317,220 @@ void testNetAudioReceiverAndProfiles()
                   "HTTP Pull preserves exact L/R PCM16 channel samples");
         }
         check(!rx.isRunning(), "HTTP Pull stops cleanly without hanging after EOF/disconnect");
+    }
+
+    // 3b. Loopback mock WS /ws/audio: auto-login token, IADP binary, PING/PONG, kick takeover.
+    {
+        int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        check(listen_fd >= 0, "Mock WS audio server socket creates");
+        int reuse = 1;
+        ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        struct sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        check(::bind(listen_fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0 &&
+                  ::listen(listen_fd, 4) == 0,
+              "Mock WS audio server binds and listens");
+        socklen_t alen = sizeof(addr);
+        ::getsockname(listen_fd, reinterpret_cast<struct sockaddr*>(&addr), &alen);
+        const uint16_t ws_port = ntohs(addr.sin_port);
+
+        std::atomic<bool> srv_stop {false};
+        std::atomic<int> login_ok {0};
+        std::atomic<int> handshake_ok {0};
+        std::atomic<int> pong_ok {0};
+        std::thread srv([&]() {
+            auto acceptWithTimeout = [&](int ms) -> int {
+                for (int waited = 0; waited < ms && !srv_stop.load(); waited += 25) {
+                    struct pollfd pfd {};
+                    pfd.fd = listen_fd;
+                    pfd.events = POLLIN;
+                    if (::poll(&pfd, 1, 25) > 0) {
+                        return ::accept(listen_fd, nullptr, nullptr);
+                    }
+                }
+                return -1;
+            };
+            auto recvUntil = [&](int fd, const std::string& needle, int ms) -> std::string {
+                std::string data;
+                const auto deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::milliseconds(ms);
+                while (!srv_stop.load() && std::chrono::steady_clock::now() < deadline &&
+                       data.size() < 8192) {
+                    struct pollfd pfd {};
+                    pfd.fd = fd;
+                    pfd.events = POLLIN;
+                    if (::poll(&pfd, 1, 50) <= 0) continue;
+                    char buf[1024];
+                    const auto n = ::recv(fd, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    data.append(buf, static_cast<size_t>(n));
+                    if (data.find(needle) != std::string::npos) break;
+                }
+                return data;
+            };
+
+            auto b64 = [](const uint8_t* data, size_t len) -> std::string {
+                static const char kTab[] =
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                std::string out;
+                size_t i = 0;
+                while (i + 3U <= len) {
+                    const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                                       (static_cast<uint32_t>(data[i + 1]) << 8) |
+                                       static_cast<uint32_t>(data[i + 2]);
+                    out.push_back(kTab[(v >> 18) & 63U]);
+                    out.push_back(kTab[(v >> 12) & 63U]);
+                    out.push_back(kTab[(v >> 6) & 63U]);
+                    out.push_back(kTab[v & 63U]);
+                    i += 3U;
+                }
+                if (i < len) {
+                    const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                                       (i + 1U < len ? (static_cast<uint32_t>(data[i + 1]) << 8) : 0U);
+                    out.push_back(kTab[(v >> 18) & 63U]);
+                    out.push_back(kTab[(v >> 12) & 63U]);
+                    out.push_back((i + 1U < len) ? kTab[(v >> 6) & 63U] : '=');
+                    out.push_back('=');
+                }
+                return out;
+            };
+            auto sendIadpAndPing = [&](int fd) {
+                std::vector<uint8_t> block(18, 0);
+                block[0] = 'I'; block[1] = 'A'; block[2] = 'D'; block[3] = 'P';
+                block[4] = 1; block[6] = 2;
+                block[12] = static_cast<uint8_t>(1000 & 0xFF); block[13] = 0x03;
+                block[14] = 10; block[16] = 0x07; block[17] = 0x81;
+                std::vector<uint8_t> pkt(8 + block.size(), 0);
+                pkt[0] = 0x54; pkt[1] = 1; pkt[2] = 0; pkt[3] = 0; pkt[4] = 0;
+                pkt[6] = static_cast<uint8_t>(block.size());
+                std::copy(block.begin(), block.end(), pkt.begin() + 8);
+                std::vector<uint8_t> frame = {0x82, static_cast<uint8_t>(pkt.size())};
+                frame.insert(frame.end(), pkt.begin(), pkt.end());
+                (void)::send(fd, frame.data(), frame.size(), 0);
+                const uint8_t ping[] = {0x89, 0x02, 'h', 'i'};
+                (void)::send(fd, ping, sizeof(ping), 0);
+            };
+            auto waitMaskedPong = [&](int fd) -> bool {
+                std::string pong_bytes;
+                const auto deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::milliseconds(1200);
+                while (!srv_stop.load() && std::chrono::steady_clock::now() < deadline &&
+                       pong_bytes.size() < 8) {
+                    struct pollfd pfd {};
+                    pfd.fd = fd;
+                    pfd.events = POLLIN;
+                    if (::poll(&pfd, 1, 50) <= 0) continue;
+                    char buf[64];
+                    const auto n = ::recv(fd, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    pong_bytes.append(buf, static_cast<size_t>(n));
+                }
+                if (pong_bytes.size() < 8) return false;
+                if (static_cast<uint8_t>(pong_bytes[0]) != 0x8A) return false;
+                if ((static_cast<uint8_t>(pong_bytes[1]) & 0x80U) == 0) return false;
+                if ((static_cast<uint8_t>(pong_bytes[1]) & 0x7FU) != 2) return false;
+                const uint8_t* mask = reinterpret_cast<const uint8_t*>(pong_bytes.data() + 2);
+                const uint8_t b0 = static_cast<uint8_t>(pong_bytes[6]) ^ mask[0];
+                const uint8_t b1 = static_cast<uint8_t>(pong_bytes[7]) ^ mask[1];
+                return b0 == 'h' && b1 == 'i';
+            };
+
+            // 1) /api/auth/login POST -> 32-hex token.
+            int cfd = acceptWithTimeout(2000);
+            if (cfd >= 0) {
+                const std::string req = recvUntil(cfd, "\"password\":\"secret\"", 1000);
+                if (req.find("POST /api/auth/login HTTP/1.1") != std::string::npos &&
+                    req.find("\"password\":\"secret\"") != std::string::npos) {
+                    login_ok.store(1);
+                }
+                const std::string body =
+                    "{\"ok\":true,\"token\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}";
+                const std::string resp = "HTTP/1.1 200 OK\r\n"
+                                         "Content-Type: application/json\r\n"
+                                         "Content-Length: " + std::to_string(body.size()) +
+                                         "\r\nConnection: close\r\n\r\n" + body;
+                (void)::send(cfd, resp.data(), resp.size(), 0);
+                ::close(cfd);
+            }
+
+            // 2) Two short WS sessions: valid token handshake + IADP frame + PING/PONG,
+            //    then abrupt TCP close to simulate being replaced by a newer client.
+            for (int session = 0; session < 2; ++session) {
+                cfd = acceptWithTimeout(2000);
+                if (cfd < 0) break;
+                const std::string req = recvUntil(cfd, "\r\n\r\n", 1000);
+                std::string ws_key;
+                const size_t key_pos = req.find("Sec-WebSocket-Key:");
+                if (key_pos != std::string::npos) {
+                    const size_t vstart = req.find(':', key_pos) + 1U;
+                    const size_t vend = req.find("\r\n", vstart);
+                    ws_key = req.substr(vstart, vend - vstart);
+                    while (!ws_key.empty() && (ws_key.front() == ' ' || ws_key.front() == '\t')) {
+                        ws_key.erase(ws_key.begin());
+                    }
+                }
+                bool valid = req.find("GET /ws/audio") != std::string::npos &&
+                             req.find("token=a1b2c3d4e5f60718293a4b5c6d7e8f90") != std::string::npos &&
+                             !ws_key.empty();
+                std::string accept;
+                if (!ws_key.empty()) {
+                    const std::string hex_digest = protocol::sha1Hex(
+                        ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                    std::vector<uint8_t> digest;
+                    for (size_t i = 0; i + 1 < hex_digest.size(); i += 2) {
+                        digest.push_back(static_cast<uint8_t>(
+                            std::stoi(hex_digest.substr(i, 2), nullptr, 16)));
+                    }
+                    accept = b64(digest.data(), digest.size());
+                }
+                if (valid && !accept.empty()) handshake_ok.fetch_add(1);
+                const std::string resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                                         "Upgrade: websocket\r\n"
+                                         "Connection: Upgrade\r\n"
+                                         "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                (void)::send(cfd, resp.data(), resp.size(), 0);
+                sendIadpAndPing(cfd);
+                if (waitMaskedPong(cfd)) pong_ok.fetch_add(1);
+                ::close(cfd);
+            }
+        });
+
+        audio::NetAudioReceiver rx;
+        audio::NetAudioConfig cfg;
+        cfg.mode = audio::NetAudioMode::WsPull;
+        cfg.http_url = "ws://127.0.0.1:" + std::to_string(ws_port) + "/ws/audio";
+        cfg.password = "secret";
+        cfg.reconnect_initial_ms = 100;
+        cfg.reconnect_max_ms = 200;
+        check(rx.start(cfg), "WsPull receiver starts against loopback mock WS server");
+        std::vector<float> got;
+        audio::NetAudioStatus st;
+        for (int i = 0; i < 80; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            auto chunk = rx.takeFrames();
+            got.insert(got.end(), chunk.begin(), chunk.end());
+            st = rx.status();
+            if (st.taken_over && !rx.isRunning()) break;
+        }
+        rx.stop();
+        srv_stop.store(true);
+        srv.join();
+        ::close(listen_fd);
+        check(login_ok.load() == 1 && handshake_ok.load() == 2,
+              "WsPull auto-login obtains token, validates Sec-WebSocket-Accept and reconnects");
+        check(pong_ok.load() == 2, "WsPull replies to server PING with masked PONG");
+        check(st.codec == "adpcm" && st.bitrate_kbps == 397 && st.packets_received >= 2 &&
+                  st.frames_received >= 4 && st.bad_packets == 0 && got.size() >= 8,
+              "WsPull decodes live 0x54 IADP frames into stereo float audio",
+              "codec=" + st.codec + " packets=" + std::to_string(st.packets_received) +
+                  " frames=" + std::to_string(st.frames_received) + " bad=" +
+                  std::to_string(st.bad_packets));
+        check(st.taken_over && !rx.isRunning(),
+              "WsPull repeated short abrupt EOF marks taken_over and stops auto-reconnect",
+              "taken_over=" + std::to_string(st.taken_over) + " running=" + std::to_string(rx.isRunning()) +
+                  " err=" + st.last_error + " packets=" + std::to_string(st.packets_received));
     }
 
     // 4. Loopback Mock RTP/UDP Push sender (firmware PT=96 big-endian L16, loss & reorder).
@@ -7737,6 +8203,7 @@ int main()
     testDecodeLogExporterAndAlerts();
     testMp3RecordingAndTranscode();
     testWefaxSlantAndScheduler();
+    testWsAudioProtocol();
     testNetAudioReceiverAndProfiles();
     testServerProfileStore();
 #ifndef _WIN32

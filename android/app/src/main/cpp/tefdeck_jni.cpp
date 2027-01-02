@@ -644,7 +644,8 @@ Java_io_tefdeck_app_NativeBridge_nativeFeedAudio(JNIEnv* env, jobject, jlong han
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_tefdeck_app_NativeBridge_nativeStartNetAudio(JNIEnv* env, jobject, jlong handle,
-                                                        jint mode, jstring http_url, jint rtp_port)
+                                                        jint mode, jstring http_url, jint rtp_port,
+                                                        jstring password)
 {
     AndroidSession* session = sessionFrom(handle);
     if (session == nullptr) {
@@ -652,8 +653,9 @@ Java_io_tefdeck_app_NativeBridge_nativeStartNetAudio(JNIEnv* env, jobject, jlong
     }
     tefdeck::audio::NetAudioConfig cfg;
     cfg.mode = static_cast<tefdeck::audio::NetAudioMode>(
-        std::clamp<int>(static_cast<int>(mode), 0, 2));
+        std::clamp<int>(static_cast<int>(mode), 0, 3));
     cfg.http_url = jstringToUtf8(env, http_url);
+    cfg.password = jstringToUtf8(env, password);
     cfg.rtp_port = static_cast<uint16_t>(std::clamp<int>(rtp_port > 0 ? rtp_port : 5004, 1, 65535));
     return session->net_audio.start(cfg) ? JNI_TRUE : JNI_FALSE;
 }

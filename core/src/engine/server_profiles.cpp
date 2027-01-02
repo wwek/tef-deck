@@ -1,5 +1,6 @@
 #include "tefdeck/engine/server_profiles.h"
 
+#include "tefdeck/audio/net_audio_receiver.h"
 #include "tefdeck/io/tcp_transport.h"
 
 #include <nlohmann/json.hpp>
@@ -74,10 +75,28 @@ void ServerProfileStore::normalizeProfile(ServerProfile* profile)
     {
         std::string m = trimText(profile->audio_mode);
         for (char& c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (m != "http_pull" && m != "rtp_push") {
+        if (m != "http_pull" && m != "rtp_push" && m != "ws_pull") {
             m = "none";
         }
         profile->audio_mode = m;
+    }
+    // Migrate legacy ESP32 HTTP /audio profiles to ws://<host>/ws/audio.
+    if (profile->audio_mode == "http_pull" && !profile->host.empty()) {
+        const std::string default_http = audio::defaultHttpAudioUrlForHost(profile->host);
+        std::string lower_url = profile->audio_stream_url;
+        for (char& c : lower_url) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        std::string lower_default = default_http;
+        for (char& c : lower_default) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (profile->audio_stream_url.empty() || lower_url == lower_default) {
+            profile->audio_mode = "ws_pull";
+            profile->audio_stream_url = audio::defaultWsAudioUrlForHost(profile->host);
+        }
+    } else if (profile->audio_mode == "ws_pull" && profile->audio_stream_url.empty()) {
+        profile->audio_stream_url = audio::defaultWsAudioUrlForHost(profile->host);
     }
     if (profile->rtp_port == 0) {
         profile->rtp_port = 5004;

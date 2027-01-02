@@ -462,9 +462,16 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun applyCompanionAudio(host: String, audioMode: String, audioUrl: String, rtpPort: Int) {
+    private fun applyCompanionAudio(
+        host: String,
+        audioMode: String,
+        audioUrl: String,
+        rtpPort: Int,
+        password: String = "",
+    ) {
         val service = sessionService ?: return
         val modeIdx = when (audioMode.lowercase(Locale.US)) {
+            "ws_pull" -> 3
             "http_pull" -> 1
             "rtp_push" -> 2
             else -> 0
@@ -475,10 +482,17 @@ class MainActivity : ComponentActivity() {
         }
         val cleanHost = host.trim()
         val effectiveUrl = audioUrl.trim().ifEmpty {
-            if (cleanHost.contains(':') && !cleanHost.startsWith("[")) "http://[$cleanHost]/audio"
-            else "http://$cleanHost/audio"
+            if (modeIdx == 3) {
+                if (cleanHost.contains(':') && !cleanHost.startsWith("["))
+                    "ws://[$cleanHost]/ws/audio"
+                else
+                    "ws://$cleanHost/ws/audio"
+            } else {
+                if (cleanHost.contains(':') && !cleanHost.startsWith("[")) "http://[$cleanHost]/audio"
+                else "http://$cleanHost/audio"
+            }
         }
-        service.startNetAudio(modeIdx, effectiveUrl, rtpPort.coerceIn(1, 65535))
+        service.startNetAudio(modeIdx, effectiveUrl, rtpPort.coerceIn(1, 65535), password)
     }
 
     private fun connectSavedServer(
@@ -504,7 +518,7 @@ class MainActivity : ComponentActivity() {
                 showFeedback(msg, isError = true)
             }
         }
-        applyCompanionAudio(host, audioMode, audioUrl, rtpPort)
+        applyCompanionAudio(host, audioMode, audioUrl, rtpPort, service.serverPassword(id))
     }
 
     private fun stopTuner() {
@@ -3066,6 +3080,19 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                     Chip(
+                        label = "WebSocket",
+                        selected = netAudioRunning && netAudioMode == "ws_pull",
+                        onClick = {
+                            val rawUrl = httpUrl.trim()
+                            val hostPart = rawUrl.substringAfter("://", "").substringBefore("/")
+                            if (hostPart.isNotEmpty()) {
+                                sessionService?.startNetAudio(
+                                    3, "ws://$hostPart/ws/audio", rtpPort.toIntOrNull() ?: 5004
+                                )
+                            }
+                        },
+                    )
+                    Chip(
                         label = stringResource(R.string.data_plane_pill_none),
                         selected = !localRunning && !netAudioRunning,
                         onClick = {
@@ -3394,7 +3421,12 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(6.dp))
                     ChipFlow {
-                        listOf("none" to "None", "http_pull" to "HTTP Pull", "rtp_push" to "RTP Push").forEach { (key, lbl) ->
+                        listOf(
+                            "none" to "None",
+                            "ws_pull" to "WebSocket (/ws/audio)",
+                            "http_pull" to "HTTP Pull",
+                            "rtp_push" to "RTP Push",
+                        ).forEach { (key, lbl) ->
                             Chip(
                                 label = lbl,
                                 selected = srvAudioMode == key,
@@ -3402,12 +3434,19 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    if (srvAudioMode == "http_pull") {
+                    if (srvAudioMode == "http_pull" || srvAudioMode == "ws_pull") {
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = srvAudioUrl,
                             onValueChange = { srvAudioUrl = it },
-                            label = { Text("HTTP Audio URL (blank -> http://<host>/audio)") },
+                            label = {
+                                Text(
+                                    if (srvAudioMode == "ws_pull")
+                                        "WebSocket Audio URL (blank -> ws://<host>/ws/audio, optional ?fmt=pcm)"
+                                    else
+                                        "HTTP Audio URL (blank -> http://<host>/audio)",
+                                )
+                            },
                             colors = consoleTextFieldColors(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),

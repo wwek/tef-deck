@@ -20,7 +20,14 @@ struct SpectrumSnapshot {
     float max_freq_hz = 24000.0f;
     std::vector<float> frequencies_hz;
     std::vector<float> bins_db;
+    // DSP Ring IQ display SNR relative to adaptive noise floor (same length as bins_db).
+    std::vector<float> snr_bins_db;
+    float noise_floor_db = -120.0f;
+    float snr_min_db = 1.5f;
+    float snr_max_db = 36.0f;
     std::vector<float> waterfall_db; // rows * bins, oldest row first
+    // DSP Ring IQ waterfall display SNR rows (rows * bins, oldest first).
+    std::vector<float> waterfall_snr_db;
     std::vector<uint64_t> waterfall_times_ms; // UTC epoch ms per row, oldest first
     int waterfall_rows = 0;
     int waterfall_cols = 0;

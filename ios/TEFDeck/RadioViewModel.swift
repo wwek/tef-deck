@@ -70,6 +70,8 @@ final class RadioViewModel: ObservableObject {
     private var iqSingleIsStream = false
     private var autoConnectDone = false
     private var lastAudioProfile: ServerProfile?
+    private var lastAudioTakenOver = false
+    private var lastNetAudioRunning = false
     private var snrFetchInFlight = false
     private var snrTask: URLSessionDataTask?
     private var snrRequestGen = 0
@@ -158,8 +160,8 @@ final class RadioViewModel: ObservableObject {
                     cachedRawRows = rows
                     cachedRawCols = cols
                     cachedGapFlags = next.dspSpec.gapFlags
-                    cachedMinDb = next.dspSpec.autoMinDb
-                    cachedMaxDb = next.dspSpec.autoMaxDb
+                    cachedMinDb = next.dspSpec.snrMinDb
+                    cachedMaxDb = next.dspSpec.snrMaxDb
                     // 只提取非 gap 的真实数据行，最新行在前，用于紧凑连续瀑布
                     let wanted = min(delta, iqWaterfallSlots)
                     var newRows: [[Float]] = []
@@ -201,6 +203,21 @@ final class RadioViewModel: ObservableObject {
 
         if next.netAudio.running && !audioRunning {
             audioRunning = true
+        }
+        if lastNetAudioRunning && !next.netAudio.running && audioRunning {
+            audio.stop()
+            audioRunning = false
+        }
+        lastNetAudioRunning = next.netAudio.running
+        if next.netAudio.takenOver && !lastAudioTakenOver {
+            lastAudioTakenOver = true
+            if audioRunning {
+                audio.stop()
+                audioRunning = false
+            }
+            showToast(loc.t("audio_taken_over"))
+        } else if !next.netAudio.takenOver {
+            lastAudioTakenOver = false
         }
 
         updateIqRequestState(next)
@@ -310,18 +327,37 @@ final class RadioViewModel: ObservableObject {
                                            dark: Bool) -> CGImage? {
         guard cols > 0, visibleSlots > 0 else { return nil }
         let lo = Float(minDb)
-        let hi = Float(maxDb > minDb + 6 ? maxDb : minDb + 40)
+        let hi = Float(maxDb > minDb + 6 ? maxDb : minDb + 34.5)
         let span = max(hi - lo, 1)
         let stops = Theme.waterfallStops(dark: dark)
-        let outputBytes = cols * visibleSlots * 4
+        // 横向线性重采样到 384 列，配合 SwiftUI .interpolation(.medium) 告别 128 列方块马赛克。
+        let outCols = max(cols, 384)
+        let outputBytes = outCols * visibleSlots * 4
         var bytes = [UInt8](repeating: 255, count: outputBytes)
 
         func writeColor(slot: Int, col: Int, rgb: (UInt8, UInt8, UInt8)) {
-            let idx = (slot * cols + col) * 4
+            let idx = (slot * outCols + col) * 4
             bytes[idx] = rgb.0
             bytes[idx + 1] = rgb.1
             bytes[idx + 2] = rgb.2
             bytes[idx + 3] = 255
+        }
+
+        func fillSolid(slot: Int, rgb: (UInt8, UInt8, UInt8)) {
+            for c in 0..<outCols { writeColor(slot: slot, col: c, rgb: rgb) }
+        }
+
+        func fillRow(slot: Int, source: [Float], baseOffset: Int) {
+            let scale = Float(cols - 1) / Float(max(outCols - 1, 1))
+            for c in 0..<outCols {
+                let pos = Float(c) * scale
+                let i0 = min(cols - 1, Int(pos))
+                let i1 = min(cols - 1, i0 + 1)
+                let frac = pos - Float(i0)
+                let v = source[baseOffset + i0] + (source[baseOffset + i1] - source[baseOffset + i0]) * frac
+                let rgb = paletteRGB(value: v, lo: lo, span: span, stops: stops)
+                writeColor(slot: slot, col: c, rgb: rgb)
+            }
         }
 
         if showGapRows {
@@ -331,20 +367,15 @@ final class RadioViewModel: ObservableObject {
             let empty = emptyRowRGB(dark: dark)
             for slot in 0..<visibleSlots {
                 if slot >= slots {
-                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: empty) }
+                    fillSolid(slot: slot, rgb: empty)
                     continue
                 }
                 let srcRow = rawRows - 1 - slot
                 let isGap = srcRow < gapFlags.count && gapFlags[srcRow] != 0
                 if isGap {
-                    let gap = gapRowRGB(slot: slot, dark: dark)
-                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: gap) }
+                    fillSolid(slot: slot, rgb: gapRowRGB(slot: slot, dark: dark))
                 } else {
-                    let base = srcRow * cols
-                    for c in 0..<cols {
-                        let rgb = paletteRGB(value: rawFloats[base + c], lo: lo, span: span, stops: stops)
-                        writeColor(slot: slot, col: c, rgb: rgb)
-                    }
+                    fillRow(slot: slot, source: rawFloats, baseOffset: srcRow * cols)
                 }
             }
         } else {
@@ -353,30 +384,27 @@ final class RadioViewModel: ObservableObject {
             let empty = emptyRowRGB(dark: dark)
             for slot in 0..<visibleSlots {
                 if slot >= count {
-                    for c in 0..<cols { writeColor(slot: slot, col: c, rgb: empty) }
+                    fillSolid(slot: slot, rgb: empty)
                     continue
                 }
                 let row = compactRows[slot]
                 guard row.count >= cols else { continue }
-                for c in 0..<cols {
-                    let rgb = paletteRGB(value: row[c], lo: lo, span: span, stops: stops)
-                    writeColor(slot: slot, col: c, rgb: rgb)
-                }
+                fillRow(slot: slot, source: row, baseOffset: 0)
             }
         }
 
         let provider = CGDataProvider(data: Data(bytes) as CFData)
         guard let provider else { return nil }
-        return CGImage(width: cols,
+        return CGImage(width: outCols,
                        height: visibleSlots,
                        bitsPerComponent: 8,
                        bitsPerPixel: 32,
-                       bytesPerRow: cols * 4,
+                       bytesPerRow: outCols * 4,
                        space: CGColorSpaceCreateDeviceRGB(),
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                        provider: provider,
                        decode: nil,
-                       shouldInterpolate: false,
+                       shouldInterpolate: true,
                        intent: .defaultIntent)
     }
 
@@ -556,6 +584,7 @@ final class RadioViewModel: ObservableObject {
     func startAudio(profile: ServerProfile) {
         let mode: Int
         switch profile.audioMode {
+        case "ws_pull": mode = 3
         case "http_pull": mode = 1
         case "rtp_push": mode = 2
         default:
@@ -563,14 +592,18 @@ final class RadioViewModel: ObservableObject {
             return
         }
         var url = profile.audioStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == 3 && url.isEmpty {
+            url = "ws://\(profile.host)/ws/audio"
+        }
         if mode == 1 && url.isEmpty {
             url = "http://\(profile.host)/audio"
         }
         let rtpPort = profile.rtpPort > 0 ? profile.rtpPort : 5004
         lastAudioProfile = profile
+        lastAudioTakenOver = false
         let bridge = self.bridge
         netQueue.async {
-            _ = bridge.startNetAudioMode(mode, url: url, rtpPort: rtpPort)
+            _ = bridge.startNetAudioMode(mode, url: url, rtpPort: rtpPort, password: profile.password)
         }
         audio.setMuted(audioMuted)
         audio.setVolume(audioVolume)

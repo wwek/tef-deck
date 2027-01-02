@@ -287,7 +287,8 @@ struct ServerEditorSheet: View {
     @State private var guestOnly = false
     @State private var autoReconnect = true
     @State private var note = ""
-    @State private var audioMode = "http_pull"
+    @State private var audioMode = "ws_pull"
+    @State private var audioFormat = "adpcm"
     @State private var audioURL = ""
     @State private var rtpPort = "5004"
     @State private var showDeleteConfirm = false
@@ -296,6 +297,7 @@ struct ServerEditorSheet: View {
     private var audioModes: [(String, String)] {
         [
             ("none", loc.t("server_audio_none_option")),
+            ("ws_pull", loc.t("server_audio_ws_option")),
             ("http_pull", loc.t("server_audio_http_option")),
             ("rtp_push", loc.t("server_audio_rtp_option")),
         ]
@@ -353,15 +355,19 @@ struct ServerEditorSheet: View {
                             Text(item.1).tag(item.0)
                         }
                     }
-                    if audioMode == "http_pull" {
+                    if audioMode == "ws_pull" || audioMode == "http_pull" {
                         HStack {
                             Text(loc.t("server_audio_url"))
                             Spacer()
-                            TextField("http://10.8.8.56/audio", text: $audioURL)
+                            TextField(audioMode == "ws_pull" ? "ws://10.8.8.56/ws/audio"
+                                                              : "http://10.8.8.56/audio",
+                                      text: $audioURL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .keyboardType(.URL)
                                 .multilineTextAlignment(.trailing)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
                     }
                     if audioMode == "rtp_push" {
@@ -373,6 +379,12 @@ struct ServerEditorSheet: View {
                                 .multilineTextAlignment(.trailing)
                                 .monospacedDigit()
                                 .frame(width: 80)
+                        }
+                    }
+                    if audioMode == "ws_pull" {
+                        Picker(loc.t("server_audio_format"), selection: $audioFormat) {
+                            Text(loc.t("server_audio_format_adpcm")).tag("adpcm")
+                            Text(loc.t("server_audio_format_pcm")).tag("pcm")
                         }
                     }
                     Text(audioHint)
@@ -423,6 +435,8 @@ struct ServerEditorSheet: View {
 
     private var audioHint: String {
         switch audioMode {
+        case "ws_pull":
+            return loc.t("server_audio_hint_ws")
         case "http_pull":
             return loc.t("server_audio_hint_http")
         case "rtp_push":
@@ -434,7 +448,8 @@ struct ServerEditorSheet: View {
 
     private func load() {
         guard let p = profile else {
-            audioMode = "http_pull"
+            audioMode = "ws_pull"
+            audioFormat = "adpcm"
             return
         }
         name = p.name
@@ -446,6 +461,7 @@ struct ServerEditorSheet: View {
         note = p.note
         audioMode = p.audioMode
         audioURL = p.audioStreamURL
+        audioFormat = p.audioStreamURL.lowercased().contains("fmt=pcm") ? "pcm" : "adpcm"
         rtpPort = String(p.rtpPort)
     }
 
@@ -466,6 +482,24 @@ struct ServerEditorSheet: View {
             return
         }
         var url = audioURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if audioMode == "ws_pull" {
+            if url.isEmpty {
+                url = "ws://\(trimmedHost)/ws/audio"
+            }
+            // 默认 ADPCM 不附加 fmt；仅选择 PCM 时拼 ?fmt=pcm
+            if let queryStart = url.firstIndex(of: "?") {
+                let base = String(url[..<queryStart])
+                let parts = String(url[url.index(after: queryStart)...])
+                    .split(separator: "&")
+                    .map(String.init)
+                    .filter { !$0.hasPrefix("fmt=") }
+                var next = parts
+                if audioFormat == "pcm" { next.append("fmt=pcm") }
+                url = next.isEmpty ? base : base + "?" + next.joined(separator: "&")
+            } else if audioFormat == "pcm" {
+                url += "?fmt=pcm"
+            }
+        }
         if audioMode == "http_pull" && url.isEmpty {
             url = "http://\(trimmedHost)/audio"
         }

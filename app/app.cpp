@@ -1382,7 +1382,9 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
     (void)audio::parseNetAudioMode(profile.audio_mode, &amode);
     const std::string effective_url =
         profile.audio_stream_url.empty()
-            ? engine::buildCompanionHttpAudioUrl(profile.host, engine::RadioState {})
+            ? (amode == audio::NetAudioMode::WsPull
+                   ? audio::defaultWsAudioUrlForHost(profile.host)
+                   : engine::buildCompanionHttpAudioUrl(profile.host, engine::RadioState {}))
             : profile.audio_stream_url;
     std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s", effective_url.c_str());
     net_audio_rtp_port_ = profile.rtp_port > 0 ? profile.rtp_port : 5004;
@@ -1392,6 +1394,7 @@ void DesktopApp::connectServerProfile(const engine::ServerProfile& profile)
         audio::NetAudioConfig acfg;
         acfg.mode = amode;
         acfg.http_url = effective_url;
+        acfg.password = profile.password;
         acfg.rtp_port = static_cast<uint16_t>(std::clamp(net_audio_rtp_port_, 1, 65535));
         const std::string out_id =
             outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
@@ -1904,15 +1907,20 @@ void DesktopApp::pollEngine()
         applied_cap_net_endpoints_ = true;
         if (!active_profile_has_custom_audio_url_) {
             const std::string resolved_http =
-                engine::buildCompanionHttpAudioUrl(active_tcp_host_, radio_);
+                net_audio_mode_idx_ == 3
+                    ? audio::defaultWsAudioUrlForHost(active_tcp_host_)
+                    : engine::buildCompanionHttpAudioUrl(active_tcp_host_, radio_);
             if (!resolved_http.empty()) {
                 const bool changed = (resolved_http != net_audio_url_buf_);
                 std::snprintf(net_audio_url_buf_, sizeof(net_audio_url_buf_), "%s",
                               resolved_http.c_str());
-                if (changed && net_audio_mode_idx_ == 1 && engine_.isNetAudioRunning()) {
+                if (changed && (net_audio_mode_idx_ == 1 || net_audio_mode_idx_ == 3) &&
+                    engine_.isNetAudioRunning()) {
                     audio::NetAudioConfig acfg;
-                    acfg.mode = audio::NetAudioMode::HttpPull;
+                    acfg.mode = net_audio_mode_idx_ == 3 ? audio::NetAudioMode::WsPull
+                                                         : audio::NetAudioMode::HttpPull;
                     acfg.http_url = resolved_http;
+                    acfg.password = active_tcp_password_;
                     acfg.rtp_port = static_cast<uint16_t>(std::clamp(net_audio_rtp_port_, 1, 65535));
                     const std::string out_id =
                         outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
@@ -3623,13 +3631,16 @@ void DesktopApp::drawSpectrumTab()
     // Companion XDR TCP Network Audio bar (HTTP Pull / RTP Push).
     {
         const auto na_stat = engine_.netAudio().status();
-        static const char* const kNetAudioLabels[] = {"Local Audio", "HTTP Pull", "RTP Push"};
+        static const char* const kNetAudioLabels[] = {"Local Audio", "HTTP Pull", "RTP Push",
+                                                      "WebSocket Pull"};
         ImGui::SetNextItemWidth(104.0f);
-        const bool mode_changed = ImGui::Combo("##net_audio_mode", &net_audio_mode_idx_, kNetAudioLabels, 3);
-        if (net_audio_mode_idx_ == 1) {
+        const bool mode_changed = ImGui::Combo("##net_audio_mode", &net_audio_mode_idx_, kNetAudioLabels, 4);
+        if (net_audio_mode_idx_ == 1 || net_audio_mode_idx_ == 3) {
             ImGui::SameLine(0, 6);
             ImGui::SetNextItemWidth(220.0f);
-            ImGui::InputTextWithHint("##net_audio_url", "http://host/audio",
+            ImGui::InputTextWithHint("##net_audio_url",
+                                     net_audio_mode_idx_ == 3 ? "ws://host/ws/audio"
+                                                              : "http://host/audio",
                                      net_audio_url_buf_, sizeof(net_audio_url_buf_));
         } else if (net_audio_mode_idx_ == 2) {
             ImGui::SameLine(0, 6);
@@ -3644,6 +3655,7 @@ void DesktopApp::drawSpectrumTab()
                     audio::NetAudioConfig cfg;
                     cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
                     cfg.http_url = net_audio_url_buf_;
+                    cfg.password = active_tcp_password_;
                     cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
                     const std::string out_id =
                         outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;
@@ -5968,15 +5980,20 @@ void DesktopApp::drawServerManagerModal()
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##srv_note", tr("Note / Antenna location (optional)", "备注 / 天线位置（可选）"),
                                  srv_edit_note_, sizeof(srv_edit_note_));
-        static const char* const kSrvAudioModes[] = {"Audio: None", "Audio: HTTP Pull", "Audio: RTP Push"};
-        srv_edit_audio_mode_ = std::clamp(srv_edit_audio_mode_, 0, 2);
+        static const char* const kSrvAudioModes[] = {"Audio: None", "Audio: HTTP Pull", "Audio: RTP Push",
+                                                     "Audio: WebSocket Pull"};
+        srv_edit_audio_mode_ = std::clamp(srv_edit_audio_mode_, 0, 3);
         ImGui::SetNextItemWidth(155.0f);
-        ImGui::Combo("##srv_audio_mode", &srv_edit_audio_mode_, kSrvAudioModes, 3);
-        if (srv_edit_audio_mode_ == 1) {
+        ImGui::Combo("##srv_audio_mode", &srv_edit_audio_mode_, kSrvAudioModes, 4);
+        if (srv_edit_audio_mode_ == 1 || srv_edit_audio_mode_ == 3) {
             ImGui::SameLine(0, 6);
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputTextWithHint("##srv_audio",
-                                     tr("HTTP audio URL (blank -> http://<host>/audio)", "HTTP 音频流 URL（留空默认 http://<host>/audio）"),
+                                     srv_edit_audio_mode_ == 3
+                                         ? tr("WebSocket audio URL (blank -> ws://<host>/ws/audio; ?fmt=pcm for PCM)",
+                                              "WebSocket 音频 URL（留空默认 ws://<host>/ws/audio；PCM 加 ?fmt=pcm）")
+                                         : tr("HTTP audio URL (blank -> http://<host>/audio)",
+                                              "HTTP 音频流 URL（留空默认 http://<host>/audio）"),
                                      srv_edit_audio_url_, sizeof(srv_edit_audio_url_));
         } else if (srv_edit_audio_mode_ == 2) {
             ImGui::SameLine(0, 6);
@@ -5997,7 +6014,7 @@ void DesktopApp::drawServerManagerModal()
             p.auto_reconnect = srv_edit_auto_reconnect_;
             p.note = srv_edit_note_;
             p.audio_mode = audio::netAudioModeName(
-                static_cast<audio::NetAudioMode>(std::clamp(srv_edit_audio_mode_, 0, 2)));
+                static_cast<audio::NetAudioMode>(std::clamp(srv_edit_audio_mode_, 0, 3)));
             p.audio_stream_url = srv_edit_audio_url_;
             p.rtp_port = static_cast<uint16_t>(std::clamp(srv_edit_rtp_port_, 1, 65535));
             return p;
@@ -6183,6 +6200,10 @@ void DesktopApp::drawDataPlaneModal()
         if (segmentButton(tr("RTP Push", "RTP 推流"), net_audio_mode_idx_ == 2, pal)) {
             net_audio_mode_idx_ = 2;
         }
+        ImGui::SameLine(0, 4);
+        if (segmentButton(tr("WebSocket", "WebSocket 拉流"), net_audio_mode_idx_ == 3, pal)) {
+            net_audio_mode_idx_ = 3;
+        }
 
         if (net_audio_mode_idx_ == 0) {
             if (!inputs_.empty()) {
@@ -6230,9 +6251,11 @@ void DesktopApp::drawDataPlaneModal()
                 }
             }
         } else {
-            if (net_audio_mode_idx_ == 1) {
+            if (net_audio_mode_idx_ == 1 || net_audio_mode_idx_ == 3) {
                 ImGui::SetNextItemWidth(320.0f * ui_scale_);
-                ImGui::InputTextWithHint(tr("Stream URL", "音频流地址"), "http://192.168.1.50/audio",
+                ImGui::InputTextWithHint(tr("Stream URL", "音频流地址"),
+                                         net_audio_mode_idx_ == 3 ? "ws://192.168.1.50/ws/audio"
+                                                                   : "http://192.168.1.50/audio",
                                          net_audio_url_buf_, sizeof(net_audio_url_buf_));
             } else {
                 ImGui::SetNextItemWidth(120.0f * ui_scale_);
@@ -6244,6 +6267,7 @@ void DesktopApp::drawDataPlaneModal()
                     audio::NetAudioConfig cfg;
                     cfg.mode = static_cast<audio::NetAudioMode>(net_audio_mode_idx_);
                     cfg.http_url = net_audio_url_buf_;
+                    cfg.password = active_tcp_password_;
                     cfg.rtp_port = static_cast<uint16_t>(net_audio_rtp_port_);
                     const std::string out_id =
                         outputs_.empty() ? "" : outputs_[static_cast<size_t>(output_index_)].id;

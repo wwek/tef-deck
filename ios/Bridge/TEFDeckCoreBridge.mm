@@ -131,9 +131,9 @@ struct IosSession {
         profile.password = "tef6686";
         profile.guest_only = false;
         profile.auto_reconnect = true;
-        profile.note = "TEF6686 · XDR TCP 7373 · HTTP /audio";
-        profile.audio_mode = "http_pull";
-        profile.audio_stream_url = "http://10.8.8.56/audio";
+        profile.note = "TEF6686 · XDR TCP 7373 · WebSocket /ws/audio";
+        profile.audio_mode = "ws_pull";
+        profile.audio_stream_url = "ws://10.8.8.56/ws/audio";
         profile.rtp_port = 5004;
         _session.servers.addProfile(profile, nullptr);
         if (!_session.storage_dir.empty()) {
@@ -150,11 +150,22 @@ struct IosSession {
             preset->name = "ESP32 · 10.8.8.56";
             changed = true;
         }
-        if (preset->note == "本地 ESP32 TEF6686（XDR TCP 7373 / HTTP 音频 /audio）") {
-            preset->note = "TEF6686 · XDR TCP 7373 · HTTP /audio";
+        if (preset->note == "本地 ESP32 TEF6686（XDR TCP 7373 / HTTP 音频 /audio）" ||
+            preset->note == "TEF6686 · XDR TCP 7373 · HTTP /audio") {
+            preset->note = "TEF6686 · XDR TCP 7373 · WebSocket /ws/audio";
             changed = true;
         }
-        if (changed && !_session.storage_dir.empty()) {
+        if (preset->audio_mode == "http_pull" || preset->audio_stream_url.empty() ||
+            preset->audio_stream_url.find("http://10.8.8.56/audio") == 0) {
+            if (preset->audio_mode != "ws_pull" ||
+                preset->audio_stream_url != "ws://10.8.8.56/ws/audio") {
+                preset->audio_mode = "ws_pull";
+                preset->audio_stream_url = "ws://10.8.8.56/ws/audio";
+                changed = true;
+            }
+        }
+        // 已保存的其他主机配置由 core 归一化自动迁移；此处统一落盘确保启动即持久化。
+        if (!_session.storage_dir.empty()) {
             _session.servers.save(_session.storage_dir + "/tefdeck-servers.json", true);
         }
     }
@@ -357,12 +368,16 @@ struct IosSession {
 
         json freqs = json::array();
         json bins = json::array();
+        json snr_bins = json::array();
         const auto& spec = dsp_spec.spectrum;
         for (float v : spec.frequencies_hz) {
             freqs.push_back(std::round(v * 10.0f) / 10.0f);
         }
         for (float v : spec.bins_db) {
             bins.push_back(std::round(v * 100.0f) / 100.0f);
+        }
+        for (float v : spec.snr_bins_db) {
+            snr_bins.push_back(std::round(v * 100.0f) / 100.0f);
         }
         json gap_rows = json::array();
         for (uint8_t g : spec.waterfall_gap_flags) {
@@ -392,10 +407,14 @@ struct IosSession {
             {"peak_freq_hz", spec.peak_freq_hz},
             {"auto_min_db", spec.auto_min_db},
             {"auto_max_db", spec.auto_max_db},
+            {"noise_floor_db", spec.noise_floor_db},
+            {"snr_min_db", spec.snr_min_db},
+            {"snr_max_db", spec.snr_max_db},
             {"waterfall_rows", spec.waterfall_rows},
             {"waterfall_cols", spec.waterfall_cols},
             {"frequencies", freqs},
             {"bins", bins},
+            {"snr_bins", snr_bins},
             {"gap_flags", gap_rows},
             {"meta", metaToJson(dsp_spec.meta)},
         };
@@ -411,7 +430,11 @@ struct IosSession {
         }
         const size_t display_buffer_frames = std::max(na.buffered_frames, pending_frames);
         const int audio_bitrate_kbps =
-            na.connected ? static_cast<int>(na.sample_rate * na.channels * 16U / 1000U) : 0;
+            na.connected
+                ? static_cast<int>(na.bitrate_kbps > 0
+                                       ? na.bitrate_kbps
+                                       : (na.sample_rate * na.channels * 16U / 1000U))
+                : 0;
         root["net_audio"] = {
             {"mode", tefdeck::audio::netAudioModeName(na.mode)},
             {"running", na.running},
@@ -420,10 +443,14 @@ struct IosSession {
             {"channels", na.channels},
             {"packets_received", na.packets_received},
             {"packets_lost", na.packets_lost},
+            {"dropped_packets", na.dropped_packets},
+            {"bad_packets", na.bad_packets},
             {"frames_received", na.frames_received},
             {"buffer_overruns", na.buffer_overruns},
             {"buffered_frames", display_buffer_frames},
             {"bitrate_kbps", audio_bitrate_kbps},
+            {"codec", na.codec},
+            {"taken_over", na.taken_over},
             {"bound_rtp_port", na.bound_rtp_port},
             {"endpoint", na.endpoint},
             {"last_error", na.last_error},
@@ -484,6 +511,11 @@ struct IosSession {
     {
         std::lock_guard<std::mutex> lock(_session.iq_mutex);
         spec = _session.iq_spectrum.spectrumSnapshot();
+    }
+    if (!spec.waterfall_snr_db.empty() &&
+        spec.waterfall_snr_db.size() == spec.waterfall_db.size()) {
+        return [NSData dataWithBytes:spec.waterfall_snr_db.data()
+                              length:spec.waterfall_snr_db.size() * sizeof(float)];
     }
     if (spec.waterfall_db.empty()) {
         return [NSData data];
@@ -732,11 +764,15 @@ struct IosSession {
 
 #pragma mark - Network audio
 
-- (BOOL)startNetAudioMode:(NSInteger)mode url:(NSString *)url rtpPort:(NSInteger)rtpPort
+- (BOOL)startNetAudioMode:(NSInteger)mode
+                      url:(NSString *)url
+                  rtpPort:(NSInteger)rtpPort
+                 password:(NSString *)password
 {
     tefdeck::audio::NetAudioConfig cfg;
-    cfg.mode = static_cast<tefdeck::audio::NetAudioMode>(std::clamp<NSInteger>(mode, 0, 2));
+    cfg.mode = static_cast<tefdeck::audio::NetAudioMode>(std::clamp<NSInteger>(mode, 0, 3));
     cfg.http_url = nsToUtf8(url);
+    cfg.password = nsToUtf8(password);
     cfg.rtp_port = static_cast<uint16_t>(std::clamp<NSInteger>(rtpPort > 0 ? rtpPort : 5004, 1, 65535));
     {
         std::lock_guard<std::mutex> lock(_session.audio_fifo_mutex);

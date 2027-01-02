@@ -1,4 +1,4 @@
-/* TEFDeck iOS ko localization (225 keys) */
+/* TEFDeck iOS ko localization (233 keys) */
 "tab_tuner" = "튜너";
 "tab_spectrum" = "스펙트럼";
 "tab_servers" = "즐겨찾기 및 호스트";
@@ -60,7 +60,7 @@
 "audio_playing" = "네트워크 오디오 · 재생 중";
 "audio_connecting" = "네트워크 오디오 · 연결 중…";
 "audio_error" = "네트워크 오디오 오류";
-"audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_detail_stopped" = "WebSocket · /ws/audio";
 "audio_ready" = "오디오 준비됨 · 탭하여 재생";
 "audio_session_failed" = "오디오 세션 활성화 실패";
 "audio_engine_failed_fmt" = "오디오 엔진 시작 실패: %@";
@@ -155,7 +155,7 @@
 "seg_hosts" = "호스트";
 "seg_favorites" = "즐겨찾기";
 "servers_header" = "호스트를 탭하면 연결 · 왼쪽 스와이프로 편집/삭제";
-"servers_footer" = "로컬 10.8.8.56 템플릿 기본 제공; XDR 제어는 TCP(기본 7373), 오디오는 HTTP Pull(/audio) 또는 RTP Push.";
+"servers_footer" = "로컬 10.8.8.56 템플릿 기본 제공; XDR 제어는 TCP(기본 7373), 오디오는 WebSocket Pull(/ws/audio) 또는 RTP Push.";
 "server_connected" = "연결됨";
 "server_current" = "현재";
 "server_guest" = "게스트";
@@ -210,13 +210,13 @@
 "lang_ko" = "한국어";
 "settings_audio" = "네트워크 오디오";
 "settings_auto_audio" = "연결 후 오디오 자동 재생";
-"settings_auto_audio_footer" = "기본 꺼짐: 오디오 캡슐의 재생 버튼을 탭할 때만 /audio 스트림을 시작하며, 정지 상태이거나 음소거 상태로 백그라운드에 들어가면 해제합니다.";
+"settings_auto_audio_footer" = "기본 꺼짐: 오디오 캡슐의 재생 버튼을 탭할 때만 /ws/audio 스트림을 시작하며, 정지 상태이거나 음소거 상태로 백그라운드에 들어가면 해제합니다.";
 "settings_about" = "정보";
 "about_app" = "앱";
 "about_version" = "버전";
 "about_bundle" = "App ID";
 "about_network_mode" = "네트워크 모드";
-"about_network_only" = "순수 네트워크(XDR TCP / HTTP 오디오)";
+"about_network_only" = "순수 네트워크(XDR TCP / WebSocket 오디오)";
 "iq_live_start" = "실시간";
 "iq_live_running" = "실시간 중";
 "iq_snapshot" = "단일 스냅샷";
@@ -224,3 +224,11 @@
 "iq_show_gap_rows" = "시간축에 gap 행 표시";
 "iq_show_gap_rows_detail" = "기본 꺼짐: 실제 데이터 행을 연속 표시. 켜면 시간축에 gap 행 삽입.";
 "iq_gap_note_compact" = "컴팩트 워터폴은 실제 IQ 데이터 행만 연속 표시합니다. gap 주기와 블록률은 상단 상태 표시줄에 표시하며 불연속 블록을 합치지 않습니다";
+"host_audio_ws" = "WebSocket 오디오";
+"audio_taken_over" = "다른 기기가 오디오를 인계했습니다";
+"audio_drop_fmt" = "패킷 손실 %d";
+"server_audio_ws_option" = "WebSocket(/ws/audio)";
+"server_audio_hint_ws" = "기본값은 ws://<host>/ws/audio(펌웨어 기본 IMA-ADPCM, 약 397 kbps)이며 무손실 PCM은 ?fmt=pcm(1536 kbps)을 사용하세요.";
+"server_audio_format" = "코덱";
+"server_audio_format_adpcm" = "ADPCM(약 397 kbps)";
+"server_audio_format_pcm" = "PCM(1536 kbps)";

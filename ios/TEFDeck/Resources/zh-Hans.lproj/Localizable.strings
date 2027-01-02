@@ -1,4 +1,4 @@
-/* TEFDeck iOS zh-Hans localization (225 keys) */
+/* TEFDeck iOS zh-Hans localization (233 keys) */
 "tab_tuner" = "调谐";
 "tab_spectrum" = "频谱";
 "tab_servers" = "收藏与主机";
@@ -60,7 +60,7 @@
 "audio_playing" = "网络音频 · 播放中";
 "audio_connecting" = "网络音频 · 连接中…";
 "audio_error" = "网络音频错误";
-"audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_detail_stopped" = "WebSocket · /ws/audio";
 "audio_ready" = "音频就绪 · 点击播放";
 "audio_session_failed" = "音频会话激活失败";
 "audio_engine_failed_fmt" = "音频引擎启动失败：%@";
@@ -155,7 +155,7 @@
 "seg_hosts" = "主机";
 "seg_favorites" = "收藏";
 "servers_header" = "点按主机即刻连接 · 左滑编辑或删除";
-"servers_footer" = "默认预置本地 10.8.8.56 模板；XDR 控制走 TCP（默认 7373），音频支持 HTTP Pull（/audio）或 RTP Push。";
+"servers_footer" = "默认预置本地 10.8.8.56 模板；XDR 控制走 TCP（默认 7373），音频支持 WebSocket Pull（/ws/audio）或 RTP Push。";
 "server_connected" = "已连接";
 "server_current" = "当前";
 "server_guest" = "访客";
@@ -210,13 +210,13 @@
 "lang_ko" = "한국어";
 "settings_audio" = "网络音频";
 "settings_auto_audio" = "连接后自动播放音频";
-"settings_auto_audio_footer" = "默认关闭：仅在点击音频胶囊播放按钮后拉取 /audio 流；进入后台且未在播放或已静音时自动释放。";
+"settings_auto_audio_footer" = "默认关闭：仅在点击音频胶囊播放按钮后拉取 /ws/audio 流；进入后台且未在播放或已静音时自动释放。";
 "settings_about" = "关于";
 "about_app" = "应用";
 "about_version" = "版本";
 "about_bundle" = "App ID";
 "about_network_mode" = "网络模式";
-"about_network_only" = "纯网络（XDR TCP / HTTP 音频）";
+"about_network_only" = "纯网络（XDR TCP / WebSocket 音频）";
 "iq_live_start" = "实时瀑布";
 "iq_live_running" = "实时中";
 "iq_snapshot" = "单次快照";
@@ -224,3 +224,11 @@
 "iq_show_gap_rows" = "按时间轴显示 gap 行";
 "iq_show_gap_rows_detail" = "默认关闭：紧凑连续堆叠真实数据行；开启后按时间轴插入 gap 行。";
 "iq_gap_note_compact" = "紧凑瀑布仅连续堆叠真实 IQ 数据行；gap 周期与块率见上方状态栏，不将不连续块拼接为连续采样";
+"host_audio_ws" = "WebSocket 音频";
+"audio_taken_over" = "音频已在其他设备接管";
+"audio_drop_fmt" = "丢包 %d";
+"server_audio_ws_option" = "WebSocket（/ws/audio）";
+"server_audio_hint_ws" = "默认使用 ws://<host>/ws/audio（固件缺省即 IMA-ADPCM，约 397 kbps）；需要无损 PCM 时使用 ?fmt=pcm（1536 kbps）。";
+"server_audio_format" = "编码格式";
+"server_audio_format_adpcm" = "ADPCM（约 397 kbps）";
+"server_audio_format_pcm" = "PCM（1536 kbps）";

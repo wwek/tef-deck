@@ -1,4 +1,4 @@
-/* TEFDeck iOS zh-Hans 本地化文案（共 213 项） */
+/* TEFDeck iOS zh-Hans localization (225 keys) */
 "tab_tuner" = "调谐";
 "tab_spectrum" = "频谱";
 "tab_servers" = "收藏与主机";
@@ -61,6 +61,7 @@
 "audio_connecting" = "网络音频 · 连接中…";
 "audio_error" = "网络音频错误";
 "audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_ready" = "音频就绪 · 点击播放";
 "audio_session_failed" = "音频会话激活失败";
 "audio_engine_failed_fmt" = "音频引擎启动失败：%@";
 "audio_session_config_failed" = "音频会话配置失败：%@";
@@ -207,6 +208,9 @@
 "lang_en" = "English";
 "lang_ja" = "日本語";
 "lang_ko" = "한국어";
+"settings_audio" = "网络音频";
+"settings_auto_audio" = "连接后自动播放音频";
+"settings_auto_audio_footer" = "默认关闭：仅在点击音频胶囊播放按钮后拉取 /audio 流；进入后台且未在播放或已静音时自动释放。";
 "settings_about" = "关于";
 "about_app" = "应用";
 "about_version" = "版本";

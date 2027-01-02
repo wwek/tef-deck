@@ -1,4 +1,4 @@
-/* TEFDeck iOS en localization (213 keys) */
+/* TEFDeck iOS en localization (225 keys) */
 "tab_tuner" = "Tuner";
 "tab_spectrum" = "Spectrum";
 "tab_servers" = "Hosts & Favorites";
@@ -61,6 +61,7 @@
 "audio_connecting" = "Network audio · Connecting…";
 "audio_error" = "Network audio error";
 "audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_ready" = "Audio ready · Tap to play";
 "audio_session_failed" = "Audio session activation failed";
 "audio_engine_failed_fmt" = "Audio engine failed: %@";
 "audio_session_config_failed" = "Audio session config failed: %@";
@@ -207,6 +208,9 @@
 "lang_en" = "English";
 "lang_ja" = "Japanese";
 "lang_ko" = "Korean";
+"settings_audio" = "Network Audio";
+"settings_auto_audio" = "Auto-play audio on connect";
+"settings_auto_audio_footer" = "Off by default: the /audio stream starts only when you tap play in the audio capsule and is released when the app is backgrounded while stopped or muted.";
 "settings_about" = "About";
 "about_app" = "App";
 "about_version" = "Version";

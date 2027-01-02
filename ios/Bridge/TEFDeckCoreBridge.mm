@@ -237,6 +237,8 @@ struct IosSession {
         root["stereo"] = tefdeck::protocol::stereoName(state.stereo);
         root["has_level"] = state.has_level;
         root["level_dbf"] = state.level_dbf;
+        root["has_snr"] = state.has_snr;
+        root["snr_db"] = state.snr_db;
         root["wam"] = state.wam;
         root["usn"] = state.usn;
 

@@ -700,7 +700,14 @@ void testProtocolParsing()
               ev[0].freq_hz == 14074000U && ev[0].bw_hz == 2700 &&
               ev[0].raw_mode == RawMode::Off &&
               ev[0].signal_format == SignalFormat::RealAf &&
-              ev[0].value == 2, "parse @INFO");
+              ev[0].value == 2 && !ev[0].has_snr, "parse @INFO");
+    ev = parseLine("@INFO,band=SW,mode=usb,freq=14074000,bw=2700,sig=off,fmt=off,draft=0,stage=2,snr=21.5");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtInfo &&
+              ev[0].has_snr && std::abs(ev[0].snr_db - 21.5) < 1e-6 &&
+              ev[0].value == 2, "parse @INFO optional snr=");
+    ev = parseLine("@INFO,band=SW,mode=usb,freq=14074000,bw=2700,sig=off,fmt=off,draft=0,snr=bad");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtInfo && !ev[0].has_snr,
+          "parse @INFO ignores invalid snr=");
     ev = parseLine("@DIAG,i2c_err=0,i2s=1,tef_status=2");
     check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtDiag &&
               ev[0].fields.size() == 3, "parse @DIAG");
@@ -7596,8 +7603,20 @@ void testSigTapCompatibilityAndUnifiedIqSource()
             const auto s = ctrl.snapshot();
             check(s.sig_tap == "i2s_mem" && s.iq_mode == "mem" &&
                       s.sig_format == protocol::SignalFormat::ComplexIq &&
-                      s.sig_bw_hz == 40000 && s.sig_draft,
+                      s.sig_bw_hz == 40000 && s.sig_draft && !s.has_snr,
                   "@INFO without tap= preserves sig_tap=i2s_mem and mem IQ metadata");
+        }
+
+        // 4a-2. @INFO 可选 snr= 兼容解析（老固件省略时保持未提供）
+        transport->queueRx(
+            "@INFO,band=SW,mode=am,freq=7100000,bw=6000,sig=off,fmt=off,draft=0,snr=18.5");
+        check(waitUntil([&]() { return ctrl.snapshot().has_snr; }),
+              "RadioState parses @INFO optional snr=");
+        {
+            const auto s = ctrl.snapshot();
+            check(s.has_snr && std::abs(s.snr_db - 18.5) < 1e-6 &&
+                      s.freq_hz == 7100000U,
+                  "RadioState stores snr_db from @INFO");
         }
 
         // 4b. @SIG,off 正确复位 sig_tap

@@ -1,4 +1,4 @@
-/* TEFDeck iOS ja 本地化文案（共 213 项） */
+/* TEFDeck iOS ja localization (225 keys) */
 "tab_tuner" = "チューナー";
 "tab_spectrum" = "スペクトラム";
 "tab_servers" = "お気に入りとホスト";
@@ -61,6 +61,7 @@
 "audio_connecting" = "ネットワークオーディオ · 接続中…";
 "audio_error" = "ネットワークオーディオエラー";
 "audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_ready" = "オーディオ準備完了 · タップして再生";
 "audio_session_failed" = "オーディオセッションの有効化に失敗";
 "audio_engine_failed_fmt" = "オーディオエンジン起動失敗：%@";
 "audio_session_config_failed" = "オーディオセッション設定失敗：%@";
@@ -207,6 +208,9 @@
 "lang_en" = "English";
 "lang_ja" = "日本語";
 "lang_ko" = "韓国語";
+"settings_audio" = "ネットワークオーディオ";
+"settings_auto_audio" = "接続時にオーディオを自動再生";
+"settings_auto_audio_footer" = "既定オフ：オーディオカプセルの再生ボタンをタップしたときのみ /audio ストリームを開始し、停止中またはミュート状態でバックグラウンドへ移行すると解放します。";
 "settings_about" = "このアプリ";
 "about_app" = "アプリ";
 "about_version" = "バージョン";

@@ -1033,7 +1033,7 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
     }
     if (cmd == "@INFO") {
         // @INFO,band=<BAND>,mode=<demod>,freq=<hz>,bw=<hz>,sig=<off|disc|if|iq>,
-        //       fmt=<off|real_disc|real_if|complex_iq>,draft=<0|1>[,stage=<n>]
+        //       fmt=<off|real_disc|real_if|complex_iq>,draft=<0|1>[,stage=<n>][,snr=<num>]
         ev.type = WireEvent::Type::ExtInfo;
         ev.text = clampText(line, kMaxExtText);
         for (size_t i = 1; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
@@ -1080,6 +1080,12 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             } else if (key == "stage") {
                 int v = 0;
                 if (parseInt(val, &v)) ev.value = v;
+            } else if (key == "snr") {
+                double v = 0.0;
+                if (parseDouble(val, &v) && v >= 0.0) {
+                    ev.snr_db = v;
+                    ev.has_snr = true;
+                }
             }
         }
         events.push_back(std::move(ev));

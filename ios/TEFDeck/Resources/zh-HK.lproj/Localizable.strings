@@ -1,4 +1,4 @@
-/* TEFDeck iOS zh-HK 本地化文案（共 213 项） */
+/* TEFDeck iOS zh-HK localization (225 keys) */
 "tab_tuner" = "調諧";
 "tab_spectrum" = "頻譜";
 "tab_servers" = "收藏與主機";
@@ -61,6 +61,7 @@
 "audio_connecting" = "網路音訊 · 連線中…";
 "audio_error" = "網路音訊錯誤";
 "audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_ready" = "音訊就緒 · 點擊播放";
 "audio_session_failed" = "音訊工作階段啟用失敗";
 "audio_engine_failed_fmt" = "音訊引擎啟動失敗：%@";
 "audio_session_config_failed" = "音訊工作階段設定失敗：%@";
@@ -207,6 +208,9 @@
 "lang_en" = "English";
 "lang_ja" = "日文";
 "lang_ko" = "韓文";
+"settings_audio" = "網路音訊";
+"settings_auto_audio" = "連線後自動播放音訊";
+"settings_auto_audio_footer" = "預設關閉：僅在點擊音訊膠囊播放按鈕後拉取 /audio 串流；進入背景且未在播放或已靜音時自動釋放。";
 "settings_about" = "關於";
 "about_app" = "應用";
 "about_version" = "版本";

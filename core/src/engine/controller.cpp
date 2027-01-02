@@ -956,6 +956,8 @@ void RadioController::resetSessionStateLocked()
     state_.stereo = protocol::StereoState::Mono;
     state_.level_dbf = 0.0;
     state_.has_level = false;
+    state_.snr_db = 0.0;
+    state_.has_snr = false;
     state_.wam = 0;
     state_.usn = 0;
     state_.seeking = false;
@@ -1558,6 +1560,10 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             if (has_stage && ev.value > 0) {
                 state_.info_stage = ev.value;
+            }
+            if (ev.has_snr) {
+                state_.snr_db = ev.snr_db;
+                state_.has_snr = true;
             }
             break;
         }

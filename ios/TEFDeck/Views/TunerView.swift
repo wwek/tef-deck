@@ -756,7 +756,9 @@ struct TunerView: View {
     }
 
     private var audioStatusTitle: String {
-        if !vm.audioRunning { return loc.t("audio_stopped") }
+        if !vm.audioRunning {
+            return vm.snap.isReady ? loc.t("audio_ready") : loc.t("audio_stopped")
+        }
         if vm.snap.netAudio.connected { return loc.t("audio_playing") }
         if !vm.snap.netAudio.lastError.isEmpty { return loc.t("audio_error") }
         return loc.t("audio_connecting")

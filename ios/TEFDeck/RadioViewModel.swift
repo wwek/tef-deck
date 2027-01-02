@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CoreGraphics
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -25,6 +26,11 @@ final class RadioViewModel: ObservableObject {
     @Published var audioMuted = false
     @Published var audioVolume: Double = 0.75
     @Published var audioEngineRunning = false
+    @Published var autoPlayAudioOnConnect: Bool {
+        didSet {
+            UserDefaults.standard.set(autoPlayAudioOnConnect, forKey: Self.autoPlayAudioKey)
+        }
+    }
     @Published var snrDb: Int?
 
     // 扫频表单
@@ -33,6 +39,9 @@ final class RadioViewModel: ObservableObject {
     @Published var scanStepText = "100"
     @Published var scanRepeat = false
     @Published var scanMaxHold = false
+
+    private static let autoPlayAudioKey = "auto_play_audio"
+    private static let snrFallbackInterval: TimeInterval = 5.0
 
     private var pollTimer: Timer?
     private var snrTimer: Timer?
@@ -62,6 +71,11 @@ final class RadioViewModel: ObservableObject {
     private var autoConnectDone = false
     private var lastAudioProfile: ServerProfile?
     private var snrFetchInFlight = false
+    private var snrTask: URLSessionDataTask?
+    private var snrRequestGen = 0
+    private var protocolSnrAvailable = false
+    private var isAppForeground = true
+    private var activeTab = LaunchConfig.initialTab
 
     private var loc: LocalizationManager { LocalizationManager.shared }
 
@@ -74,6 +88,7 @@ final class RadioViewModel: ObservableObject {
     }()
 
     private init() {
+        autoPlayAudioOnConnect = UserDefaults.standard.bool(forKey: Self.autoPlayAudioKey)
         iqShowGapRows = UserDefaults.standard.bool(forKey: "iq_show_gap_rows")
         audioRunSink = audio.$engineRunning
             .receive(on: RunLoop.main)
@@ -87,12 +102,6 @@ final class RadioViewModel: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
 
-        let snr = Timer(timeInterval: 1.8, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollSnr() }
-        }
-        RunLoop.main.add(snr, forMode: .common)
-        snrTimer = snr
-
         DispatchQueue.main.async { [weak self] in
             self?.autoConnectOnLaunch()
         }
@@ -102,7 +111,7 @@ final class RadioViewModel: ObservableObject {
         guard !autoConnectDone else { return }
         autoConnectDone = true
         guard let profile = defaultProfile() else { return }
-        connect(profile: profile, autoAudio: true)
+        connect(profile: profile)
     }
 
     // MARK: - 轮询
@@ -182,6 +191,13 @@ final class RadioViewModel: ObservableObject {
         }
 
         snap = next
+
+        if next.hasSnr {
+            let value = Int(next.snrDb.rounded())
+            if snrDb != value { snrDb = value }
+        }
+        protocolSnrAvailable = next.hasSnr
+        updateSnrPolling()
 
         if next.netAudio.running && !audioRunning {
             audioRunning = true
@@ -364,24 +380,75 @@ final class RadioViewModel: ObservableObject {
                        intent: .defaultIntent)
     }
 
+    // MARK: - SNR 轮询（协议优先，旧固件仅在调谐主屏前台低频兜底）
+
+    func setActiveTab(_ tab: Int) {
+        guard activeTab != tab else { return }
+        activeTab = tab
+        updateSnrPolling()
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        isAppForeground = phase == .active
+        if phase == .background {
+            let activelyPlaying = audioRunning && !audioMuted && snap.netAudio.connected
+            if !activelyPlaying {
+                stopAudio()
+            }
+        }
+        updateSnrPolling()
+    }
+
+    private func updateSnrPolling() {
+        let eligible = !protocolSnrAvailable && isAppForeground &&
+            activeTab == 0 && snap.isReady
+        if eligible {
+            if snrTimer == nil {
+                let timer = Timer(timeInterval: Self.snrFallbackInterval, repeats: true) {
+                    [weak self] _ in
+                    Task { @MainActor in self?.pollSnr() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                snrTimer = timer
+            }
+        } else {
+            stopSnrPolling()
+        }
+    }
+
+    private func stopSnrPolling() {
+        if let timer = snrTimer {
+            timer.invalidate()
+            snrTimer = nil
+        }
+        if snrTask != nil || snrFetchInFlight {
+            snrRequestGen += 1
+            snrTask?.cancel()
+            snrTask = nil
+            snrFetchInFlight = false
+        }
+    }
+
     private func pollSnr() {
-        guard snap.isReady, !snrFetchInFlight else { return }
+        guard !protocolSnrAvailable, isAppForeground, activeTab == 0,
+              snap.isReady, !snrFetchInFlight else { return }
         let host = activeProfile()?.host ?? ""
         guard !host.isEmpty else { return }
         snrFetchInFlight = true
-        fetchSnr(host: host)
+        snrRequestGen += 1
+        fetchSnr(host: host, generation: snrRequestGen)
     }
 
-    private func fetchSnr(host: String) {
+    private func fetchSnr(host: String, generation: Int) {
         guard let url = URL(string: "http://\(host)/api/state") else {
             snrFetchInFlight = false
             return
         }
         var request = URLRequest(url: url)
-        // 音频流占用板端 HTTP 时 /api/state 可能排队，放宽超时并仅在成功时刷新
+        // 旧固件兜底轮询使用短超时，仅在成功时刷新
         request.timeoutInterval = 4.0
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             var value: Int?
             if let data,
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -391,10 +458,14 @@ final class RadioViewModel: ObservableObject {
                     (status["snr"] as? NSNumber)?.intValue
             }
             Task { @MainActor in
-                self?.snrFetchInFlight = false
-                if let value { self?.snrDb = value }
+                guard let self, self.snrRequestGen == generation else { return }
+                self.snrFetchInFlight = false
+                self.snrTask = nil
+                if let value, !self.protocolSnrAvailable { self.snrDb = value }
             }
-        }.resume()
+        }
+        snrTask = task
+        task.resume()
     }
 
     // MARK: - Toast
@@ -430,13 +501,14 @@ final class RadioViewModel: ObservableObject {
         return defaultProfile()
     }
 
-    func connect(profile: ServerProfile, autoAudio: Bool = true) {
+    func connect(profile: ServerProfile) {
         let host = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else {
             showToast(loc.t("toast_host_empty"))
             return
         }
         lastTouchedProfileId = ""
+        protocolSnrAvailable = false
         let bridge = self.bridge
         connectQueue.async { [weak self] in
             let ok = bridge.connectHost(host,
@@ -453,16 +525,18 @@ final class RadioViewModel: ObservableObject {
                 }
             }
         }
-        if autoAudio && profile.audioMode != "none" {
+        if autoPlayAudioOnConnect && profile.audioMode != "none" {
             startAudio(profile: profile)
-        } else if autoAudio {
+        } else {
             stopAudio()
         }
         showToast(String(format: loc.t("toast_connecting"), host, profile.port))
     }
 
     func disconnect() {
+        protocolSnrAvailable = false
         stopAudio()
+        updateSnrPolling()
         let bridge = self.bridge
         connectQueue.async {
             bridge.cancelReconnect()

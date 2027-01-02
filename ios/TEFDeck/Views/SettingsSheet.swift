@@ -7,6 +7,7 @@ private enum SettingsRoute: Hashable {
 }
 
 struct SettingsSheet: View {
+    @EnvironmentObject var vm: RadioViewModel
     @EnvironmentObject var loc: LocalizationManager
     @EnvironmentObject var appearance: AppearanceManager
     @Environment(\.dismiss) private var dismiss
@@ -38,6 +39,23 @@ struct SettingsSheet: View {
                 } header: {
                     Text(loc.t("settings_appearance"))
                         .textCase(nil)
+                }
+
+                Section {
+                    Toggle(isOn: $vm.autoPlayAudioOnConnect) {
+                        Text(loc.t("settings_auto_audio"))
+                            .font(.system(size: 15, weight: .regular, design: .rounded))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .tint(Theme.accent)
+                    .listRowBackground(Theme.surface)
+                } header: {
+                    Text(loc.t("settings_audio"))
+                        .textCase(nil)
+                } footer: {
+                    Text(loc.t("settings_auto_audio_footer"))
+                        .font(.system(size: 11, weight: .regular, design: .rounded))
+                        .foregroundStyle(Theme.muted)
                 }
 
                 Section {

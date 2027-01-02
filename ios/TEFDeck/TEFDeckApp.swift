@@ -20,6 +20,7 @@ struct TEFDeckApp: App {
 struct ContentView: View {
     @EnvironmentObject var vm: RadioViewModel
     @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = LaunchConfig.initialTab
 
     var body: some View {
@@ -46,5 +47,15 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.82), value: vm.toast)
+        .onAppear {
+            vm.setActiveTab(selectedTab)
+            vm.handleScenePhase(scenePhase)
+        }
+        .onChange(of: selectedTab) { tab in
+            vm.setActiveTab(tab)
+        }
+        .onChange(of: scenePhase) { phase in
+            vm.handleScenePhase(phase)
+        }
     }
 }

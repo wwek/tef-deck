@@ -182,7 +182,8 @@ struct WireEvent {
     bool flag = false;
     bool flag2 = false;
     int fine_10hz = 0;
-    int snr = 0;
+    double snr_db = 0.0;
+    bool has_snr = false;
     double level = 0.0;
     StereoState stereo = StereoState::Mono;
     uint32_t pi_hex = 0;

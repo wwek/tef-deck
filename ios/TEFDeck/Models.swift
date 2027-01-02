@@ -510,6 +510,8 @@ struct Snapshot {
     var stereo = "mono"
     var hasLevel = false
     var levelDbf = 0.0
+    var hasSnr = false
+    var snrDb = 0.0
     var wam = 0
     var usn = 0
     var caps = Caps()
@@ -702,6 +704,8 @@ struct Snapshot {
         stereo = d.str("stereo", "mono")
         hasLevel = d.bool("has_level")
         levelDbf = d.double("level_dbf")
+        hasSnr = d.bool("has_snr")
+        snrDb = d.double("snr_db")
         wam = d.int("wam")
         usn = d.int("usn")
         caps = Caps(d.dict("caps"))

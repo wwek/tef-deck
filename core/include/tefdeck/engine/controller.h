@@ -234,6 +234,8 @@ struct RadioState {
     protocol::StereoState stereo = protocol::StereoState::Mono;
     double level_dbf = 0.0;
     bool has_level = false;
+    double snr_db = 0.0;
+    bool has_snr = false;
     int wam = 0;
     int usn = 0;
     int bw_khz = 0;

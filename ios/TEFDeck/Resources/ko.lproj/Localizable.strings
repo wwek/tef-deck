@@ -1,4 +1,4 @@
-/* TEFDeck iOS ko 本地化文案（共 213 项） */
+/* TEFDeck iOS ko localization (225 keys) */
 "tab_tuner" = "튜너";
 "tab_spectrum" = "스펙트럼";
 "tab_servers" = "즐겨찾기 및 호스트";
@@ -61,6 +61,7 @@
 "audio_connecting" = "네트워크 오디오 · 연결 중…";
 "audio_error" = "네트워크 오디오 오류";
 "audio_detail_stopped" = "HTTP Pull · /audio";
+"audio_ready" = "오디오 준비됨 · 탭하여 재생";
 "audio_session_failed" = "오디오 세션 활성화 실패";
 "audio_engine_failed_fmt" = "오디오 엔진 시작 실패: %@";
 "audio_session_config_failed" = "오디오 세션 구성 실패: %@";
@@ -207,6 +208,9 @@
 "lang_en" = "English";
 "lang_ja" = "日本語";
 "lang_ko" = "한국어";
+"settings_audio" = "네트워크 오디오";
+"settings_auto_audio" = "연결 후 오디오 자동 재생";
+"settings_auto_audio_footer" = "기본 꺼짐: 오디오 캡슐의 재생 버튼을 탭할 때만 /audio 스트림을 시작하며, 정지 상태이거나 음소거 상태로 백그라운드에 들어가면 해제합니다.";
 "settings_about" = "정보";
 "about_app" = "앱";
 "about_version" = "버전";

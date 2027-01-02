@@ -29,9 +29,27 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - 首页原位主视窗模式
+
+enum HomePanel: String, CaseIterable {
+    case iq
+    case sweep
+    case meter
+
+    var titleKey: String {
+        switch self {
+        case .iq: return "home_panel_iq"
+        case .sweep: return "home_panel_sweep"
+        case .meter: return "home_panel_meter"
+        }
+    }
+}
+
 // MARK: - 启动参数（供自动化截图与调试）
 
 enum LaunchConfig {
+    static let homePanelDefaultsKey = "ui_home_panel"
+
     static func value(_ name: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: name), idx + 1 < args.count {
@@ -41,19 +59,39 @@ enum LaunchConfig {
         return nil
     }
 
+    // 底部仅保留两个 Tab：0 = 调谐，1 = 收藏与主机；旧的 spectrum 参数回落到首页
     static var initialTab: Int {
         switch value("-ui-tab")?.lowercased() ?? "" {
-        case "spectrum": return 1
-        case "servers", "favorites": return 2
+        case "servers", "favorites": return 1
         default: return 0
         }
     }
 
-    static var spectrumMode: Int {
+    static var initialHomePanel: HomePanel {
+        if let raw = value("-ui-home-panel")?.lowercased(),
+           let panel = HomePanel(rawValue: raw) {
+            return panel
+        }
+        if value("-ui-tab")?.lowercased() == "spectrum" {
+            return .iq
+        }
         switch value("-ui-spectrum")?.lowercased() ?? "" {
-        case "iq": return 1
-        case "scan": return 0
-        default: return 0
+        case "iq": return .iq
+        case "scan": return .sweep
+        default: break
+        }
+        if let stored = UserDefaults.standard.string(forKey: homePanelDefaultsKey),
+           let panel = HomePanel(rawValue: stored) {
+            return panel
+        }
+        return .iq
+    }
+
+    static var initialFullscreen: String? {
+        switch value("-ui-fullscreen")?.lowercased() ?? "" {
+        case "iq": return "iq"
+        case "sweep", "scan": return "sweep"
+        default: return nil
         }
     }
 

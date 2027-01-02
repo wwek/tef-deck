@@ -1,236 +1,782 @@
 import SwiftUI
 
-struct SpectrumView: View {
+// MARK: - 通用紧凑按钮（主视窗工具条复用）
+
+struct CompactActionButton: View {
+    let title: String
+    let icon: String
+    var tint: Color = Theme.accent
+    var active: Bool = false
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(active ? 0.26 : 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tint.opacity(active ? 0.78 : 0.36), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+struct CompactIconButton: View {
+    let icon: String
+    var tint: Color = Theme.textPrimary
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface2))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+// MARK: - IQ 频率轴与状态展示
+
+struct IqPlotMetrics {
+    let centerHz: Double
+    let halfHz: Double
+    let bandwidthHz: Double
+    let tuneRatio: Double
+
+    init(spec: DspSpectrum, tunedHz: Int, bandwidthHz: Int) {
+        let fs = spec.sampleRate > 0 ? spec.sampleRate : Double(spec.meta.fsHz)
+        halfHz = fs > 1000 ? min(20000.0, fs * 0.5) : 20000.0
+        if spec.centerHz > 0 {
+            centerHz = spec.centerHz
+        } else if spec.meta.centerHz > 0 {
+            centerHz = Double(spec.meta.centerHz)
+        } else {
+            centerHz = 0
+        }
+        self.bandwidthHz = bandwidthHz > 0 ? Double(bandwidthHz) : 6000.0
+        if centerHz > 0 {
+            let offset = tunedHz > 0 ? Double(tunedHz) - centerHz : 0
+            tuneRatio = min(max(0.5 + offset / (2.0 * halfHz), 0), 1)
+        } else {
+            tuneRatio = 0.5
+        }
+    }
+
+    var labels: [String] {
+        if centerHz > 0 {
+            return (0...4).map { i in
+                let f = centerHz - halfHz + (2.0 * halfHz) * Double(i) / 4.0
+                return String(format: "%.0f", f / 1000.0)
+            }
+        }
+        return ["-20k", "-10k", "0", "+10k", "+20k"]
+    }
+
+    func frequencyHz(atRatio ratio: Double) -> Int? {
+        guard centerHz > 0 else { return nil }
+        let offset = (ratio - 0.5) * 2.0 * halfHz
+        return Int((centerHz + offset).rounded())
+    }
+}
+
+@MainActor
+enum IqStatusPresenter {
+    static func errorText(_ vm: RadioViewModel) -> String {
+        let code = vm.snap.dsp.lastErrorCode
+        let detail = vm.snap.dsp.lastErrorDetail
+        if !code.isEmpty && !detail.isEmpty { return "\(code): \(detail)" }
+        if !code.isEmpty { return code }
+        return detail
+    }
+
+    static func text(_ vm: RadioViewModel, _ loc: LocalizationManager) -> String {
+        if vm.iqLiveRunning { return loc.t("iq_status_live") }
+        if vm.iqStreamActive { return loc.t("iq_status_streaming") }
+        if vm.iqPendingActive { return loc.t("iq_status_pending") }
+        return loc.t("iq_status_idle")
+    }
+
+    static func color(_ vm: RadioViewModel) -> Color {
+        if vm.iqLiveRunning || vm.iqStreamActive { return Theme.green }
+        if vm.iqPendingActive { return Theme.amber }
+        return Theme.muted
+    }
+
+    static func ringTap(_ vm: RadioViewModel) -> String {
+        let tap = vm.snap.dsp.hasMeta ? vm.snap.dsp.lastMeta.tap : vm.snap.dspSpec.meta.tap
+        return tap.isEmpty ? "dsp_ring" : tap
+    }
+}
+
+struct IqTunePreviewBadge: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    let hz: Int
+
+    var body: some View {
+        Text(loc.f("toast_tuned_to", Snapshot.compactFrequencyLabel(hz: hz, band: vm.snap.band)))
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundStyle(Theme.amber)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Theme.surface.opacity(0.94)))
+            .overlay(Capsule().strokeBorder(Theme.amber.opacity(0.55), lineWidth: 0.8))
+    }
+}
+
+// MARK: - IQ 频谱绘制（自适应噪底 + 固定 SNR 色带 + 通带阴影 + 中心红线）
+
+struct IqSpectrumCanvas: View {
+    let spec: DspSpectrum
+    let metrics: IqPlotMetrics
+    private let inset: CGFloat = 8
+
+    var body: some View {
+        Canvas { context, size in
+            draw(context: &context, size: size)
+        }
+    }
+
+    private func draw(context: inout GraphicsContext, size: CGSize) {
+        let plot = CGRect(x: inset, y: 5,
+                          width: max(size.width - inset * 2, 1),
+                          height: max(size.height - 10, 1))
+        for i in 0...3 {
+            let y = plot.minY + plot.height * CGFloat(i) / 3.0
+            var path = Path()
+            path.move(to: CGPoint(x: plot.minX, y: y))
+            path.addLine(to: CGPoint(x: plot.maxX, y: y))
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
+        }
+        for i in 0...4 {
+            let x = plot.minX + plot.width * CGFloat(i) / 4.0
+            var path = Path()
+            path.move(to: CGPoint(x: x, y: plot.minY))
+            path.addLine(to: CGPoint(x: x, y: plot.maxY))
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
+        }
+
+        let tuneX = plot.minX + plot.width * CGFloat(metrics.tuneRatio)
+
+        // 当前滤波带宽半透明通带阴影（中心 ±bw/2）
+        let bwRatio = metrics.bandwidthHz / (2.0 * metrics.halfHz)
+        let passHalfW = plot.width * CGFloat(bwRatio * 0.5)
+        if passHalfW > 0.5 {
+            let x0 = max(plot.minX, tuneX - passHalfW)
+            let x1 = min(plot.maxX, tuneX + passHalfW)
+            if x1 > x0 {
+                let rect = CGRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height)
+                context.fill(Path(rect), with: .color(Theme.accent.opacity(0.15)))
+            }
+        }
+
+        var centerLine = Path()
+        centerLine.move(to: CGPoint(x: tuneX, y: plot.minY))
+        centerLine.addLine(to: CGPoint(x: tuneX, y: plot.maxY))
+        context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
+
+        let values = spec.snrBins.count == spec.bins.count
+            ? spec.snrBins
+            : spec.bins.map { $0 - spec.noiseFloorDb }
+        guard values.count >= 2 else { return }
+        let freqs = spec.frequencies
+        let minSnr = spec.snrMinDb
+        let maxSnr = spec.snrMaxDb > minSnr + 6 ? spec.snrMaxDb : minSnr + 34.5
+        let span = max(maxSnr - minSnr, 1)
+
+        var points: [CGPoint] = []
+        points.reserveCapacity(values.count)
+        var peakPoint = CGPoint(x: tuneX, y: plot.maxY)
+        var peakValue = -Double.greatestFiniteMagnitude
+        for (index, value) in values.enumerated() {
+            let f = index < freqs.count
+                ? freqs[index]
+                : (Double(index) / Double(values.count - 1) - 0.5) * 2.0 * metrics.halfHz
+            guard abs(f) <= metrics.halfHz * 1.02 else { continue }
+            let x = plot.midX + plot.width * CGFloat(f / (2.0 * metrics.halfHz))
+            let ratio = CGFloat(min(max((value - minSnr) / span, 0), 1))
+            let y = plot.maxY - plot.height * ratio
+            let p = CGPoint(x: x, y: y)
+            points.append(p)
+            if value > peakValue {
+                peakValue = value
+                peakPoint = p
+            }
+        }
+        guard points.count >= 2 else { return }
+
+        var line = Path()
+        line.move(to: points[0])
+        for p in points.dropFirst() { line.addLine(to: p) }
+        var area = Path()
+        area.move(to: CGPoint(x: points[0].x, y: plot.maxY))
+        for p in points { area.addLine(to: p) }
+        area.addLine(to: CGPoint(x: points[points.count - 1].x, y: plot.maxY))
+        area.closeSubpath()
+        context.fill(area, with: .linearGradient(
+            Gradient(colors: [Theme.accent.opacity(0.30), Theme.accent.opacity(0.02)]),
+            startPoint: CGPoint(x: 0, y: plot.minY),
+            endPoint: CGPoint(x: 0, y: plot.maxY)))
+        context.stroke(line, with: .color(Theme.accent), lineWidth: 1.5)
+
+        let dot = Path(ellipseIn: CGRect(x: peakPoint.x - 2.5, y: peakPoint.y - 2.5,
+                                         width: 5, height: 5))
+        context.fill(dot, with: .color(Theme.amber))
+    }
+}
+
+struct IqFrequencyScaleRow: View {
+    let metrics: IqPlotMetrics
+
+    var body: some View {
+        let labels = metrics.labels
+        HStack(spacing: 0) {
+            ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                Text(label)
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity,
+                           alignment: index == 0 ? .leading : (index == labels.count - 1 ? .trailing : .center))
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 12)
+    }
+}
+
+struct IqWaterfallPanel: View {
     @EnvironmentObject var vm: RadioViewModel
     @EnvironmentObject var loc: LocalizationManager
     @Environment(\.colorScheme) private var colorScheme
-    @State private var mode = LaunchConfig.spectrumMode
-    @State private var showScanSettings = false
+    let metrics: IqPlotMetrics
+    private let inset: CGFloat = 8
+
+    var body: some View {
+        GeometryReader { geo in
+            let plotW = max(geo.size.width - inset * 2, 1)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.surface3)
+                if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(.medium)
+                        .frame(width: plotW, height: geo.size.height, alignment: .top)
+                        .clipped()
+                        .offset(x: inset, y: 0)
+                    Path { path in
+                        let x = inset + plotW * CGFloat(metrics.tuneRatio)
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: geo.size.height))
+                    }
+                    .stroke(Color.red.opacity(0.82), lineWidth: 1.1)
+                } else {
+                    Text(loc.t("iq_no_waterfall"))
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.stroke, lineWidth: 0.6)
+        )
+    }
+}
+
+// MARK: - 频谱/瀑布点击与拖动调台（防抖发送，拖动时显示目标频率）
+
+struct IqTuneGestureModifier: ViewModifier {
+    @EnvironmentObject var vm: RadioViewModel
+    let metrics: IqPlotMetrics
+    let inset: CGFloat
+    @State private var active = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                .onChanged { value in
+                                    guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
+                                    active = true
+                                    vm.previewIqTune(hz)
+                                    vm.commitIqTune(hz, immediate: false)
+                                }
+                                .onEnded { value in
+                                    guard let hz = targetHz(x: value.location.x, width: geo.size.width) else { return }
+                                    active = true
+                                    vm.previewIqTune(hz)
+                                    vm.commitIqTune(hz, immediate: true)
+                                }
+                        )
+                }
+            )
+            .overlay(alignment: .top) {
+                if active, let hz = vm.iqTunePreviewHz {
+                    IqTunePreviewBadge(hz: hz)
+                        .padding(.top, 6)
+                }
+            }
+            .onChange(of: vm.iqTunePreviewHz) { value in
+                if value == nil { active = false }
+            }
+    }
+
+    private func targetHz(x: CGFloat, width: CGFloat) -> Int? {
+        let plotW = max(width - inset * 2, 1)
+        let ratio = Double(min(max((x - inset) / plotW, 0), 1))
+        guard let freq = metrics.frequencyHz(atRatio: ratio) else { return nil }
+        // 板端 @TUNE 以 1 kHz 为分辨率，先四舍五入到最近 1 kHz 再钳制波段
+        let khzRounded = Int((Double(freq) / 1000.0).rounded()) * 1000
+        return Snapshot.clampFrequency(khzRounded, band: vm.snap.band, extended: vm.snap.isExtended)
+    }
+}
+
+extension View {
+    func iqTuneGesture(metrics: IqPlotMetrics, inset: CGFloat = 8) -> some View {
+        modifier(IqTuneGestureModifier(metrics: metrics, inset: inset))
+    }
+}
+
+// MARK: - IQ 首页原位视图（紧凑一屏）
+
+struct IqInlineContent: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+
+    var body: some View {
+        let metrics = IqPlotMetrics(spec: vm.snap.dspSpec,
+                                    tunedHz: vm.snap.effectiveFreqHz,
+                                    bandwidthHz: vm.snap.bandwidthHz)
+        VStack(spacing: 5) {
+            iqWarnings
+            if vm.snap.dspSpec.hasFrame {
+                IqSpectrumCanvas(spec: vm.snap.dspSpec, metrics: metrics)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+                    .iqTuneGesture(metrics: metrics)
+                    .frame(height: 112)
+
+                IqFrequencyScaleRow(metrics: metrics)
+
+                IqWaterfallPanel(metrics: metrics)
+                    .iqTuneGesture(metrics: metrics)
+                    .frame(height: 132)
+
+                iqStatusLine
+            } else {
+                emptyPlaceholder
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var iqWarnings: some View {
+        let errorText = IqStatusPresenter.errorText(vm)
+        if !errorText.isEmpty {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.red)
+                Text(errorText)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.red.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.red.opacity(0.32), lineWidth: 0.8))
+        }
+        if !vm.snap.canControl {
+            Text(loc.t("iq_need_ext"))
+                .font(.system(size: 10, design: .rounded))
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if vm.snap.demod == "WFM" {
+            Text(loc.t("iq_need_nonwfm"))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.amber)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var iqStatusLine: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(IqStatusPresenter.color(vm))
+                .frame(width: 5, height: 5)
+            Text(IqStatusPresenter.text(vm, loc))
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .foregroundStyle(IqStatusPresenter.color(vm))
+            if vm.snap.dspSpec.hasFrame {
+                Text(verbatim: "· " + loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.amber)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 14)
+    }
+
+    private var emptyPlaceholder: some View {
+        let unavailable = !vm.snap.canControl || vm.snap.demod == "WFM"
+        return ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3)
+            VStack(spacing: 7) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(Theme.muted)
+                Text(loc.t("iq_empty"))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(loc.t("iq_placeholder_hint"))
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+                Button {
+                    vm.startIqLive()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(loc.t("iq_start_live_cta"))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(Theme.green)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.green.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.green.opacity(0.45), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .disabled(unavailable)
+                .opacity(unavailable ? 0.42 : 1)
+            }
+        }
+        .frame(height: 248)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.stroke, lineWidth: 0.6)
+        )
+    }
+}
+
+// MARK: - 全屏 IQ 频谱与瀑布
+
+struct IqFullscreenView: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.dismiss) private var dismiss
     @State private var showIqDetails = false
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 8) {
-                CompactSegmented(items: [loc.t("seg_scan"), loc.t("seg_iq")],
-                                 selected: mode == 0 ? loc.t("seg_scan") : loc.t("seg_iq"),
-                                 tint: Theme.accent) { value in
-                    mode = value == loc.t("seg_iq") ? 1 : 0
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            GeometryReader { geo in
+                let metrics = IqPlotMetrics(spec: vm.snap.dspSpec,
+                                            tunedHz: vm.snap.effectiveFreqHz,
+                                            bandwidthHz: vm.snap.bandwidthHz)
+                let plotHeight = max(170, min(280, geo.size.height * 0.28))
+                VStack(spacing: 8) {
+                    header
+                    toolbar
+                    iqDataBar
+                    if vm.snap.dspSpec.hasFrame {
+                        IqSpectrumCanvas(spec: vm.snap.dspSpec, metrics: metrics)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+                            .iqTuneGesture(metrics: metrics)
+                            .frame(height: plotHeight)
+
+                        IqFrequencyScaleRow(metrics: metrics)
+
+                        IqWaterfallPanel(metrics: metrics)
+                            .iqTuneGesture(metrics: metrics)
+                            .frame(maxHeight: .infinity)
+
+                        Text(loc.t(vm.iqShowGapRows ? "iq_gap_note" : "iq_gap_note_compact"))
+                            .font(.system(size: 9.5, design: .rounded))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        emptyState
+                    }
                 }
                 .padding(.horizontal, 14)
-                .padding(.top, 4)
-
-                ScrollView {
-                    VStack(spacing: 8) {
-                        if mode == 0 {
-                            scanSection
-                        } else {
-                            iqSection
-                        }
-                        HStack(spacing: 5) {
-                            Image(systemName: "wifi")
-                            Text(loc.t("net_only_hint"))
-                                .font(.system(size: 10, weight: .medium, design: .rounded))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .foregroundStyle(Theme.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 2)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
-                }
+                .padding(.top, 6)
+                .padding(.bottom, 10)
             }
-            .background(Theme.bg.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-        }
-        .sheet(isPresented: $showScanSettings) {
-            ScanSettingsSheet()
-                .presentationDetents([.height(440)])
-                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showIqDetails) {
             IqDetailsSheet()
                 .presentationDetents([.height(520)])
                 .presentationDragIndicator(.visible)
         }
-        .onAppear {
-            vm.setIqPageVisible(mode == 1)
-        }
-        .onDisappear {
-            vm.setIqPageVisible(false)
-        }
-        .onChange(of: mode) { newMode in
-            vm.setIqPageVisible(newMode == 1)
-        }
     }
 
-    // MARK: - 扫频频谱
-
-    private var scanFromKhz: Int {
-        Int(vm.scanFromText) ?? max(1, vm.snap.scan.fromKhz)
-    }
-
-    private var scanToKhz: Int {
-        Int(vm.scanToText) ?? max(scanFromKhz + 1, vm.snap.scan.toKhz)
-    }
-
-    private var scanStepKhz: Int {
-        Int(vm.scanStepText) ?? max(1, vm.snap.scan.stepKhz)
-    }
-
-    private var scanSection: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                InfoPill(text: vm.snap.scan.active ? loc.t("scan_status_scanning") : loc.t("scan_status_ready"),
-                         color: vm.snap.scan.active ? Theme.green : Theme.muted)
-                if vm.snap.scan.totalPoints > 0 {
-                    Text(verbatim: "\(vm.snap.scan.roundPoints)/\(vm.snap.scan.totalPoints)")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                } else if !vm.snap.scan.points.isEmpty {
-                    Text(loc.f("scan_points_fmt", vm.snap.scan.points.count))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                }
-                Spacer(minLength: 2)
-                Button {
-                    showScanSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .frame(width: 34, height: 32)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-
-                if vm.snap.scan.active {
-                    scanActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
-                        vm.stopScan()
-                    }
-                } else {
-                    scanActionButton(title: loc.t("scan_start"), icon: "play.fill", tint: Theme.accent) {
-                        vm.startScan()
-                    }
-                    .disabled(!vm.snap.canControl)
-                    .opacity(vm.snap.canControl ? 1 : 0.45)
-                }
-            }
-
-            Text(scanRangeSummary)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(Theme.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if vm.snap.scan.active && vm.snap.scan.totalPoints > 0 {
-                ProgressView(value: min(Double(vm.snap.scan.roundPoints),
-                                        Double(vm.snap.scan.totalPoints)),
-                             total: Double(vm.snap.scan.totalPoints))
-                    .tint(Theme.accent)
-            }
-
-            if !vm.snap.canControl {
-                Text(loc.t("scan_need_host"))
-                    .font(.system(size: 11, design: .rounded))
+    private var header: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(loc.t("iq_fullscreen_title"))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(verbatim: "\(vm.snap.frequencyText) \(vm.snap.frequencyUnit) · \(vm.snap.modeBadgeText) · \(bandwidthShort)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            VStack(spacing: 8) {
-                HStack {
-                    SectionLabel(loc.t("scan_chart_title"))
-                    Spacer()
-                    if vm.snap.scan.hasPeak {
-                        Text(loc.f("scan_peak_fmt", formatScanFreq(vm.snap.scan.peakFreqKhz), vm.snap.scan.peakLevel))
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.amber)
-                            .lineLimit(1)
-                    }
-                }
-                ZStack {
-                    GeometryReader { geo in
-                        Canvas { context, size in
-                            drawScanChart(context: &context, size: size)
-                        }
-                        .contentShape(Rectangle())
-                        .gesture(
-                            SpatialTapGesture()
-                                .onEnded { value in
-                                    guard vm.snap.canControl else { return }
-                                    let ratio = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
-                                    let span = Double(scanToKhz - scanFromKhz)
-                                    let raw = Double(scanFromKhz) + Double(ratio) * span
-                                    let step = Double(max(scanStepKhz, 1))
-                                    let snapped = Int((raw / step).rounded() * step)
-                                    vm.tuneFromScan(freqKhz: snapped)
-                                }
-                        )
-                    }
-                    .frame(height: 310)
-
-                    if vm.snap.scan.points.count < 2 {
-                        Text(vm.snap.canControl ? loc.t("scan_empty") : loc.t("scan_empty_connect"))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.muted)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
-                )
-
-                Text(loc.t("scan_tap_hint"))
-                    .font(.system(size: 10, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .card(padding: 10, radius: 14)
-        }
-    }
-
-    private var scanRangeSummary: String {
-        var text = loc.f("scan_range_fmt", scanFromKhz, scanToKhz, scanStepKhz)
-        if vm.scanRepeat { text += loc.t("scan_flags_repeat_fmt") }
-        if vm.scanMaxHold { text += loc.t("scan_flags_maxhold_fmt") }
-        return text
-    }
-
-    private func scanActionButton(title: String, icon: String, tint: Color,
-                                  action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .bold))
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .lineLimit(1)
             }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.13)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.4), lineWidth: 0.8))
+            Spacer(minLength: 4)
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(loc.t("action_close"))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface2))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(loc.t("action_close"))
         }
-        .buttonStyle(.plain)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 5) {
+            CompactActionButton(title: vm.iqLiveRunning ? loc.t("iq_stop") : loc.t("iq_live_short"),
+                                icon: vm.iqLiveRunning ? "stop.fill" : "play.fill",
+                                tint: vm.iqLiveRunning ? Theme.red : Theme.green,
+                                active: vm.iqLiveRunning,
+                                enabled: vm.snap.canControl) {
+                if vm.iqLiveRunning {
+                    vm.stopIqLiveAndRelease()
+                } else {
+                    vm.startIqLive()
+                }
+            }
+            CompactActionButton(title: loc.t("iq_snapshot"), icon: "camera", tint: Theme.accent,
+                                enabled: vm.snap.canControl && !vm.iqLiveRunning) {
+                vm.requestIqRead()
+            }
+            CompactActionButton(title: loc.t("param_options"), icon: "slider.horizontal.3", tint: Theme.textPrimary) {
+                showIqDetails = true
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(IqStatusPresenter.color(vm))
+                    .frame(width: 6, height: 6)
+                Text(IqStatusPresenter.text(vm, loc))
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(IqStatusPresenter.color(vm))
+            }
+        }
+    }
+
+    private var iqDataBar: some View {
+        HStack(spacing: 6) {
+            if vm.snap.dspSpec.hasFrame {
+                Text(loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.amber)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text(loc.f("iq_data_bar_fmt", IqStatusPresenter.ringTap(vm),
+                       vm.snap.dspSpec.avgPeriodMs,
+                       vm.snap.dspSpec.avgGapMs,
+                       vm.snap.dspSpec.blocksAnalyzed))
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Spacer(minLength: 0)
+            Image(systemName: "waveform.path.ecg")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Theme.muted)
+            Text(loc.t("iq_empty"))
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.textPrimary)
+            Text(loc.t("iq_placeholder_hint"))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            Button {
+                vm.startIqLive()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(loc.t("iq_start_live_cta"))
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(Theme.green)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.green.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.green.opacity(0.45), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .disabled(!vm.snap.canControl || vm.snap.demod == "WFM")
+            .opacity((!vm.snap.canControl || vm.snap.demod == "WFM") ? 0.42 : 1)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface3))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+    }
+
+    private var bandwidthShort: String {
+        formatBandwidthShort(vm.snap, loc: loc)
+    }
+}
+
+// MARK: - 扫频模型与共用图表
+
+struct ScanChartParams {
+    let fromKhz: Int
+    let toKhz: Int
+    let stepKhz: Int
+
+    @MainActor
+    init(vm: RadioViewModel) {
+        let from = Int(vm.scanFromText) ?? max(1, vm.snap.scan.fromKhz)
+        let to = Int(vm.scanToText) ?? max(from + 1, vm.snap.scan.toKhz)
+        fromKhz = from
+        toKhz = max(to, from + 1)
+        stepKhz = Int(vm.scanStepText) ?? max(1, vm.snap.scan.stepKhz)
+    }
+
+    func targetKhz(atRatio ratio: Double) -> Int {
+        let raw = Double(fromKhz) + ratio * Double(toKhz - fromKhz)
+        let step = Double(max(stepKhz, 1))
+        return max(1, Int((raw / step).rounded() * step))
+    }
+}
+
+func formatScanFreq(_ khz: Int) -> String {
+    if khz >= 1000 {
+        let mhz = Double(khz) / 1000.0
+        return mhz >= 100 ? String(format: "%.0f", mhz) : String(format: "%.1f", mhz)
+    }
+    return "\(khz)"
+}
+
+func formatBandwidthShort(_ snap: Snapshot, loc: LocalizationManager) -> String {
+    if snap.bwKhz > 0 { return "\(snap.bwKhz)k" }
+    if snap.bandwidthHz > 0 {
+        let khz = Double(snap.bandwidthHz) / 1000.0
+        return khz >= 10 ? String(format: "%.0fk", khz) : String(format: "%.1fk", khz)
+    }
+    return loc.t("bw_auto")
+}
+
+func formatStepShort(_ hz: Int) -> String {
+    if hz == 8330 { return "8.33k" }
+    if hz >= 1000 {
+        if hz % 1000 == 0 { return "\(hz / 1000)k" }
+        return String(format: "%.2fk", Double(hz) / 1000.0)
+    }
+    return "\(hz)Hz"
+}
+
+private let scanPlotInset: CGFloat = 8
+
+struct ScanChartArea: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    let params: ScanChartParams
+    let height: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Canvas { context, size in
+                    drawScanChart(context: &context, size: size)
+                }
+                if vm.snap.scan.points.count < 2 {
+                    Text(vm.snap.canControl ? loc.t("scan_empty") : loc.t("scan_empty_connect"))
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture(coordinateSpace: .local)
+                    .onEnded { value in
+                        guard vm.snap.canControl else { return }
+                        let plotW = max(geo.size.width - scanPlotInset * 2, 1)
+                        let ratio = min(max((value.location.x - scanPlotInset) / plotW, 0), 1)
+                        vm.tuneFromScan(freqKhz: params.targetKhz(atRatio: Double(ratio)))
+                    }
+            )
+        }
+        .frame(height: height)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
     }
 
     private func drawScanChart(context: inout GraphicsContext, size: CGSize) {
-        let insetLeft: CGFloat = 8
-        let insetRight: CGFloat = 8
+        let insetLeft = scanPlotInset
+        let insetRight = scanPlotInset
         let insetTop: CGFloat = 10
         let insetBottom: CGFloat = 20
         let plot = CGRect(x: insetLeft, y: insetTop,
                           width: size.width - insetLeft - insetRight,
                           height: size.height - insetTop - insetBottom)
-        let from = Double(scanFromKhz)
-        let to = Double(max(scanToKhz, scanFromKhz + 1))
+        let from = Double(params.fromKhz)
+        let to = Double(max(params.toKhz, params.fromKhz + 1))
 
         for i in 0...4 {
             let y = plot.minY + plot.height * CGFloat(i) / 4.0
@@ -312,407 +858,438 @@ struct SpectrumView: View {
             context.stroke(path, with: .color(Theme.green.opacity(0.9)), style: StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
         }
     }
+}
 
-    private func formatScanFreq(_ khz: Int) -> String {
-        if khz >= 1000 {
-            let mhz = Double(khz) / 1000.0
-            return mhz >= 100 ? String(format: "%.0f", mhz) : String(format: "%.1f", mhz)
-        }
-        return "\(khz)"
-    }
+private let scanPresets: [(id: String, from: String, to: String, step: String)] = [
+    ("scan_span_fm", "87500", "108000", "100"),
+    ("scan_span_mw", "520", "1710", "9"),
+    ("scan_span_sw", "2300", "26100", "5"),
+]
 
-    // MARK: - DSP Ring IQ
+struct SweepSpanMenu: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
 
-    private var dspRingTap: String {
-        let tap = vm.snap.dsp.hasMeta ? vm.snap.dsp.lastMeta.tap : vm.snap.dspSpec.meta.tap
-        return tap.isEmpty ? "dsp_ring" : tap
-    }
-
-    private var iqErrorText: String {
-        let code = vm.snap.dsp.lastErrorCode
-        let detail = vm.snap.dsp.lastErrorDetail
-        if !code.isEmpty && !detail.isEmpty { return "\(code): \(detail)" }
-        if !code.isEmpty { return code }
-        return detail
-    }
-
-    private var iqStatusText: String {
-        if vm.iqLiveRunning { return loc.t("iq_status_live") }
-        if vm.iqStreamActive { return loc.t("iq_status_streaming") }
-        if vm.iqPendingActive { return loc.t("iq_status_pending") }
-        return loc.t("iq_status_idle")
-    }
-
-    private var iqStatusColor: Color {
-        if vm.iqLiveRunning || vm.iqStreamActive { return Theme.green }
-        if vm.iqPendingActive { return Theme.amber }
-        return Theme.muted
-    }
-
-    private var iqSection: some View {
-        VStack(spacing: 8) {
-            // 单行工具条：实时瀑布 / 单次快照 / 停止 / 详情设置
-            HStack(spacing: 5) {
-                iqActionButton(title: vm.iqLiveRunning ? loc.t("iq_live_running") : loc.t("iq_live_start"),
-                               icon: vm.iqLiveRunning ? "waveform" : "play.fill",
-                               tint: Theme.green,
-                               active: vm.iqLiveRunning) {
-                    if vm.iqLiveRunning {
-                        vm.stopIqLiveAndRelease()
-                    } else {
-                        vm.startIqLive()
-                    }
-                }
-                iqActionButton(title: loc.t("iq_snapshot"), icon: "camera", tint: Theme.accent,
-                               enabled: !vm.iqLiveRunning) {
-                    vm.requestIqRead()
-                }
-                iqActionButton(title: loc.t("iq_stop"), icon: "stop.fill", tint: Theme.red) {
-                    vm.stopIqLiveAndRelease()
-                }
+    var body: some View {
+        Menu {
+            ForEach(scanPresets, id: \.id) { preset in
                 Button {
-                    showIqDetails = true
+                    vm.scanFromText = preset.from
+                    vm.scanToText = preset.to
+                    vm.scanStepText = preset.step
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .frame(width: 36, height: 32)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-            }
-
-            // 单行数据条
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(iqStatusColor)
-                        .frame(width: 5, height: 5)
-                    Text(iqStatusText)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(iqStatusColor)
-                }
-                Text(loc.f("iq_data_bar_fmt", dspRingTap,
-                           vm.snap.dspSpec.avgPeriodMs,
-                           vm.snap.dspSpec.avgGapMs,
-                           vm.snap.dspSpec.blocksAnalyzed))
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
-
-            if !iqErrorText.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.red)
-                    Text(iqErrorText)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.red.opacity(0.10)))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.red.opacity(0.32), lineWidth: 0.8))
-            }
-
-            if !vm.snap.canControl {
-                Text(loc.t("iq_need_ext"))
-                    .font(.system(size: 10.5, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if vm.snap.demod == "WFM" {
-                Text(loc.t("iq_need_nonwfm"))
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(Theme.amber)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            // 频谱图
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    SectionLabel(loc.t("iq_spectrum_title"))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer(minLength: 2)
-                    if vm.snap.dspSpec.hasFrame {
-                        Text(loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.amber)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                }
-                ZStack {
-                    Canvas { context, size in
-                        drawDspSpectrum(context: &context, size: size)
-                    }
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
-                    )
-                    if !vm.snap.dspSpec.hasFrame {
-                        Text(loc.t("iq_empty"))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                .frame(height: 176)
-            }
-            .card(padding: 10, radius: 14)
-
-            // 瀑布图
-            VStack(spacing: 6) {
-                HStack {
-                    SectionLabel(loc.t("iq_waterfall_title"))
-                    Spacer()
-                    Text(loc.f("iq_rows_fmt", vm.waterfallDataRows, vm.waterfallGapRows))
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                }
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
-                    if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
-                        GeometryReader { geo in
-                            ZStack(alignment: .topLeading) {
-                                // 已横向线性重采样到 384 列，配合 medium 插值告别马赛克
-                                Image(decorative: image, scale: 1)
-                                    .resizable()
-                                    .interpolation(.medium)
-                                    .frame(width: geo.size.width, height: 250, alignment: .top)
-                                    .clipped()
-                                // 中心调谐红色细竖线贯通瀑布图
-                                Path { path in
-                                    let x = iqTuningX(width: geo.size.width)
-                                    path.move(to: CGPoint(x: x, y: 0))
-                                    path.addLine(to: CGPoint(x: x, y: 250))
-                                }
-                                .stroke(Color.red.opacity(0.82), lineWidth: 1.1)
-                            }
-                        }
-                        .frame(height: 250)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    if isSelected(preset) {
+                        Label(loc.t(preset.id), systemImage: "checkmark")
                     } else {
-                        Text(loc.t("iq_no_waterfall"))
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.muted)
+                        Text(loc.t(preset.id))
                     }
                 }
-                .frame(height: 250)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
-                )
-
-                HStack(spacing: 0) {
-                    let labels = iqFrequencyLabels()
-                    ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
-                        Text(label)
-                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                            .frame(maxWidth: .infinity,
-                                   alignment: index == 0 ? .leading : (index == labels.count - 1 ? .trailing : .center))
-                    }
-                }
-                .padding(.horizontal, 2)
-
-                Text(loc.t(vm.iqShowGapRows ? "iq_gap_note" : "iq_gap_note_compact"))
-                    .font(.system(size: 9.5, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .card(padding: 10, radius: 14)
-        }
-    }
-
-    private func iqActionButton(title: String, icon: String, tint: Color,
-                                active: Bool = false, enabled: Bool = true,
-                                action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .bold))
-                Text(title)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 9, weight: .bold))
+                Text(loc.t("sweep_span_menu"))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(tint)
-            .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(active ? 0.26 : 0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(active ? 0.78 : 0.36), lineWidth: 0.8))
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.accent.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.accent.opacity(0.38), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
-        .disabled(!vm.snap.canControl || !enabled)
-        .opacity((vm.snap.canControl && enabled) ? 1 : 0.45)
+        .disabled(vm.snap.scan.active)
+        .opacity(vm.snap.scan.active ? 0.45 : 1)
     }
 
-    // MARK: - IQ 频率轴辅助
-
-    private var iqDisplayHalfHz: Double {
-        let fs = vm.snap.dspSpec.sampleRate > 0
-            ? vm.snap.dspSpec.sampleRate
-            : Double(vm.snap.dspSpec.meta.fsHz)
-        if fs > 1000 { return min(20000.0, fs * 0.5) }
-        return 20000.0
+    private func isSelected(_ preset: (id: String, from: String, to: String, step: String)) -> Bool {
+        vm.scanFromText == preset.from && vm.scanToText == preset.to && vm.scanStepText == preset.step
     }
+}
 
-    private var iqCenterHz: Double {
-        if vm.snap.dspSpec.centerHz > 0 { return vm.snap.dspSpec.centerHz }
-        if vm.snap.dspSpec.meta.centerHz > 0 { return Double(vm.snap.dspSpec.meta.centerHz) }
-        return 0
-    }
+struct SweepInlineContent: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
 
-    private var iqTuneRatio: Double {
-        let center = iqCenterHz
-        guard center > 0 else { return 0.5 }
-        let tuned = Double(vm.snap.effectiveFreqHz)
-        let offset = tuned > 0 ? (tuned - center) : 0
-        let ratio = 0.5 + offset / (2.0 * iqDisplayHalfHz)
-        return min(max(ratio, 0), 1)
-    }
-
-    private func iqTuningX(width: CGFloat) -> CGFloat {
-        CGFloat(iqTuneRatio) * width
-    }
-
-    private func iqFrequencyLabels() -> [String] {
-        let center = iqCenterHz
-        if center > 0 {
-            let half = iqDisplayHalfHz
-            return (0...4).map { i in
-                let f = center - half + (2.0 * half) * Double(i) / 4.0
-                return String(format: "%.0f", f / 1000.0)
+    var body: some View {
+        let params = ScanChartParams(vm: vm)
+        VStack(spacing: 6) {
+            HStack(spacing: 5) {
+                InfoPill(text: vm.snap.scan.active ? loc.t("scan_status_scanning") : loc.t("scan_status_ready"),
+                         color: vm.snap.scan.active ? Theme.green : Theme.muted)
+                if vm.snap.scan.totalPoints > 0 {
+                    Text(verbatim: "\(vm.snap.scan.roundPoints)/\(vm.snap.scan.totalPoints)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                } else if !vm.snap.scan.points.isEmpty {
+                    Text(loc.f("scan_points_fmt", vm.snap.scan.points.count))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 2)
+                SweepSpanMenu()
+            }
+            Text(scanRangeSummary(params))
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if vm.snap.scan.active && vm.snap.scan.totalPoints > 0 {
+                ProgressView(value: min(Double(vm.snap.scan.roundPoints), Double(vm.snap.scan.totalPoints)),
+                             total: Double(vm.snap.scan.totalPoints))
+                    .tint(Theme.accent)
+            }
+            if !vm.snap.canControl {
+                Text(loc.t("scan_need_host"))
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ScanChartArea(params: params, height: 244)
+            HStack(spacing: 6) {
+                Text(loc.t("scan_tap_hint"))
+                    .font(.system(size: 9.5, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if vm.snap.scan.hasPeak {
+                    Text(loc.f("scan_peak_fmt", formatScanFreq(vm.snap.scan.peakFreqKhz), vm.snap.scan.peakLevel))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.amber)
+                        .lineLimit(1)
+                }
             }
         }
-        return ["-20k", "-10k", "0", "+10k", "+20k"]
     }
 
-    private var iqBandwidthHz: Double {
-        if vm.snap.bandwidthHz > 0 { return Double(vm.snap.bandwidthHz) }
-        return 6000.0
+    private func scanRangeSummary(_ params: ScanChartParams) -> String {
+        var text = loc.f("scan_range_fmt", params.fromKhz, params.toKhz, params.stepKhz)
+        if vm.scanRepeat { text += loc.t("scan_flags_repeat_fmt") }
+        if vm.scanMaxHold { text += loc.t("scan_flags_maxhold_fmt") }
+        return text
+    }
+}
+
+struct SweepFullscreenView: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var showScanSettings = false
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            GeometryReader { geo in
+                let params = ScanChartParams(vm: vm)
+                VStack(spacing: 8) {
+                    header(params)
+                    HStack(spacing: 6) {
+                        InfoPill(text: vm.snap.scan.active ? loc.t("scan_status_scanning") : loc.t("scan_status_ready"),
+                                 color: vm.snap.scan.active ? Theme.green : Theme.muted)
+                        if vm.snap.scan.totalPoints > 0 {
+                            Text(verbatim: "\(vm.snap.scan.roundPoints)/\(vm.snap.scan.totalPoints)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Spacer(minLength: 2)
+                        SweepSpanMenu()
+                        CompactIconButton(icon: "slider.horizontal.3") { showScanSettings = true }
+                        if vm.snap.scan.active {
+                            CompactActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
+                                vm.stopScan()
+                            }
+                        } else {
+                            CompactActionButton(title: loc.t("scan_start"), icon: "play.fill", tint: Theme.accent,
+                                                enabled: vm.snap.canControl) {
+                                vm.startScan()
+                            }
+                        }
+                    }
+                    Text(scanRangeSummary(params))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if vm.snap.scan.active && vm.snap.scan.totalPoints > 0 {
+                        ProgressView(value: min(Double(vm.snap.scan.roundPoints), Double(vm.snap.scan.totalPoints)),
+                                     total: Double(vm.snap.scan.totalPoints))
+                            .tint(Theme.accent)
+                    }
+                    if !vm.snap.canControl {
+                        Text(loc.t("scan_need_host"))
+                            .font(.system(size: 11, design: .rounded))
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ScanChartArea(params: params, height: max(280, geo.size.height * 0.60))
+                    HStack(spacing: 6) {
+                        Text(loc.t("scan_tap_hint"))
+                            .font(.system(size: 10, design: .rounded))
+                            .foregroundStyle(Theme.muted)
+                        Spacer(minLength: 0)
+                        if vm.snap.scan.hasPeak {
+                            Text(loc.f("scan_peak_fmt", formatScanFreq(vm.snap.scan.peakFreqKhz), vm.snap.scan.peakLevel))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.amber)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+            }
+        }
+        .sheet(isPresented: $showScanSettings) {
+            ScanSettingsSheet()
+                .presentationDetents([.height(440)])
+                .presentationDragIndicator(.visible)
+        }
     }
 
-    private func drawDspSpectrum(context: inout GraphicsContext, size: CGSize) {
-        let insetLeft: CGFloat = 8
-        let insetRight: CGFloat = 8
-        let insetTop: CGFloat = 10
-        let insetBottom: CGFloat = 18
-        let plot = CGRect(x: insetLeft, y: insetTop,
-                          width: size.width - insetLeft - insetRight,
-                          height: size.height - insetTop - insetBottom)
-
-        for i in 0...3 {
-            let y = plot.minY + plot.height * CGFloat(i) / 3.0
-            var path = Path()
-            path.move(to: CGPoint(x: plot.minX, y: y))
-            path.addLine(to: CGPoint(x: plot.maxX, y: y))
-            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
+    private func header(_ params: ScanChartParams) -> some View {
+        HStack(spacing: 8) {
+            Text(loc.t("sweep_fullscreen_title"))
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 4)
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(loc.t("action_close"))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface2))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(loc.t("action_close"))
         }
-        for i in 0...4 {
-            let x = plot.minX + plot.width * CGFloat(i) / 4.0
-            var path = Path()
-            path.move(to: CGPoint(x: x, y: plot.minY))
-            path.addLine(to: CGPoint(x: x, y: plot.maxY))
-            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
-        }
+    }
 
-        // 真实绝对频率刻度（基于 center_hz 与显示 span；未知中心频回退相对刻度）
-        let labels = iqFrequencyLabels()
-        for (i, label) in labels.enumerated() {
-            let x = plot.minX + plot.width * CGFloat(i) / 4.0
-            context.draw(Text(label)
-                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(Theme.muted),
-                         at: CGPoint(x: x, y: plot.maxY + 9),
-                         anchor: i == 0 ? .leading : (i == 4 ? .trailing : .center))
-        }
+    private func scanRangeSummary(_ params: ScanChartParams) -> String {
+        var text = loc.f("scan_range_fmt", params.fromKhz, params.toKhz, params.stepKhz)
+        if vm.scanRepeat { text += loc.t("scan_flags_repeat_fmt") }
+        if vm.scanMaxHold { text += loc.t("scan_flags_maxhold_fmt") }
+        return text
+    }
+}
 
-        let halfHz = iqDisplayHalfHz
-        let tuneX = plot.minX + plot.width * CGFloat(iqTuneRatio)
+// MARK: - 仪表视图（WFM 完整 RDS / 非 WFM 精细化信号仪表）
 
-        // 当前滤波带宽半透明通带阴影（中心 ±bw/2）
-        let bwRatio = iqBandwidthHz / (2.0 * halfHz)
-        let passHalfW = plot.width * CGFloat(bwRatio * 0.5)
-        if passHalfW > 0.5 {
-            let x0 = max(plot.minX, tuneX - passHalfW)
-            let x1 = min(plot.maxX, tuneX + passHalfW)
-            if x1 > x0 {
-                let rect = CGRect(x: x0, y: plot.minY, width: x1 - x0, height: plot.height)
-                context.fill(Path(rect), with: .color(Theme.accent.opacity(0.15)))
+struct LargeSignalMeter: View {
+    let levelDbf: Double
+    let hasLevel: Bool
+
+    private let marks: [(ratio: CGFloat, label: String)] = [
+        (0.08, "S1"), (0.20, "S3"), (0.32, "S5"), (0.44, "S7"),
+        (0.56, "S9"), (0.68, "+20"), (0.80, "+40"), (0.94, "+60"),
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            let barTop: CGFloat = 2
+            let barHeight: CGFloat = 16
+            let segments = 56
+            let gap: CGFloat = 1.5
+            let segWidth = max(1.5, (size.width - gap * CGFloat(segments - 1)) / CGFloat(segments))
+            let normalized = hasLevel ? min(max((levelDbf + 10.0) / 90.0, 0), 1) : 0
+            let lit = Int((normalized * Double(segments)).rounded())
+            for i in 0..<segments {
+                let rect = CGRect(x: CGFloat(i) * (segWidth + gap), y: barTop, width: segWidth, height: barHeight)
+                let color: Color
+                if i >= lit {
+                    color = Theme.stroke
+                } else if i >= Int(Double(segments) * 0.72) {
+                    color = Theme.amber
+                } else if i >= Int(Double(segments) * 0.52) {
+                    color = Theme.green
+                } else {
+                    color = Theme.accent
+                }
+                context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+            }
+            let tickTop = barTop + barHeight + 1
+            let labelCenterY = barTop + barHeight + 14
+            for mark in marks {
+                let x = min(max(size.width * mark.ratio, 11), size.width - 11)
+                var tick = Path()
+                tick.move(to: CGPoint(x: x, y: tickTop))
+                tick.addLine(to: CGPoint(x: x, y: tickTop + 3))
+                context.stroke(tick, with: .color(Theme.tickStrong), lineWidth: 1)
+                context.draw(Text(mark.label)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundColor(Theme.muted),
+                             at: CGPoint(x: x, y: labelCenterY),
+                             anchor: .center)
             }
         }
+    }
+}
 
-        // 中心调谐红色细竖线
-        var centerLine = Path()
-        centerLine.move(to: CGPoint(x: tuneX, y: plot.minY))
-        centerLine.addLine(to: CGPoint(x: tuneX, y: plot.maxY))
-        context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
+struct MeterInlineContent: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
 
-        // 显示曲线：SNR 相对自适应噪底，固定物理动态范围
-        let spec = vm.snap.dspSpec
-        let values = spec.snrBins.count == spec.bins.count
-            ? spec.snrBins
-            : spec.bins.map { $0 - spec.noiseFloorDb }
-        guard values.count >= 2 else { return }
-        let freqs = spec.frequencies
-        let minSnr = spec.snrMinDb
-        let maxSnr = spec.snrMaxDb > minSnr + 6 ? spec.snrMaxDb : minSnr + 34.5
-        let span = max(maxSnr - minSnr, 1)
+    private var isWfmMode: Bool { vm.snap.modeBadgeText == "WFM" }
 
-        var points: [CGPoint] = []
-        points.reserveCapacity(values.count)
-        var peakPoint = CGPoint(x: tuneX, y: plot.maxY)
-        var peakValue = -Double.greatestFiniteMagnitude
-        for (index, value) in values.enumerated() {
-            let f = index < freqs.count
-                ? freqs[index]
-                : (Double(index) / Double(values.count - 1) - 0.5) * 2.0 * halfHz
-            guard abs(f) <= halfHz * 1.02 else { continue }
-            let x = plot.midX + plot.width * CGFloat(f / (2.0 * halfHz))
-            let ratio = CGFloat(min(max((value - minSnr) / span, 0), 1))
-            let y = plot.maxY - plot.height * ratio
-            let p = CGPoint(x: x, y: y)
-            points.append(p)
-            if value > peakValue {
-                peakValue = value
-                peakPoint = p
+    private var levelValueText: String {
+        (vm.snap.hasLevel && vm.snap.isReady) ? String(format: "%.1f", vm.snap.levelDbf) : "--.-"
+    }
+
+    private var levelMicrovoltText: String {
+        guard vm.snap.hasLevel && vm.snap.isReady else { return "-- dBµV" }
+        return String(format: "%.1f dBµV", vm.snap.levelDbf + 11.0)
+    }
+
+    var body: some View {
+        if isWfmMode {
+            wfmRdsContent
+        } else {
+            signalMeterContent
+        }
+    }
+
+    private var wfmRdsContent: some View {
+        let ready = vm.snap.isReady
+        let rds = vm.snap.rds
+        let ps = rds.ps.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rt = rds.rt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let piText = rds.pi >= 0 ? String(format: "%04X", rds.pi) : "--"
+        let ptyText = !rds.ptyLabel.isEmpty ? rds.ptyLabel : (rds.pty >= 0 ? "\(rds.pty)" : "--")
+        let stereoText = vm.snap.isStereo ? loc.t("meter_stereo_on") : loc.t("meter_stereo_off")
+        return VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                SectionLabel(loc.t("meter_rds_title"))
+                Spacer(minLength: 2)
+                StatusLamp(text: "ST", on: vm.snap.isStereo, color: Theme.green)
+                StatusLamp(text: "RDS", on: rds.hasAny && ready, color: Theme.accent)
+                if rds.tp { InfoPill(text: "TP", color: Theme.amber) }
+                if rds.ta { InfoPill(text: "TA", color: Theme.red) }
+            }
+            rdsTextRow(loc.t("meter_ps"), ready && !ps.isEmpty ? ps : "--")
+            rdsTextRow(loc.t("meter_rt"), ready && !rt.isEmpty ? rt : loc.t(ready ? "rds_waiting" : "rds_connect_hint"))
+            HStack(spacing: 6) {
+                metricTile(loc.t("meter_pi"), piText)
+                metricTile(loc.t("meter_pty"), ptyText)
+            }
+            HStack(spacing: 6) {
+                metricTile(loc.t("meter_stereo"), stereoText)
+                metricTile(loc.t("param_deemph"), deemphShort)
+            }
+            HStack(spacing: 6) {
+                TogglePill(title: loc.t("opt_force_mono"), isOn: vm.snap.isForcedMono, enabled: vm.snap.canControl) {
+                    vm.toggleForceMono()
+                }
+                Spacer(minLength: 0)
+                InfoPill(text: "BW \(formatBandwidthShort(vm.snap, loc: loc))", color: Theme.muted)
             }
         }
-        guard points.count >= 2 else { return }
+    }
 
-        var line = Path()
-        line.move(to: points[0])
-        for p in points.dropFirst() { line.addLine(to: p) }
-        var area = Path()
-        area.move(to: CGPoint(x: points[0].x, y: plot.maxY))
-        for p in points { area.addLine(to: p) }
-        area.addLine(to: CGPoint(x: points[points.count - 1].x, y: plot.maxY))
-        area.closeSubpath()
-        context.fill(area, with: .linearGradient(
-            Gradient(colors: [Theme.accent.opacity(0.30), Theme.accent.opacity(0.02)]),
-            startPoint: CGPoint(x: 0, y: plot.minY),
-            endPoint: CGPoint(x: 0, y: plot.maxY)))
-        context.stroke(line, with: .color(Theme.accent), lineWidth: 1.5)
+    private var signalMeterContent: some View {
+        let hasLevel = vm.snap.hasLevel && vm.snap.isReady
+        return VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                SectionLabel(loc.t("meter_signal_title"))
+                Spacer(minLength: 2)
+                InfoPill(text: vm.snap.modeBadgeText, color: Theme.purple)
+                InfoPill(text: "BW \(formatBandwidthShort(vm.snap, loc: loc))", color: Theme.muted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(levelValueText)
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(hasLevel ? Theme.textPrimary : Theme.muted)
+                Text("dBf")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 2)
+                Text(verbatim: levelMicrovoltText)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            LargeSignalMeter(levelDbf: vm.snap.levelDbf, hasLevel: hasLevel)
+                .frame(height: 42)
+            HStack(spacing: 5) {
+                TelemetryCell(label: "LVL", value: levelValueText, unit: "dBf", color: Theme.accent)
+                TelemetryCell(label: "SNR",
+                              value: vm.snrDb.map { "\($0)" } ?? "--",
+                              unit: "dB", color: Theme.green)
+                TelemetryCell(label: loc.t("param_bandwidth"), value: formatBandwidthShort(vm.snap, loc: loc),
+                              color: Theme.textPrimary)
+            }
+            HStack(spacing: 5) {
+                TelemetryCell(label: loc.t("meter_demod"), value: vm.snap.modeBadgeText, color: Theme.purple)
+                TelemetryCell(label: loc.t("param_step"), value: formatStepShort(vm.localStepHz), color: Theme.textPrimary)
+                TelemetryCell(label: "USN",
+                              value: vm.snap.hasLevel ? "\(vm.snap.usn)" : "--",
+                              color: Theme.amber)
+            }
+            HStack(spacing: 6) {
+                InfoPill(text: vm.snap.band.uppercased(), color: Theme.accent)
+                InfoPill(text: "WAM \(vm.snap.hasLevel ? "\(vm.snap.wam)" : "--")", color: Theme.muted)
+                if vm.snap.isExtFrequency { InfoPill(text: "EXT", color: Theme.amber) }
+                Spacer(minLength: 0)
+            }
+        }
+    }
 
-        let dot = Path(ellipseIn: CGRect(x: peakPoint.x - 2.5, y: peakPoint.y - 2.5,
-                                         width: 5, height: 5))
-        context.fill(dot, with: .color(Theme.amber))
+    private func rdsTextRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 74, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface2.opacity(0.72)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+    }
+
+    private func metricTile(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface2.opacity(0.72)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+    }
+
+    private var deemphShort: String {
+        switch vm.snap.deemphasis {
+        case 0: return "50µs"
+        case 1: return "75µs"
+        default: return loc.t("deemph_off")
+        }
     }
 }
 
@@ -785,11 +1362,6 @@ struct IqDetailsSheet: View {
     @EnvironmentObject var loc: LocalizationManager
     @Environment(\.dismiss) private var dismiss
 
-    private var dspRingTap: String {
-        let tap = vm.snap.dsp.hasMeta ? vm.snap.dsp.lastMeta.tap : vm.snap.dspSpec.meta.tap
-        return tap.isEmpty ? "dsp_ring" : tap
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -813,7 +1385,7 @@ struct IqDetailsSheet: View {
 
                     VStack(spacing: 8) {
                         HStack(spacing: 12) {
-                            statItem(loc.t("iq_stat_tap"), dspRingTap)
+                            statItem(loc.t("iq_stat_tap"), IqStatusPresenter.ringTap(vm))
                             statItem(loc.t("iq_stat_pairs"),
                                      loc.f("iq_stat_pairs_fmt",
                                            vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))

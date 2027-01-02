@@ -228,6 +228,37 @@ struct SignalMeter: View {
     }
 }
 
+// MARK: - 同行紧凑 S 表条形指示
+
+struct MiniSignalBar: View {
+    let levelDbf: Double
+    let hasLevel: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let segments = 28
+            let gap: CGFloat = 1.2
+            let segWidth = max(1.0, (size.width - gap * CGFloat(segments - 1)) / CGFloat(segments))
+            let normalized = hasLevel ? min(max((levelDbf + 10.0) / 90.0, 0), 1) : 0
+            let lit = Int((normalized * Double(segments)).rounded())
+            for i in 0..<segments {
+                let rect = CGRect(x: CGFloat(i) * (segWidth + gap), y: 0, width: segWidth, height: size.height)
+                let color: Color
+                if i >= lit {
+                    color = Theme.stroke
+                } else if i >= Int(Double(segments) * 0.72) {
+                    color = Theme.amber
+                } else if i >= Int(Double(segments) * 0.52) {
+                    color = Theme.green
+                } else {
+                    color = Theme.accent
+                }
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color))
+            }
+        }
+    }
+}
+
 // MARK: - 四列遥测格
 
 struct TelemetryCell: View {

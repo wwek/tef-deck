@@ -616,6 +616,21 @@ struct Snapshot {
             (hz >= 46_000_000 && hz < 64_000_000) || hz > 137_000_000)
     }
 
+    static func compactFrequencyLabel(hz: Int, band: String) -> String {
+        guard hz > 0 else { return "--" }
+        switch band.uppercased() {
+        case "FM", "OIRT", "AIR":
+            return String(format: "%.3f MHz", Double(hz) / 1_000_000.0)
+        case "LW", "MW":
+            if hz % 1000 == 0 { return "\(hz / 1000) kHz" }
+            return String(format: "%.1f kHz", Double(hz) / 1000.0)
+        default:
+            if hz >= 1_000_000 { return String(format: "%.3f MHz", Double(hz) / 1_000_000.0) }
+            if hz % 1000 == 0 { return "\(hz / 1000) kHz" }
+            return String(format: "%.3f kHz", Double(hz) / 1000.0)
+        }
+    }
+
     static func trimmed(_ value: Double, digits: Int) -> String {
         var text = String(format: "%.\(digits)f", value)
         while text.hasSuffix("0") { text.removeLast() }

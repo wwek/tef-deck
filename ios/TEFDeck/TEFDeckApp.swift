@@ -29,12 +29,9 @@ struct ContentView: View {
                 TunerView()
                     .tabItem { Label(loc.t("tab_tuner"), systemImage: "dot.radiowaves.left.and.right") }
                     .tag(0)
-                SpectrumView()
-                    .tabItem { Label(loc.t("tab_spectrum"), systemImage: "waveform.path.ecg") }
-                    .tag(1)
                 FavoritesServersView(selectedTab: $selectedTab)
                     .tabItem { Label(loc.t("tab_servers"), systemImage: "star") }
-                    .tag(2)
+                    .tag(1)
             }
             .tint(Theme.accent)
 

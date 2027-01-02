@@ -7,9 +7,10 @@ struct TunerView: View {
     @State private var showKeypad = false
     @State private var showServerPicker = false
     @State private var showSettings = false
-    @State private var dragStartFreq: Int?
-    @State private var dragLastSteps = 0
-    @State private var dragLastSent = 0
+    @State private var showIqDetails = false
+    @State private var showScanSettings = false
+    @State private var showIqFullscreen = false
+    @State private var showSweepFullscreen = false
 
     var body: some View {
         NavigationStack {
@@ -17,6 +18,7 @@ struct TunerView: View {
                 VStack(spacing: 8) {
                     topBar
                     mainPanel
+                    mainViewportCard
                     controlPanel
                     if !vm.snap.isReady, !connectionErrorText.isEmpty {
                         errorCard(connectionErrorText)
@@ -41,8 +43,37 @@ struct TunerView: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
         }
+        .sheet(isPresented: $showIqDetails) {
+            IqDetailsSheet()
+                .presentationDetents([.height(520)])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showScanSettings) {
+            ScanSettingsSheet()
+                .presentationDetents([.height(440)])
+                .presentationDragIndicator(.visible)
+        }
+        .fullScreenCover(isPresented: $showIqFullscreen) {
+            IqFullscreenView()
+                .environmentObject(vm)
+                .environmentObject(loc)
+        }
+        .fullScreenCover(isPresented: $showSweepFullscreen) {
+            SweepFullscreenView()
+                .environmentObject(vm)
+                .environmentObject(loc)
+        }
         .onAppear {
             if LaunchConfig.openSettings { showSettings = true }
+            if let full = LaunchConfig.initialFullscreen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if full == "iq" {
+                        showIqFullscreen = true
+                    } else if full == "sweep" && vm.homePanel == .sweep {
+                        showSweepFullscreen = true
+                    }
+                }
+            }
         }
     }
 
@@ -135,7 +166,7 @@ struct TunerView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 40)
+                .frame(height: 36)
                 .background(
                     Capsule(style: .continuous).fill(Theme.surface)
                 )
@@ -163,18 +194,96 @@ struct TunerView: View {
     // MARK: - 一体化频率 + 信号仪表主面板
 
     private var mainPanel: some View {
-        VStack(spacing: 10) {
-            infoBar
+        VStack(spacing: 6) {
             frequencyRow
-            rulerRow
-            Divider().overlay(Theme.stroke).padding(.vertical, 1)
-            signalBlock
-            // RDS 仅在宽带 FM（WFM）解调下存在；其余模式彻底收起，不占高度
+            infoBar
+            // RDS/ST 仅在宽带 FM（WFM）解调下存在；其余模式彻底收起，不占高度
             if isWfmMode {
-                rdsRow
+                compactRdsRow
             }
         }
-        .card(padding: 14, radius: 16)
+        .card(padding: 10, radius: 16)
+    }
+
+    // MARK: - 首页原位主视窗卡片（IQ 频谱 / 扫频 / 仪表）
+
+    private var mainViewportCard: some View {
+        VStack(spacing: 6) {
+            viewportToolbar
+            switch vm.homePanel {
+            case .iq:
+                IqInlineContent()
+            case .sweep:
+                SweepInlineContent()
+            case .meter:
+                MeterInlineContent()
+            }
+        }
+        .card(padding: 10, radius: 16)
+    }
+
+    private var viewportToolbar: some View {
+        HStack(spacing: 4) {
+            CompactSegmented(items: HomePanel.allCases.map { loc.t($0.titleKey) },
+                             selected: loc.t(vm.homePanel.titleKey),
+                             tint: Theme.accent) { title in
+                if let panel = HomePanel.allCases.first(where: { loc.t($0.titleKey) == title }) {
+                    vm.setHomePanel(panel)
+                }
+            }
+            Spacer(minLength: 2)
+            switch vm.homePanel {
+            case .iq:
+                CompactActionButton(title: vm.iqLiveRunning ? loc.t("iq_stop") : loc.t("iq_live_short"),
+                                    icon: vm.iqLiveRunning ? "stop.fill" : "play.fill",
+                                    tint: vm.iqLiveRunning ? Theme.red : Theme.green,
+                                    active: vm.iqLiveRunning,
+                                    enabled: vm.snap.canControl) {
+                    if vm.iqLiveRunning {
+                        vm.stopIqLiveAndRelease()
+                    } else {
+                        vm.startIqLive()
+                    }
+                }
+                CompactIconButton(icon: "camera", tint: Theme.accent,
+                                  enabled: vm.snap.canControl && !vm.iqLiveRunning) {
+                    vm.requestIqRead()
+                }
+                .accessibilityLabel(loc.t("a11y_iq_snapshot"))
+                CompactIconButton(icon: "slider.horizontal.3") {
+                    showIqDetails = true
+                }
+                .accessibilityLabel(loc.t("a11y_iq_params"))
+                CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
+                    showIqFullscreen = true
+                }
+                .accessibilityLabel(loc.t("a11y_fullscreen"))
+            case .sweep:
+                if vm.snap.scan.active {
+                    CompactActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
+                        vm.stopScan()
+                    }
+                } else {
+                    CompactActionButton(title: loc.t("home_panel_sweep"), icon: "play.fill", tint: Theme.accent,
+                                        enabled: vm.snap.canControl) {
+                        vm.startScan()
+                    }
+                }
+                CompactIconButton(icon: "slider.horizontal.3") {
+                    showScanSettings = true
+                }
+                .accessibilityLabel(loc.t("scan_settings_title"))
+                CompactIconButton(icon: "arrow.up.left.and.arrow.down.right") {
+                    showSweepFullscreen = true
+                }
+                .accessibilityLabel(loc.t("a11y_fullscreen"))
+            case .meter:
+                Text(loc.t("meter_title_short"))
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private var infoBar: some View {
@@ -187,29 +296,24 @@ struct TunerView: View {
                 InfoPill(text: "EXT", color: Theme.amber)
             }
             Spacer(minLength: 2)
-            // 立体声与 RDS 指示仅在 WFM 模式下展示
-            if isWfmMode {
-                StatusLamp(text: "ST", on: vm.snap.isStereo, color: Theme.green)
-                StatusLamp(text: "RDS", on: vm.snap.rds.hasAny && vm.snap.isReady, color: Theme.accent)
-            }
         }
     }
 
     private var frequencyRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             stepButton(icon: "minus") { vm.stepTune(-1) }
             Button {
                 showKeypad = true
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(vm.snap.frequencyText)
-                        .font(.system(size: 52, weight: .bold, design: .rounded))
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(vm.snap.isReady ? Theme.textPrimary : Theme.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
                     Text(vm.snap.frequencyUnit)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity)
@@ -218,120 +322,56 @@ struct TunerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(loc.t("a11y_frequency_tap"))
             stepButton(icon: "plus") { vm.stepTune(1) }
+            compactSignalReadout
         }
+    }
+
+    private var compactSignalReadout: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(levelValueText)
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(vm.snap.isReady && vm.snap.hasLevel ? Theme.textPrimary : Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text("dBf")
+                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text("SNR")
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                Text(vm.snrDb.map { "\($0)" } ?? "--")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Theme.green)
+                    .lineLimit(1)
+                Text("dB")
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            MiniSignalBar(levelDbf: vm.snap.levelDbf, hasLevel: vm.snap.hasLevel && vm.snap.isReady)
+                .frame(height: 5)
+        }
+        .frame(width: 82)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface2.opacity(0.72)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+        .accessibilityElement(children: .combine)
     }
 
     private func stepButton(icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Theme.textPrimary)
-                .frame(width: 40, height: 44)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.surface2))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // 纯净滑尺式微调拨轮：刻度线 + 中央游标，不叠任何文字
-    private var rulerRow: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.surface3)
-                Canvas { context, size in
-                    let centerX = size.width / 2
-                    let centerY = size.height / 2
-                    let tickCount = 37
-                    let spacing = size.width / CGFloat(tickCount)
-                    for i in 0..<tickCount {
-                        let x = CGFloat(i) * spacing + spacing / 2
-                        let distance = abs(x - centerX)
-                        let isMajor = i % 4 == 0
-                        let height: CGFloat = isMajor ? 14 : 8
-                        let rect = CGRect(x: x - 0.6, y: centerY - height / 2, width: 1.2, height: height)
-                        let alpha = max(0.16, 1.0 - Double(distance / max(centerX, 1)) * 0.75)
-                        context.fill(Path(roundedRect: rect, cornerRadius: 0.6),
-                                     with: .color((isMajor ? Theme.tickStrong : Theme.tick).opacity(alpha)))
-                    }
-                    // 中央游标指针
-                    var pointer = Path()
-                    pointer.move(to: CGPoint(x: centerX, y: 2))
-                    pointer.addLine(to: CGPoint(x: centerX, y: size.height - 2))
-                    context.stroke(pointer, with: .color(Theme.accent), lineWidth: 1.8)
-                    var cap = Path()
-                    cap.move(to: CGPoint(x: centerX - 4, y: 1))
-                    cap.addLine(to: CGPoint(x: centerX + 4, y: 1))
-                    cap.addLine(to: CGPoint(x: centerX, y: 6))
-                    cap.closeSubpath()
-                    context.fill(cap, with: .color(Theme.accent))
-                }
-            }
-            .frame(height: 38)
-            .frame(maxWidth: .infinity)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.stroke, lineWidth: 0.6)
-            )
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        guard vm.snap.canControl else { return }
-                        if dragStartFreq == nil {
-                            dragStartFreq = vm.snap.effectiveFreqHz
-                            dragLastSent = vm.snap.effectiveFreqHz
-                            dragLastSteps = 0
-                        }
-                        guard let start = dragStartFreq, start > 0 else { return }
-                        let steps = Int((value.translation.width / 11.0).rounded())
-                        guard steps != dragLastSteps else { return }
-                        dragLastSteps = steps
-                        let target = Snapshot.clampFrequency(start + steps * vm.localStepHz,
-                                                             band: vm.snap.band,
-                                                             extended: vm.snap.isExtended)
-                        let previous = dragLastSent
-                        if target != previous {
-                            dragLastSent = target
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            vm.tuneToFrequency(target, fromHz: previous)
-                        }
-                    }
-                    .onEnded { _ in
-                        dragStartFreq = nil
-                        dragLastSteps = 0
-                    }
-            )
-
-            Menu {
-                ForEach(Snapshot.stepOptions(for: vm.snap.band), id: \.hz) { option in
-                    Button {
-                        vm.setLocalStep(option.hz)
-                    } label: {
-                        if vm.localStepHz == option.hz {
-                            Label(stepLong(option.hz), systemImage: "checkmark")
-                        } else {
-                            Text(stepLong(option.hz))
-                        }
-                    }
-                }
-            } label: {
-                VStack(spacing: 1) {
-                    Text(loc.t("param_step"))
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                    Text(stepShort(vm.localStepHz))
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Theme.accent)
-                        .lineLimit(1)
-                }
-                .frame(width: 52, height: 38)
+                .frame(width: 32, height: 42)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface2))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
-            }
-            .buttonStyle(.plain)
         }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 信号与遥测
@@ -340,59 +380,18 @@ struct TunerView: View {
         (vm.snap.hasLevel && vm.snap.isReady) ? String(format: "%.1f", vm.snap.levelDbf) : "--.-"
     }
 
-    private var levelMicrovoltText: String {
-        guard vm.snap.hasLevel && vm.snap.isReady else { return "-- dBµV" }
-        return String(format: "%.1f dBµV", vm.snap.levelDbf + 11.0)
-    }
-
-    private var signalBlock: some View {
-        VStack(spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(loc.t("signal_level"))
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                Spacer()
-                Text(levelValueText)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(vm.snap.isReady && vm.snap.hasLevel ? Theme.textPrimary : Theme.muted)
-                Text("dBf")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-                Text(verbatim: "· \(levelMicrovoltText)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Theme.muted)
-            }
-            SignalMeter(levelDbf: vm.snap.levelDbf, hasLevel: vm.snap.hasLevel && vm.snap.isReady)
-                .frame(height: 30)
-            HStack(spacing: 5) {
-                TelemetryCell(label: "LVL", value: levelValueText, unit: "dBf", color: Theme.accent)
-                TelemetryCell(label: "SNR",
-                              value: vm.snrDb.map { "\($0)" } ?? "--",
-                              unit: "dB", color: Theme.green)
-                TelemetryCell(label: "USN",
-                              value: vm.snap.hasLevel ? "\(vm.snap.usn)" : "--",
-                              color: Theme.purple)
-                TelemetryCell(label: "WAM",
-                              value: vm.snap.hasLevel ? "\(vm.snap.wam)" : "--",
-                              color: Theme.amber)
-            }
-        }
-    }
-
-    private var rdsRow: some View {
+    private var compactRdsRow: some View {
         let ready = vm.snap.isReady
         let rds = vm.snap.rds
         let ps = rds.ps.trimmingCharacters(in: .whitespacesAndNewlines)
         let rt = rds.rt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return HStack(spacing: 6) {
-            Image(systemName: "radio")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(rds.hasAny && ready ? Theme.accent : Theme.muted)
+        return HStack(spacing: 5) {
+            StatusLamp(text: "ST", on: vm.snap.isStereo, color: Theme.green)
+            StatusLamp(text: "RDS", on: rds.hasAny && ready, color: Theme.accent)
             if ready && rds.hasAny {
                 if !ps.isEmpty {
                     Text(ps)
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                 }
@@ -401,7 +400,7 @@ struct TunerView: View {
                 }
                 if !rt.isEmpty {
                     Text(rt)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 } else if !rds.ptyLabel.isEmpty {
@@ -414,9 +413,10 @@ struct TunerView: View {
                 if rds.ta { InfoPill(text: "TA", color: Theme.red) }
             } else {
                 Text(ready ? loc.t("rds_waiting") : loc.t("rds_connect_hint"))
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             Spacer(minLength: 0)
             if vm.snap.isForcedMono {
@@ -427,7 +427,7 @@ struct TunerView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: 24)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Theme.surface3)

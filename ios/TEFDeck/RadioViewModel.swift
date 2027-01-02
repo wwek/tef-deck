@@ -32,6 +32,8 @@ final class RadioViewModel: ObservableObject {
         }
     }
     @Published var snrDb: Int?
+    @Published var homePanel: HomePanel = .iq
+    @Published var iqTunePreviewHz: Int?
 
     // 扫频表单
     @Published var scanFromText = "87500"
@@ -60,8 +62,10 @@ final class RadioViewModel: ObservableObject {
     private var cachedGapFlags: [Int] = []
     private var cachedMinDb = -110.0
     private var cachedMaxDb = 0.0
-    private var iqPageActive = false
     private var autoIqStarted = false
+    private var iqTuneWork: DispatchWorkItem?
+    private var pendingIqTuneHz: Int?
+    private var iqPreviewClearWork: DispatchWorkItem?
     private var lastIqLiveRequestAt: TimeInterval = 0
     private var lastIqLiveProgressAt: TimeInterval = 0
     private var lastIqLiveBlockCount = 0
@@ -90,6 +94,7 @@ final class RadioViewModel: ObservableObject {
     }()
 
     private init() {
+        homePanel = LaunchConfig.initialHomePanel
         autoPlayAudioOnConnect = UserDefaults.standard.bool(forKey: Self.autoPlayAudioKey)
         iqShowGapRows = UserDefaults.standard.bool(forKey: "iq_show_gap_rows")
         audioRunSink = audio.$engineRunning
@@ -223,8 +228,8 @@ final class RadioViewModel: ObservableObject {
         updateIqRequestState(next)
         updateIqLiveLoop(next)
 
-        // 自动化验收辅助：显式传入 -ui-iq-auto 且 IQ 页面可见时自动开启实时瀑布
-        if LaunchConfig.autoIq && iqPageActive && next.canControl && !iqLiveRunning && !autoIqStarted {
+        // 自动化验收辅助：显式传入 -ui-iq-auto 且首页 IQ 视窗可见时自动开启实时瀑布
+        if LaunchConfig.autoIq && iqVisible && next.canControl && !iqLiveRunning && !autoIqStarted {
             autoIqStarted = true
             startIqLive()
         }
@@ -413,11 +418,17 @@ final class RadioViewModel: ObservableObject {
     func setActiveTab(_ tab: Int) {
         guard activeTab != tab else { return }
         activeTab = tab
+        if tab != 0 {
+            stopIqForLifecycle()
+        }
         updateSnrPolling()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         isAppForeground = phase == .active
+        if !isAppForeground {
+            stopIqForLifecycle()
+        }
         if phase == .background {
             let activelyPlaying = audioRunning && !audioMuted && snap.netAudio.connected
             if !activelyPlaying {
@@ -425,6 +436,74 @@ final class RadioViewModel: ObservableObject {
             }
         }
         updateSnrPolling()
+    }
+
+    /// 首页原位主视窗切换：仅 IQ 视窗允许实时流；切到扫频/仪表立即释放 @IQ,stop
+    func setHomePanel(_ panel: HomePanel) {
+        guard homePanel != panel else { return }
+        let previous = homePanel
+        if panel == .iq && snap.scan.active {
+            _ = bridge.stopScan()
+        }
+        homePanel = panel
+        UserDefaults.standard.set(panel.rawValue, forKey: LaunchConfig.homePanelDefaultsKey)
+        if panel != .iq {
+            stopIqForLifecycle()
+        } else if previous == .sweep {
+            autoIqStarted = false
+        }
+    }
+
+    private var iqVisible: Bool {
+        activeTab == 0 && homePanel == .iq && isAppForeground
+    }
+
+    private func stopIqForLifecycle() {
+        guard iqLiveRunning || iqPendingActive || iqStreamActive ||
+                snap.dsp.streamActive || snap.dsp.requestPending else { return }
+        stopIqLiveAndRelease()
+    }
+
+    // MARK: - 频谱/瀑布点击与拖动调台（防抖发送）
+
+    func previewIqTune(_ hz: Int) {
+        guard hz > 0 else { return }
+        iqTunePreviewHz = hz
+        iqPreviewClearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.iqTunePreviewHz = nil
+            }
+        }
+        iqPreviewClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+    }
+
+    func commitIqTune(_ hz: Int, immediate: Bool) {
+        guard hz > 0 else { return }
+        pendingIqTuneHz = hz
+        iqTuneWork?.cancel()
+        if immediate {
+            sendPendingIqTune()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.sendPendingIqTune() }
+        }
+        iqTuneWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+    }
+
+    private func sendPendingIqTune() {
+        iqTuneWork?.cancel()
+        iqTuneWork = nil
+        guard let target = pendingIqTuneHz else { return }
+        pendingIqTuneHz = nil
+        guard requireControl() else { return }
+        let clamped = Snapshot.clampFrequency(target, band: snap.band, extended: snap.isExtended)
+        guard clamped > 0, clamped != snap.effectiveFreqHz else { return }
+        _ = bridge.tuneHz(Int64(clamped))
+        previewIqTune(clamped)
     }
 
     private func updateSnrPolling() {
@@ -794,15 +873,6 @@ final class RadioViewModel: ObservableObject {
     }
 
     // MARK: - DSP Ring IQ（实时瀑布循环与单次快照）
-
-    func setIqPageVisible(_ visible: Bool) {
-        iqPageActive = visible
-        if !visible {
-            if iqLiveRunning || iqPendingActive || iqStreamActive {
-                stopIqLiveAndRelease()
-            }
-        }
-    }
 
     func setIqShowGapRows(_ value: Bool) {
         guard iqShowGapRows != value else { return }

@@ -42,6 +42,17 @@ struct SpectrumSnapshot {
     bool inverted = false;
     // One flag per waterfall row (oldest first): 1 = inter-block gap row.
     std::vector<uint8_t> waterfall_gap_flags;
+    // DSP Ring IQ 512-point 4x zero-padded detail FFT (128 pairs input) and
+    // ESP32-parity 501-point (+-20 kHz, 80 Hz step) normalized profile/waterfall.
+    int fft_detail_size = 0;
+    int fft_pairs = 0;
+    int profile_points = 0;
+    float profile_min_freq_hz = -20000.0f;
+    float profile_max_freq_hz = 20000.0f;
+    float display_peak_db = 7.6f;
+    float peak_snr_db = 0.0f;
+    std::vector<uint8_t> profile;         // profile_points normalized trace (0..255)
+    std::vector<uint8_t> waterfall_norm;  // rows * profile_points (0..255), oldest first
 };
 
 struct OscilloscopeSnapshot {

@@ -515,6 +515,10 @@ void feedAudioFft(IosSession& session, const float* interleaved_stereo, size_t f
         for (uint8_t g : spec.waterfall_gap_flags) {
             gap_rows.push_back(static_cast<int>(g));
         }
+        json profile = json::array();
+        for (uint8_t v : spec.profile) {
+            profile.push_back(static_cast<int>(v));
+        }
         root["dsp_spectrum"] = {
             {"has_frame", dsp_spec.has_block},
             {"has_meta", dsp_spec.has_meta},
@@ -532,11 +536,18 @@ void feedAudioFft(IosSession& session, const float* interleaved_stereo, size_t f
             {"inverted", spec.inverted},
             {"dsp_ring_iq", spec.dsp_ring_iq},
             {"fft_size", spec.fft_size},
+            {"fft_detail_size", spec.fft_detail_size},
+            {"fft_pairs", spec.fft_pairs},
             {"sample_rate", spec.sample_rate},
             {"min_freq_hz", spec.min_freq_hz},
             {"max_freq_hz", spec.max_freq_hz},
             {"peak_db", spec.peak_db},
             {"peak_freq_hz", spec.peak_freq_hz},
+            {"display_peak_db", spec.display_peak_db},
+            {"peak_snr_db", spec.peak_snr_db},
+            {"profile_points", spec.profile_points},
+            {"profile_min_freq_hz", spec.profile_min_freq_hz},
+            {"profile_max_freq_hz", spec.profile_max_freq_hz},
             {"auto_min_db", spec.auto_min_db},
             {"auto_max_db", spec.auto_max_db},
             {"noise_floor_db", spec.noise_floor_db},
@@ -547,6 +558,7 @@ void feedAudioFft(IosSession& session, const float* interleaved_stereo, size_t f
             {"frequencies", freqs},
             {"bins", bins},
             {"snr_bins", snr_bins},
+            {"profile", profile},
             {"gap_flags", gap_rows},
             {"meta", metaToJson(dsp_spec.meta)},
         };
@@ -771,6 +783,20 @@ void feedAudioFft(IosSession& session, const float* interleaved_stereo, size_t f
     }
     return [NSData dataWithBytes:spec.waterfall_db.data()
                           length:spec.waterfall_db.size() * sizeof(float)];
+}
+
+- (NSData *)dspWaterfallNormData
+{
+    tefdeck::dsp::SpectrumSnapshot spec;
+    {
+        std::lock_guard<std::mutex> lock(_session.iq_mutex);
+        spec = _session.iq_spectrum.spectrumSnapshot();
+    }
+    if (spec.waterfall_norm.empty()) {
+        return [NSData data];
+    }
+    return [NSData dataWithBytes:spec.waterfall_norm.data()
+                          length:spec.waterfall_norm.size() * sizeof(uint8_t)];
 }
 
 - (NSData *)audioWaterfallData

@@ -330,12 +330,20 @@ struct DspSpectrum {
     var lastArrivalPeriodMs = 0.0
     var centerHz = 0.0
     var inverted = false
+    var dspRingIq = false
     var fftSize = 128
+    var fftDetailSize = 512
+    var fftPairs = 128
     var sampleRate = 0.0
     var minFreqHz = 0.0
     var maxFreqHz = 0.0
     var peakDb = 0.0
     var peakFreqHz = 0.0
+    var displayPeakDb = 7.6
+    var peakSnrDb = 0.0
+    var profilePoints = 0
+    var profileMinFreqHz = -20000.0
+    var profileMaxFreqHz = 20000.0
     var autoMinDb = -110.0
     var autoMaxDb = 0.0
     var noiseFloorDb = -120.0
@@ -346,6 +354,7 @@ struct DspSpectrum {
     var frequencies: [Double] = []
     var bins: [Double] = []
     var snrBins: [Double] = []
+    var profile: [Int] = []
     var gapFlags: [Int] = []
     var meta = DspMeta()
 
@@ -365,12 +374,20 @@ struct DspSpectrum {
         lastArrivalPeriodMs = d.double("last_arrival_period_ms")
         centerHz = d.double("center_hz")
         inverted = d.bool("inverted")
+        dspRingIq = d.bool("dsp_ring_iq")
         fftSize = d.int("fft_size", 128)
+        fftDetailSize = d.int("fft_detail_size", 512)
+        fftPairs = d.int("fft_pairs", 128)
         sampleRate = d.double("sample_rate")
         minFreqHz = d.double("min_freq_hz")
         maxFreqHz = d.double("max_freq_hz")
         peakDb = d.double("peak_db")
         peakFreqHz = d.double("peak_freq_hz")
+        displayPeakDb = d.double("display_peak_db", 7.6)
+        peakSnrDb = d.double("peak_snr_db")
+        profilePoints = d.int("profile_points")
+        profileMinFreqHz = d.double("profile_min_freq_hz", -20000)
+        profileMaxFreqHz = d.double("profile_max_freq_hz", 20000)
         autoMinDb = d.double("auto_min_db", -110)
         autoMaxDb = d.double("auto_max_db", 0)
         noiseFloorDb = d.double("noise_floor_db", -120)
@@ -381,6 +398,7 @@ struct DspSpectrum {
         frequencies = d.doubleArray("frequencies")
         bins = d.doubleArray("bins")
         snrBins = d.doubleArray("snr_bins")
+        profile = d.intArray("profile")
         gapFlags = d.intArray("gap_flags")
         meta = DspMeta(d.dict("meta"))
     }

@@ -59,6 +59,8 @@ final class RadioViewModel: ObservableObject {
     private let iqWaterfallSlots = 120
     private var compactRows: [[Float]] = []
     private var lastBlocksAnalyzed = -1
+    private var compactNormRows: [[UInt8]] = []
+    private var lastNormBlocksAnalyzed = -1
     private var cachedRawFloats: [Float] = []
     private var cachedRawRows = 0
     private var cachedRawCols = 0
@@ -153,6 +155,8 @@ final class RadioViewModel: ObservableObject {
             lastEffectiveSource = next.spectrumRoute.effectiveSource
             compactRows.removeAll()
             lastBlocksAnalyzed = -1
+            compactNormRows.removeAll()
+            lastNormBlocksAnalyzed = -1
             cachedRawFloats = []
             cachedRawRows = 0
             cachedRawCols = 0
@@ -186,7 +190,69 @@ final class RadioViewModel: ObservableObject {
             bridge.touchServerProfileId(next.activeProfileId, rttMs: next.rttMs)
         }
 
-        if next.dspSpec.hasFrame && next.dspSpec.waterfallCols > 0 {
+        if next.spectrumRoute.isDirectIf && next.dspSpec.hasFrame &&
+            next.dspSpec.dspRingIq && next.dspSpec.profilePoints == 501 {
+            let blocks = Int(next.dspSpec.blocksAnalyzed)
+            if lastNormBlocksAnalyzed >= 0 && blocks < lastNormBlocksAnalyzed {
+                compactNormRows.removeAll()
+                lastNormBlocksAnalyzed = -1
+            }
+            let delta: Int
+            if lastNormBlocksAnalyzed < 0 {
+                delta = min(blocks, iqWaterfallSlots)
+            } else {
+                delta = blocks - lastNormBlocksAnalyzed
+            }
+            var dirty = waterfallImageDark == nil || waterfallImageLight == nil
+            if delta > 0 {
+                let raw = bridge.dspWaterfallNormData() as Data
+                let cols = next.dspSpec.profilePoints
+                let rows = next.dspSpec.waterfallRows
+                let bytes = [UInt8](raw)
+                if bytes.count >= rows * cols && rows > 0 && cols > 0 {
+                    let gapFlags = next.dspSpec.gapFlags
+                    let wanted = min(delta, iqWaterfallSlots)
+                    var newRows: [[UInt8]] = []
+                    newRows.reserveCapacity(wanted)
+                    var r = rows - 1
+                    while r >= 0 && newRows.count < wanted {
+                        let isGap = r < gapFlags.count && gapFlags[r] != 0
+                        if !isGap {
+                            let start = r * cols
+                            newRows.append(Array(bytes[start..<(start + cols)]))
+                        }
+                        r -= 1
+                    }
+                    if !newRows.isEmpty {
+                        compactNormRows.insert(contentsOf: newRows, at: 0)
+                        if compactNormRows.count > iqWaterfallSlots {
+                            compactNormRows.removeLast(compactNormRows.count - iqWaterfallSlots)
+                        }
+                    }
+                    lastNormBlocksAnalyzed = blocks
+                    dirty = true
+                }
+            } else if lastNormBlocksAnalyzed < 0 {
+                lastNormBlocksAnalyzed = blocks
+            }
+            if dirty && !compactNormRows.isEmpty {
+                rebuildNormWaterfallImages()
+            }
+            if iqShowGapRows {
+                let slots = min(next.dspSpec.waterfallRows, iqWaterfallSlots)
+                var gaps = 0
+                let gapFlags = next.dspSpec.gapFlags
+                for k in 0..<slots {
+                    let rawRow = next.dspSpec.waterfallRows - 1 - k
+                    if rawRow < gapFlags.count && gapFlags[rawRow] != 0 { gaps += 1 }
+                }
+                waterfallDataRows = slots - gaps
+                waterfallGapRows = gaps
+            } else {
+                waterfallDataRows = min(compactNormRows.count, iqWaterfallSlots)
+                waterfallGapRows = 0
+            }
+        } else if next.dspSpec.hasFrame && next.dspSpec.waterfallCols > 0 {
             let blocks = Int(next.dspSpec.blocksAnalyzed)
             if lastBlocksAnalyzed >= 0 && blocks < lastBlocksAnalyzed {
                 compactRows.removeAll()
@@ -393,6 +459,93 @@ final class RadioViewModel: ObservableObject {
         }
     }
 
+    private func rebuildNormWaterfallImages() {
+        if let dark = Self.makeNormWaterfallImage(rows: compactNormRows,
+                                                  visibleSlots: iqWaterfallSlots,
+                                                  dark: true) {
+            waterfallImageDark = dark
+        }
+        if let light = Self.makeNormWaterfallImage(rows: compactNormRows,
+                                                   visibleSlots: iqWaterfallSlots,
+                                                   dark: false) {
+            waterfallImageLight = light
+        }
+    }
+
+    private static func normPaletteRGB(_ norm: Float,
+                                       stops: [(Float, Float, Float, Float)]) -> (UInt8, UInt8, UInt8) {
+        var t = norm
+        if !t.isFinite { t = 0 }
+        t = min(max(t, 0), 1)
+        var k = 0
+        while k < stops.count - 2 && t > stops[k + 1].0 { k += 1 }
+        let a = stops[k]
+        let b = stops[k + 1]
+        let f = (t - a.0) / max(b.0 - a.0, 0.0001)
+        let r = UInt8(max(0, min(255, a.1 + (b.1 - a.1) * f)))
+        let g = UInt8(max(0, min(255, a.2 + (b.2 - a.2) * f)))
+        let bl = UInt8(max(0, min(255, a.3 + (b.3 - a.3) * f)))
+        return (r, g, bl)
+    }
+
+    private static func makeNormWaterfallImage(rows: [[UInt8]],
+                                               visibleSlots: Int,
+                                               dark: Bool) -> CGImage? {
+        guard let first = rows.first, !first.isEmpty, visibleSlots > 0 else { return nil }
+        let cols = first.count
+        let outCols = max(cols, 384)
+        var bytes = [UInt8](repeating: 255, count: outCols * visibleSlots * 4)
+        let stops = Theme.waterfallStops(dark: dark)
+        let empty = emptyRowRGB(dark: dark)
+
+        func writeColor(slot: Int, col: Int, rgb: (UInt8, UInt8, UInt8)) {
+            let idx = (slot * outCols + col) * 4
+            bytes[idx] = rgb.0
+            bytes[idx + 1] = rgb.1
+            bytes[idx + 2] = rgb.2
+            bytes[idx + 3] = 255
+        }
+        func fillSolid(slot: Int, rgb: (UInt8, UInt8, UInt8)) {
+            for c in 0..<outCols { writeColor(slot: slot, col: c, rgb: rgb) }
+        }
+
+        let count = min(rows.count, visibleSlots)
+        for slot in 0..<visibleSlots {
+            if slot >= count {
+                fillSolid(slot: slot, rgb: empty)
+                continue
+            }
+            let row = rows[slot]
+            if outCols == cols {
+                for c in 0..<outCols {
+                    let rgb = normPaletteRGB(Float(row[c]) / 255.0, stops: stops)
+                    writeColor(slot: slot, col: c, rgb: rgb)
+                }
+            } else {
+                let scale = Float(cols - 1) / Float(max(outCols - 1, 1))
+                for c in 0..<outCols {
+                    let idx = min(cols - 1, max(0, Int((Float(c) * scale).rounded())))
+                    let rgb = normPaletteRGB(Float(row[idx]) / 255.0, stops: stops)
+                    writeColor(slot: slot, col: c, rgb: rgb)
+                }
+            }
+        }
+
+        let provider = CGDataProvider(data: Data(bytes) as CFData)
+        guard let provider else { return nil }
+        return CGImage(width: outCols,
+                       height: visibleSlots,
+                       bitsPerComponent: 8,
+                       bitsPerPixel: 32,
+                       bytesPerRow: outCols * 4,
+                       space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider,
+                       decode: nil,
+                       shouldInterpolate: true,
+                       intent: .defaultIntent)
+    }
+
     private func rebuildAudioWaterfallImages() {
         guard cachedAudioRawCols > 0 else { return }
         if let dark = Self.makeWaterfallImage(compactRows: audioCompactRows,
@@ -438,6 +591,8 @@ final class RadioViewModel: ObservableObject {
         bridge.setSpectrumSourceSelection(source)
         compactRows.removeAll()
         lastBlocksAnalyzed = -1
+        compactNormRows.removeAll()
+        lastNormBlocksAnalyzed = -1
         cachedRawFloats = []
         cachedRawRows = 0
         cachedRawCols = 0

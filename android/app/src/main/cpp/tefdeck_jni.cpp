@@ -2,6 +2,7 @@
 #include "tefdeck/audio/net_audio_receiver.h"
 #include "tefdeck/audio/recorder.h"
 #include "tefdeck/decode/decoder.h"
+#include "tefdeck/dsp/dsp_ring_iq.h"
 #include "tefdeck/dsp/iq_demodulator.h"
 #include "tefdeck/dsp/spectrum.h"
 #include "tefdeck/engine/controller.h"
@@ -28,6 +29,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,8 @@ using json = nlohmann::json;
 struct AndroidSession {
     tefdeck::engine::RadioController controller;
     tefdeck::dsp::SpectrumAnalyzer spectrum;
+    tefdeck::dsp::DspRingIqSpectrum iq_spectrum;
+    std::mutex iq_mutex;
     tefdeck::dsp::IqDemodulator iq_demod;
     tefdeck::decode::DecoderEngine decoders;
     tefdeck::audio::WavRecorder recorder;
@@ -96,6 +100,11 @@ struct AndroidSession {
         // Mirror desktop defaults: monitor enabled at 0.8 gain.
         pipeline.setMonitorEnabled(true);
         pipeline.setMonitorVolume(0.8f);
+        tefdeck::dsp::DspRingIqSpectrumConfig iq_cfg;
+        iq_cfg.waterfall_rows = 512;
+        iq_cfg.min_db = -110.0f;
+        iq_cfg.max_db = 0.0f;
+        iq_spectrum.configure(iq_cfg);
     }
 };
 
@@ -858,8 +867,62 @@ Java_io_tefdeck_app_NativeBridge_nativeClearSpectrum(JNIEnv*, jobject, jlong han
     if (session == nullptr) {
         return;
     }
-    std::lock_guard<std::mutex> lock(session->audio_mutex);
-    session->spectrum.clear();
+    {
+        std::lock_guard<std::mutex> lock(session->audio_mutex);
+        session->spectrum.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(session->iq_mutex);
+        session->iq_spectrum.clear();
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_tefdeck_app_NativeBridge_nativeRequestExtIqStream(JNIEnv*, jobject, jlong handle,
+                                                           jint blocks)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    std::optional<int> opt_blocks;
+    if (blocks > 0) {
+        opt_blocks = static_cast<int>(blocks);
+    }
+    return session->controller.requestExtIqStream(opt_blocks) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_tefdeck_app_NativeBridge_nativeRequestExtIqStop(JNIEnv*, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    return session->controller.requestExtIqStop() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_io_tefdeck_app_NativeBridge_nativeDspWaterfallNormData(JNIEnv* env, jobject, jlong handle)
+{
+    AndroidSession* session = sessionFrom(handle);
+    if (session == nullptr) {
+        return env->NewByteArray(0);
+    }
+    tefdeck::dsp::SpectrumSnapshot spec;
+    {
+        std::lock_guard<std::mutex> lock(session->iq_mutex);
+        spec = session->iq_spectrum.spectrumSnapshot();
+    }
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(spec.waterfall_norm.size()));
+    if (out == nullptr) {
+        return nullptr;
+    }
+    if (!spec.waterfall_norm.empty()) {
+        env->SetByteArrayRegion(out, 0, static_cast<jsize>(spec.waterfall_norm.size()),
+                                reinterpret_cast<const jbyte*>(spec.waterfall_norm.data()));
+    }
+    return out;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1168,6 +1231,21 @@ Java_io_tefdeck_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlong 
     try {
     auto state = session->controller.snapshot();
     auto spec = session->spectrum.snapshot();
+    {
+        auto blocks = session->controller.takeDspRingIqBlocks();
+        if (!blocks.empty()) {
+            std::lock_guard<std::mutex> lock(session->iq_mutex);
+            for (const auto& block : blocks) {
+                session->iq_spectrum.processBlock(block, block.arrival_ms);
+            }
+        }
+    }
+    const auto dsp_status = session->controller.dspRingIqStatus();
+    tefdeck::dsp::DspRingIqSpectrumSnapshot dsp_spec;
+    {
+        std::lock_guard<std::mutex> lock(session->iq_mutex);
+        dsp_spec = session->iq_spectrum.snapshot();
+    }
     tefdeck::decode::DecoderStatus dec;
     std::string dec_text;
     AndroidSession::DecoderConfig cfg;
@@ -1420,6 +1498,47 @@ Java_io_tefdeck_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlong 
         {"auto_min_db", std::round(spec.auto_min_db * 10.0f) / 10.0f},
         {"auto_max_db", std::round(spec.auto_max_db * 10.0f) / 10.0f},
         {"bins", bins},
+    };
+    json dsp_profile = json::array();
+    for (uint8_t v : dsp_spec.spectrum.profile) {
+        dsp_profile.push_back(static_cast<int>(v));
+    }
+    json dsp_gap = json::array();
+    for (uint8_t g : dsp_spec.spectrum.waterfall_gap_flags) {
+        dsp_gap.push_back(static_cast<int>(g));
+    }
+    root["dsp"] = {
+        {"request_pending", dsp_status.request_pending},
+        {"stream_active", dsp_status.stream_active},
+        {"blocks_completed", dsp_status.stats.blocks_completed},
+        {"last_error_code", dsp_status.last_error_code},
+        {"last_error_detail", dsp_status.last_error_detail},
+    };
+    root["dsp_spectrum"] = {
+        {"has_frame", dsp_spec.has_block},
+        {"has_meta", dsp_spec.has_meta},
+        {"dsp_ring_iq", dsp_spec.spectrum.dsp_ring_iq},
+        {"data_rows", dsp_spec.data_rows},
+        {"gap_rows", dsp_spec.gap_rows},
+        {"blocks_analyzed", dsp_spec.blocks_analyzed},
+        {"blocks_skipped", dsp_spec.blocks_skipped},
+        {"center_hz", dsp_spec.spectrum.center_hz},
+        {"inverted", dsp_spec.spectrum.inverted},
+        {"sample_rate", dsp_spec.spectrum.sample_rate},
+        {"fft_size", dsp_spec.spectrum.fft_size},
+        {"fft_detail_size", dsp_spec.spectrum.fft_detail_size},
+        {"fft_pairs", dsp_spec.spectrum.fft_pairs},
+        {"profile_points", dsp_spec.spectrum.profile_points},
+        {"profile_min_freq_hz", dsp_spec.spectrum.profile_min_freq_hz},
+        {"profile_max_freq_hz", dsp_spec.spectrum.profile_max_freq_hz},
+        {"peak_db", dsp_spec.spectrum.peak_db},
+        {"peak_freq_hz", dsp_spec.spectrum.peak_freq_hz},
+        {"display_peak_db", dsp_spec.spectrum.display_peak_db},
+        {"peak_snr_db", dsp_spec.spectrum.peak_snr_db},
+        {"noise_floor_db", dsp_spec.spectrum.noise_floor_db},
+        {"waterfall_rows", dsp_spec.spectrum.waterfall_rows},
+        {"profile", dsp_profile},
+        {"gap_flags", dsp_gap},
     };
     const auto scope = session->spectrum.oscilloscopeSnapshot(
         session->scope_window_ms.load(), session->scope_gain.load(), 128);

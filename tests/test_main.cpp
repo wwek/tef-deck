@@ -1279,6 +1279,176 @@ void testDspRingIqSpectrum()
     }
 }
 
+void testDspRingIqWebParity()
+{
+    // 合成 TEF6686 通带滚降（±20 kHz 衰减 12 dB）+ 复高斯白噪声，
+    // 叠加中心强台（+0 Hz）、±18 kHz 边缘弱台（约 +6 dB）与 -5 kHz 邻近弱台（约 +4 dB）。
+    const int fs = 40625;
+    struct Rng {
+        uint32_t state = 987654321u;
+        float gauss()
+        {
+            state = 1664525u * state + 1013904223u;
+            float u1 = static_cast<float>(state) / 4294967296.0f;
+            state = 1664525u * state + 1013904223u;
+            float u2 = static_cast<float>(state) / 4294967296.0f;
+            if (u1 < 1e-7f) u1 = 1e-7f;
+            return std::sqrt(-2.0f * std::log(u1)) * std::cos(6.2831853f * u2);
+        }
+    };
+    auto makeBlock = [&](Rng& rng, bool withTones, uint32_t seq) {
+        dsp::DspRingIqBlock b;
+        b.complete = true;
+        b.meta.seq = seq;
+        b.meta.pairs = 128;
+        b.meta.fs_hz = fs;
+        b.meta.center_hz = 7260000;
+        b.meta.inverted = false;
+        b.meta.stream = false;
+        b.iq.resize(128);
+        b.raw.resize(128);
+        std::vector<std::complex<float>> freq(128);
+        for (int k = 0; k < 128; ++k) {
+            const int kk = (k < 64) ? k : (k - 128);
+            const double fh = static_cast<double>(kk) * static_cast<double>(fs) / 128.0;
+            const double t = std::clamp((std::fabs(fh) - 7300.0) / 12700.0, 0.0, 1.0);
+            const double gain = std::pow(10.0, (-12.0 * t * t) / 20.0);
+            freq[static_cast<size_t>(k)] =
+                std::complex<float>(rng.gauss() * static_cast<float>(gain),
+                                    rng.gauss() * static_cast<float>(gain));
+        }
+        dsp::fft(freq, true);
+        const double scale = 1200.0 * std::sqrt(128.0);
+        for (int i = 0; i < 128; ++i) {
+            double ai = freq[static_cast<size_t>(i)].real() * scale;
+            double aq = freq[static_cast<size_t>(i)].imag() * scale;
+            if (withTones) {
+                ai += 12000.0;
+                const double p1 = 2.0 * 3.14159265358979323846 * 18000.0 * i / fs;
+                ai += 1000.0 * std::cos(p1);
+                aq += 1000.0 * std::sin(p1);
+                const double p2 = 2.0 * 3.14159265358979323846 * (-18000.0) * i / fs;
+                ai += 1000.0 * std::cos(p2);
+                aq += 1000.0 * std::sin(p2);
+                const double p3 = 2.0 * 3.14159265358979323846 * (-5000.0) * i / fs;
+                ai += 400.0 * std::cos(p3);
+                aq += 400.0 * std::sin(p3);
+            }
+            ai = std::clamp(ai, -32768.0, 32767.0);
+            aq = std::clamp(aq, -32768.0, 32767.0);
+            const int16_t vi = static_cast<int16_t>(std::lround(ai));
+            const int16_t vq = static_cast<int16_t>(std::lround(aq));
+            b.raw[static_cast<size_t>(i)] = std::complex<int16_t>(vi, vq);
+            b.iq[static_cast<size_t>(i)] =
+                std::complex<float>(static_cast<float>(vi) / 32768.0f,
+                                    static_cast<float>(vq) / 32768.0f);
+        }
+        return b;
+    };
+
+    // 1) 纯噪声：滚降补偿后 0~20 kHz 噪底平直，无中间拱起/边缘塌陷，基线归零。
+    {
+        dsp::DspRingIqSpectrum sp;
+        Rng rng;
+        for (uint32_t i = 0; i < 80; ++i) sp.processBlock(makeBlock(rng, false, i), 0);
+        const auto snap = sp.snapshot();
+        check(snap.spectrum.profile_points == 501 && snap.spectrum.profile.size() == 501 &&
+                  snap.spectrum.fft_detail_size == 512 && snap.spectrum.fft_pairs == 128 &&
+                  snap.spectrum.profile_min_freq_hz == -20000.0f &&
+                  snap.spectrum.profile_max_freq_hz == 20000.0f,
+              "web-parity 512-point 4x zero-padded FFT exports 501-point +-20 kHz profile");
+        check(snap.spectrum.waterfall_norm.size() ==
+                  static_cast<size_t>(snap.spectrum.waterfall_rows) * 501U,
+              "web-parity normalized waterfall rows are 501 columns aligned to profile");
+        double center_sum = 0.0;
+        int center_n = 0;
+        double edge_sum = 0.0;
+        int edge_n = 0;
+        for (size_t k = 0; k < snap.spectrum.snr_bins_db.size(); ++k) {
+            const float f = snap.spectrum.frequencies_hz[k];
+            const float af = std::fabs(f);
+            if (af <= 8000.0f) {
+                center_sum += snap.spectrum.snr_bins_db[k];
+                ++center_n;
+            } else if (af >= 14000.0f && af <= 19500.0f) {
+                edge_sum += snap.spectrum.snr_bins_db[k];
+                ++edge_n;
+            }
+        }
+        const double center_mean = center_n > 0 ? center_sum / center_n : 0.0;
+        const double edge_mean = edge_n > 0 ? edge_sum / edge_n : 0.0;
+        check(std::fabs(center_mean) < 1.5 && std::fabs(edge_mean) < 1.5 &&
+                  std::fabs(center_mean - edge_mean) < 2.0,
+              "web-parity noise floor is flat across 0~20 kHz after rolloff compensation",
+              "center=" + std::to_string(center_mean) + " edge=" + std::to_string(edge_mean));
+        check(snap.spectrum.noise_floor_db < 0.0f &&
+                  snap.spectrum.display_peak_db >= 7.6f &&
+                  snap.spectrum.display_peak_db < 12.0f,
+              "web-parity pure noise baseline stays near 0 dB with adaptive peak floor",
+              "floor=" + std::to_string(snap.spectrum.noise_floor_db) +
+                  " peak=" + std::to_string(snap.spectrum.display_peak_db));
+    }
+
+    // 2) 强台 + 边缘弱台 + 邻近弱台：profile 与 waterfall 均清晰高亮，不被压黑。
+    {
+        dsp::DspRingIqSpectrum sp;
+        Rng rng;
+        for (uint32_t i = 0; i < 80; ++i) sp.processBlock(makeBlock(rng, true, i), 0);
+        const auto snap = sp.snapshot();
+        const auto& profile = snap.spectrum.profile;
+        const auto& wf = snap.spectrum.waterfall_norm;
+        check(profile.size() == 501 && wf.size() >= 501,
+              "web-parity strong-scene profile and waterfall snapshot present");
+        if (profile.size() == 501 && wf.size() >= 501) {
+            const size_t wf_base = wf.size() - 501;
+            std::vector<uint8_t> wf_noise_head(wf.begin() + static_cast<long>(wf_base),
+                                               wf.begin() + static_cast<long>(wf_base + 501));
+            std::vector<uint8_t> sorted_wf = wf_noise_head;
+            std::sort(sorted_wf.begin(), sorted_wf.end());
+            const uint8_t wf_median = sorted_wf[sorted_wf.size() / 2];
+            std::vector<uint8_t> sorted_profile(profile.begin(), profile.end());
+            std::sort(sorted_profile.begin(), sorted_profile.end());
+            const uint8_t prof_median = sorted_profile[sorted_profile.size() / 2];
+            auto maxNear = [](const std::vector<uint8_t>& v, int center, int radius) {
+                int best = 0;
+                for (int x = std::max(0, center - radius);
+                     x <= std::min(static_cast<int>(v.size()) - 1, center + radius); ++x) {
+                    best = std::max(best, static_cast<int>(v[static_cast<size_t>(x)]));
+                }
+                return best;
+            };
+            const int neg_edge_prof = maxNear(profile, 25, 4);   // -18 kHz
+            const int pos_edge_prof = maxNear(profile, 475, 4);  // +18 kHz
+            const int near_prof = maxNear(profile, 188, 4);      // -5 kHz
+            const int center_prof = maxNear(profile, 250, 4);
+            const int neg_edge_wf = maxNear(wf_noise_head, 25, 4);
+            const int pos_edge_wf = maxNear(wf_noise_head, 475, 4);
+            const int near_wf = maxNear(wf_noise_head, 188, 4);
+            check(center_prof > prof_median + 120 && neg_edge_prof > 80 &&
+                      pos_edge_prof > 80 && near_prof > 80,
+                  "web-parity edge +-18 kHz and near -5 kHz weak stations stay tall in profile",
+                  "center=" + std::to_string(center_prof) + " -18k=" +
+                      std::to_string(neg_edge_prof) + " +18k=" +
+                      std::to_string(pos_edge_prof) + " -5k=" + std::to_string(near_prof) +
+                      " med=" + std::to_string(prof_median));
+            check(neg_edge_wf >= 153 && pos_edge_wf >= 153 && near_wf >= 153 &&
+                      neg_edge_wf > static_cast<int>(wf_median) + 100 &&
+                      pos_edge_wf > static_cast<int>(wf_median) + 100 &&
+                      near_wf > static_cast<int>(wf_median) + 100,
+                  "web-parity weak stations light up normalized waterfall well above noise",
+                  "-18k=" + std::to_string(neg_edge_wf) +
+                      " +18k=" + std::to_string(pos_edge_wf) +
+                      " -5k=" + std::to_string(near_wf) +
+                      " med=" + std::to_string(wf_median));
+            check(snap.spectrum.peak_snr_db > 25.0f &&
+                      snap.spectrum.display_peak_db > 30.0f,
+                  "web-parity strong carrier drives adaptive peak watermark",
+                  "peak_snr=" + std::to_string(snap.spectrum.peak_snr_db) +
+                      " peak=" + std::to_string(snap.spectrum.display_peak_db));
+        }
+    }
+}
+
 void testRdsDecoder()
 {
     using namespace protocol;
@@ -8491,6 +8661,7 @@ int main()
     testProtocolParsing();
     testDspRingIqProtocolAndReassembly();
     testDspRingIqSpectrum();
+    testDspRingIqWebParity();
     testSha1AndXdrTcpProtocol();
     testUtf8Sanitization();
     testUpdateChecker();

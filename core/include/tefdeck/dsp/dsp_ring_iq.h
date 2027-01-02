@@ -2,6 +2,7 @@
 
 #include "tefdeck/dsp/spectrum.h"
 
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -199,6 +200,23 @@ private:
     std::vector<float> snr_bins_;
     std::deque<std::vector<float>> waterfall_;
     std::deque<std::vector<float>> waterfall_snr_;
+    std::deque<std::vector<uint8_t>> waterfall_norm_;
+    // ESP32 iq_spectrum.c parity state (501 points, +-20 kHz @ 80 Hz).
+    std::array<float, 512> detail_re_ {};
+    std::array<float, 512> detail_im_ {};
+    std::array<uint8_t, 512> detail_bins_ {};
+    std::array<float, 501> average_ {};
+    std::array<int16_t, 501> levels_ {};
+    std::array<uint8_t, 501> trail_ {};
+    std::array<uint8_t, 501> profile_ {};
+    float rolloff_ = 0.0f;
+    float display_peak_db_ = 7.6f;
+    float peak_snr_db_ = 0.0f;
+    bool has_scope_ = false;
+    int32_t scope_origin_ = 0;
+    int32_t scope_center_ = 0;
+    uint32_t scope_twice_rate_ = 0;
+    bool scope_reverse_ = false;
     float floor_db_ = -120.0f;
     bool has_floor_ = false;
     std::deque<uint64_t> waterfall_times_ms_;
@@ -226,7 +244,7 @@ private:
     int gap_rows_ = 0;
 
     void pushRowLocked(const std::vector<float>& row, const std::vector<float>& snr_row,
-                       uint64_t time_ms, bool gap);
+                       const std::vector<uint8_t>& norm_row, uint64_t time_ms, bool gap);
     void trimWaterfallLocked();
     SpectrumSnapshot buildSpectrumLocked() const;
 };

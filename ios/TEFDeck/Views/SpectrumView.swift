@@ -79,7 +79,11 @@ struct IqPlotMetrics {
             return
         }
         let fs = spec.sampleRate > 0 ? spec.sampleRate : Double(spec.meta.fsHz)
-        halfHz = fs > 1000 ? min(20000.0, fs * 0.5) : 20000.0
+        if spec.dspRingIq && spec.profilePoints == 501 {
+            halfHz = 20000.0
+        } else {
+            halfHz = fs > 1000 ? min(20000.0, fs * 0.5) : 20000.0
+        }
         if spec.centerHz > 0 {
             centerHz = spec.centerHz
         } else if spec.meta.centerHz > 0 {
@@ -239,6 +243,11 @@ struct IqSpectrumCanvas: View {
             context.stroke(centerLine, with: .color(Color.red.opacity(0.85)), lineWidth: 1.2)
         }
 
+        if !metrics.isAudioFft && spec.dspRingIq && spec.profile.count == 501 {
+            drawWebParityProfile(context: &context, plot: plot)
+            return
+        }
+
         let values = spec.snrBins.count == spec.bins.count
             ? spec.snrBins
             : spec.bins.map { $0 - spec.noiseFloorDb }
@@ -293,6 +302,44 @@ struct IqSpectrumCanvas: View {
             endPoint: CGPoint(x: 0, y: plot.maxY)))
         context.stroke(line, with: .color(Theme.accent), lineWidth: 1.5)
 
+        let dot = Path(ellipseIn: CGRect(x: peakPoint.x - 2.5, y: peakPoint.y - 2.5,
+                                         width: 5, height: 5))
+        context.fill(dot, with: .color(Theme.amber))
+    }
+
+    /// 直接消费 core 输出的 501 点归一化曲线（-20 kHz ~ +20 kHz，80 Hz/点，0~255）。
+    private func drawWebParityProfile(context: inout GraphicsContext, plot: CGRect) {
+        let profile = spec.profile
+        guard profile.count == 501 else { return }
+        var points: [CGPoint] = []
+        points.reserveCapacity(501)
+        var peakIndex = 0
+        var peakValue = -1
+        for i in 0..<501 {
+            let value = min(max(profile[i], 0), 255)
+            if value > peakValue {
+                peakValue = value
+                peakIndex = i
+            }
+            let x = plot.minX + plot.width * CGFloat(i) / 500.0
+            let y = plot.maxY - plot.height * CGFloat(value) / 255.0
+            points.append(CGPoint(x: x, y: y))
+        }
+        guard points.count >= 2 else { return }
+        var line = Path()
+        line.move(to: points[0])
+        for p in points.dropFirst() { line.addLine(to: p) }
+        var area = Path()
+        area.move(to: CGPoint(x: points[0].x, y: plot.maxY))
+        for p in points { area.addLine(to: p) }
+        area.addLine(to: CGPoint(x: points[points.count - 1].x, y: plot.maxY))
+        area.closeSubpath()
+        context.fill(area, with: .linearGradient(
+            Gradient(colors: [Theme.accent.opacity(0.30), Theme.accent.opacity(0.02)]),
+            startPoint: CGPoint(x: 0, y: plot.minY),
+            endPoint: CGPoint(x: 0, y: plot.maxY)))
+        context.stroke(line, with: .color(Theme.accent), lineWidth: 1.5)
+        let peakPoint = points[peakIndex]
         let dot = Path(ellipseIn: CGRect(x: peakPoint.x - 2.5, y: peakPoint.y - 2.5,
                                          width: 5, height: 5))
         context.fill(dot, with: .color(Theme.amber))
@@ -1521,8 +1568,11 @@ struct IqDetailsSheet: View {
                                                vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))
                             }
                             HStack(spacing: 12) {
-                                statItem(loc.t("iq_stat_fft"),
-                                         loc.f("iq_stat_fft_fmt", vm.snap.dspSpec.fftSize))
+                                let dspSpec = vm.snap.dspSpec
+                                let fftText = dspSpec.dspRingIq && dspSpec.fftDetailSize > 0
+                                    ? "\(dspSpec.fftDetailSize) (\(dspSpec.fftPairs > 0 ? dspSpec.fftPairs : 128)×4)"
+                                    : loc.f("iq_stat_fft_fmt", dspSpec.fftSize)
+                                statItem(loc.t("iq_stat_fft"), fftText)
                                 statItem(loc.t("iq_stat_fs"),
                                          loc.f("iq_stat_fs_fmt",
                                                vm.snap.dsp.lastMeta.fsHz > 0 ? vm.snap.dsp.lastMeta.fsHz : Int(vm.snap.dspSpec.sampleRate)))
@@ -1553,8 +1603,15 @@ struct IqDetailsSheet: View {
                         Text(loc.f("iq_summary_fmt", s.ok, s.failed, s.blocks, s.elapsedMs, s.avgBlockMs))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Theme.stroke, lineWidth: 0.7))
+                            .padding(.bottom, 4)
                     }
                 }
                 .padding(14)

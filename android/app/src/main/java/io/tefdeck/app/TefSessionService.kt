@@ -908,6 +908,15 @@ class TefSessionService : Service() {
         withHandle(Unit) { h -> NativeBridge.nativeClearSpectrum(h) }
     }
 
+    fun requestExtIqStream(blocks: Int = 8): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeRequestExtIqStream(h, blocks) }
+
+    fun requestExtIqStop(): Boolean =
+        withHandle(false) { h -> NativeBridge.nativeRequestExtIqStop(h) }
+
+    fun dspWaterfallNormData(): ByteArray =
+        withHandle(ByteArray(0)) { h -> NativeBridge.nativeDspWaterfallNormData(h) }
+
     fun decoderQuickPresetsJson(decoderMode: Int): String =
         NativeBridge.nativeDecoderQuickPresetsJson(decoderMode)
 

@@ -475,6 +475,37 @@ ImU32 heatColor(float db, float min_db, float max_db)
     return IM_COL32(255, 245, 220, 255);
 }
 
+// Zero-deadzone cobalt/paper waterfall LUT aligned with the ESP32 web UI.
+ImU32 cobaltColor(float norm, bool light)
+{
+    const float t = std::clamp(norm, 0.0f, 1.0f);
+    struct Stop { float t; float r; float g; float b; };
+    static const Stop kDarkStops[] = {
+        {0.000f, 6, 14, 30},     {0.143f, 12, 38, 88},    {0.286f, 12, 86, 158},
+        {0.429f, 10, 148, 184},  {0.571f, 44, 198, 128},  {0.714f, 198, 224, 62},
+        {0.857f, 252, 158, 28},  {1.000f, 255, 244, 196},
+    };
+    static const Stop kLightStops[] = {
+        {0.000f, 246, 241, 231}, {0.143f, 224, 209, 185}, {0.286f, 188, 162, 130},
+        {0.429f, 146, 115, 82},  {0.571f, 108, 74, 48},   {0.714f, 172, 78, 34},
+        {0.857f, 228, 128, 36},  {1.000f, 250, 204, 76},
+    };
+    const Stop* stops = light ? kLightStops : kDarkStops;
+    for (int i = 0; i < 7; ++i) {
+        if (t <= stops[i + 1].t) {
+            const float u = (t - stops[i].t) / (stops[i + 1].t - stops[i].t);
+            const float r = stops[i].r + (stops[i + 1].r - stops[i].r) * u;
+            const float g = stops[i].g + (stops[i + 1].g - stops[i].g) * u;
+            const float b = stops[i].b + (stops[i + 1].b - stops[i].b) * u;
+            return IM_COL32(static_cast<int>(r), static_cast<int>(g),
+                            static_cast<int>(b), 255);
+        }
+    }
+    const Stop& last = stops[7];
+    return IM_COL32(static_cast<int>(last.r), static_cast<int>(last.g),
+                    static_cast<int>(last.b), 255);
+}
+
 bool primaryButton(const char* label, const ThemePalette& pal, const ImVec2& size = ImVec2(0, 0))
 {
     ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
@@ -4097,13 +4128,23 @@ void DesktopApp::drawSpectrumTab()
     }
 
     const float max_freq = static_cast<float>(kRangeValues[wf_range_index_]);
+    const bool dsp_norm_view = spec.dsp_ring_iq && spec.profile_points == 501 &&
+                               spec.profile.size() == 501 &&
+                               spec.waterfall_rows > 0 &&
+                               spec.waterfall_norm.size() >=
+                                   static_cast<size_t>(spec.waterfall_rows) * 501U;
     int visible_cols = spec.waterfall_cols;
     float min_view_freq = 0.0f;
     float max_view_freq = max_freq;
     if (complex_iq_view) {
-        min_view_freq = spec.min_freq_hz;
-        max_view_freq = spec.max_freq_hz;
-        visible_cols = spec.waterfall_cols;
+        if (spec.dsp_ring_iq && spec.profile_points == 501) {
+            min_view_freq = spec.profile_min_freq_hz;
+            max_view_freq = spec.profile_max_freq_hz;
+        } else {
+            min_view_freq = spec.min_freq_hz;
+            max_view_freq = spec.max_freq_hz;
+        }
+        visible_cols = dsp_norm_view ? spec.profile_points : spec.waterfall_cols;
     } else if (spec.frequencies_hz.size() == static_cast<size_t>(spec.waterfall_cols) &&
                spec.waterfall_cols > 0) {
         visible_cols = 0;
@@ -4251,7 +4292,25 @@ void DesktopApp::drawSpectrumTab()
             wf_auto_scale_ ? eff_wf_lo : (-110.0f + static_cast<float>(wf_gain_db_) * 0.5f);
         const float max_db =
             wf_auto_scale_ ? eff_wf_hi : (0.0f + static_cast<float>(wf_gain_db_) * 0.5f);
-        if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
+        if (dsp_norm_view) {
+            bool first = true;
+            ImVec2 prev;
+            for (int i = 0; i < spec.profile_points; ++i) {
+                const float x = p0.x + spec_size.x *
+                                            static_cast<float>(i) /
+                                            static_cast<float>(spec.profile_points - 1);
+                const float y = p0.y + spec_size.y - 16.0f -
+                                (spec_size.y - 24.0f) *
+                                    (static_cast<float>(spec.profile[static_cast<size_t>(i)]) /
+                                     255.0f);
+                const ImVec2 cur(x, y);
+                if (!first) {
+                    dl->AddLine(prev, cur, pal.u32_good, 1.6f);
+                }
+                first = false;
+                prev = cur;
+            }
+        } else if (spec.bins_db.size() >= 2 && !spec.frequencies_hz.empty()) {
             const size_t bins = std::min(spec.bins_db.size(), spec.frequencies_hz.size());
             bool first = true;
             ImVec2 prev;
@@ -4285,8 +4344,13 @@ void DesktopApp::drawSpectrumTab()
         }
         if (font_label_ != nullptr) ImGui::PushFont(font_label_);
         char db_top[24], db_bot[24];
-        std::snprintf(db_top, sizeof(db_top), "%.0f dB", static_cast<double>(max_db));
-        std::snprintf(db_bot, sizeof(db_bot), "%.0f dB", static_cast<double>(min_db));
+        if (dsp_norm_view) {
+            std::snprintf(db_top, sizeof(db_top), "100%%");
+            std::snprintf(db_bot, sizeof(db_bot), "0%%");
+        } else {
+            std::snprintf(db_top, sizeof(db_top), "%.0f dB", static_cast<double>(max_db));
+            std::snprintf(db_bot, sizeof(db_bot), "%.0f dB", static_cast<double>(min_db));
+        }
         dl->AddText(ImVec2(p0.x + 5.0f, p0.y + 3.0f), pal.u32_axis, db_top);
         dl->AddText(ImVec2(p0.x + 5.0f, p0.y + spec_size.y - 28.0f), pal.u32_axis, db_bot);
         for (int i = 0; i <= 4; ++i) {
@@ -4321,14 +4385,21 @@ void DesktopApp::drawSpectrumTab()
     dl->AddRectFilled(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y), pal.u32_inset, 6.0f);
     dl->AddRect(w0, ImVec2(w0.x + wf_size.x, w0.y + wf_size.y), pal.u32_border, 6.0f);
 
-    const bool have_wf = spec.waterfall_rows > 0 && spec.waterfall_cols > 1 &&
-                         visible_cols >= 2 &&
-                         spec.waterfall_db.size() >=
-                             static_cast<size_t>(spec.waterfall_rows) *
-                                 static_cast<size_t>(spec.waterfall_cols);
+    const bool have_wf =
+        spec.waterfall_rows > 0 &&
+        (dsp_norm_view
+             ? visible_cols >= 2 &&
+                   spec.waterfall_norm.size() >=
+                       static_cast<size_t>(spec.waterfall_rows) *
+                           static_cast<size_t>(spec.profile_points)
+             : spec.waterfall_cols > 1 && visible_cols >= 2 &&
+                   spec.waterfall_db.size() >=
+                       static_cast<size_t>(spec.waterfall_rows) *
+                           static_cast<size_t>(spec.waterfall_cols));
     if (have_wf) {
         const int raw_rows = spec.waterfall_rows;
-        const int cols = visible_cols;
+        const int cols = dsp_norm_view ? spec.profile_points : visible_cols;
+        const int src_stride = dsp_norm_view ? spec.profile_points : spec.waterfall_cols;
         const bool has_gap_flags =
             spec.waterfall_gap_flags.size() == static_cast<size_t>(raw_rows);
         std::vector<int> display_rows;
@@ -4355,17 +4426,23 @@ void DesktopApp::drawSpectrumTab()
             for (int r = 0; r < rows; ++r) {
                 const int src_idx = display_rows[static_cast<size_t>(r)];
                 const size_t src_row = static_cast<size_t>(src_idx) *
-                                       static_cast<size_t>(spec.waterfall_cols);
+                                       static_cast<size_t>(src_stride);
                 const bool is_gap_row =
                     has_gap_flags &&
                     spec.waterfall_gap_flags[static_cast<size_t>(src_idx)] != 0;
                 for (int c = 0; c < cols; ++c) {
-                    const float db = spec.waterfall_db[src_row + static_cast<size_t>(c)];
                     const ImU32 color =
                         is_gap_row
                             ? (ui_light_ ? IM_COL32(214, 219, 226, 255)
                                          : IM_COL32(15, 17, 23, 255))
-                            : heatColor(db, lo, hi);
+                            : (dsp_norm_view
+                                   ? cobaltColor(
+                                         static_cast<float>(
+                                             spec.waterfall_norm[src_row + static_cast<size_t>(c)]) /
+                                             255.0f,
+                                         ui_light_)
+                                   : heatColor(spec.waterfall_db[src_row + static_cast<size_t>(c)],
+                                               lo, hi));
                     uint8_t* dst = wf_rgba_scratch_.data() +
                                    (static_cast<size_t>(r) * static_cast<size_t>(cols) +
                                     static_cast<size_t>(c)) *
@@ -4462,7 +4539,7 @@ void DesktopApp::drawSpectrumTab()
             const int col = std::clamp(
                 static_cast<int>(std::lround(frac * static_cast<float>(visible_cols - 1))), 0,
                 visible_cols - 1);
-            if (hovered && have_wf) {
+            if (!dsp_norm_view && hovered && have_wf) {
                 const float y_frac =
                     std::clamp((mouse.y - w0.y) / std::max(1.0f, wf_size.y), 0.0f, 1.0f);
                 const int row = std::clamp(
@@ -4473,7 +4550,8 @@ void DesktopApp::drawSpectrumTab()
                                                  static_cast<size_t>(spec.waterfall_cols) +
                                              static_cast<size_t>(col)];
                 has_hover_db = true;
-            } else if (spec_hovered && static_cast<size_t>(col) < spec.bins_db.size()) {
+            } else if (!dsp_norm_view && spec_hovered &&
+                       static_cast<size_t>(col) < spec.bins_db.size()) {
                 hover_db = spec.bins_db[static_cast<size_t>(col)];
                 has_hover_db = true;
             }
@@ -6629,7 +6707,10 @@ void DesktopApp::drawSpectrumDetailsModal()
             ImGui::EndDisabled();
         }
     } else {
-        ImGui::Text("%s: %d  %s: %.0f Hz", tr("FFT size", "FFT 点数"), spec.fft_size,
+        const int fft_shown = (spec.dsp_ring_iq && spec.fft_detail_size > 0)
+                              ? spec.fft_detail_size
+                              : spec.fft_size;
+    ImGui::Text("%s: %d  %s: %.0f Hz", tr("FFT size", "FFT 点数"), fft_shown,
                     tr("Sample rate", "采样率"), static_cast<double>(spec.sample_rate));
     }
 

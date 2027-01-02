@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 namespace tefdeck::dsp {
 namespace {
@@ -23,6 +24,126 @@ uint64_t nowUtcMs()
     using namespace std::chrono;
     return static_cast<uint64_t>(
         duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+}
+
+constexpr int kDetailBins = 512;
+constexpr int kProfilePoints = 501;
+constexpr int kProfilePitchHz = 80;
+constexpr int kScopeSpanHz = 40000;
+
+float clampf(float v, float lo, float hi)
+{
+    return (v < lo) ? lo : (v > hi) ? hi : v;
+}
+
+int gridIdx(int32_t hz)
+{
+    return static_cast<int>((hz + (hz < 0 ? -kProfilePitchHz / 2 : kProfilePitchHz / 2)) /
+                            kProfilePitchHz);
+}
+
+// 35% quantile of the half-dB spectrum within |f| in [start_hz, end_hz).
+float floorAtSpec(const uint8_t* spec, float hz_per_bin, int start_hz, int end_hz)
+{
+    uint16_t hist[128] = {0};
+    int n = 0;
+    constexpr int half = kDetailBins / 2;
+    for (int k = 0; k < kDetailBins; ++k) {
+        const float hz = std::fabs(static_cast<float>(k - half)) * hz_per_bin;
+        if (hz >= static_cast<float>(start_hz) && hz < static_cast<float>(end_hz)) {
+            ++hist[spec[k] >> 1];
+            ++n;
+        }
+    }
+    if (n == 0) {
+        return 0.0f;
+    }
+    float target = static_cast<float>(n) * 0.35f;
+    for (int i = 0; i < 128; ++i) {
+        if (target < static_cast<float>(hist[i]) && hist[i] > 0U) {
+            return static_cast<float>(i) - 0.25f + target / static_cast<float>(hist[i]);
+        }
+        target -= static_cast<float>(hist[i]);
+    }
+    return 0.0f;
+}
+
+// Forward radix-2 complex FFT (unnormalized), bit-identical to iq_fft_complex.
+void iqFftComplex(float* re, float* im, int n)
+{
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    for (int half = 1; half < n; half <<= 1) {
+        const float angle = 3.14159265358979323846f / static_cast<float>(half);
+        const float step_re = std::cos(angle);
+        const float step_im = -std::sin(angle);
+        float w_re = 1.0f;
+        float w_im = 0.0f;
+        for (int k = 0; k < half; ++k) {
+            for (int a = k; a < n; a += 2 * half) {
+                const int b = a + half;
+                const float x = re[b] * w_re - im[b] * w_im;
+                const float y = re[b] * w_im + im[b] * w_re;
+                re[b] = re[a] - x;
+                im[b] = im[a] - y;
+                re[a] += x;
+                im[a] += y;
+            }
+            const float next = w_re * step_re - w_im * step_im;
+            w_im = w_re * step_im + w_im * step_re;
+            w_re = next;
+        }
+    }
+}
+
+// 512-point 4x zero-padded FFT of 128 complex samples + 85% adaptive cosine
+// projection / 15% Hann hybrid window, half-dB encoded (255.5 = 0 dBFS).
+void iqSpectrumComputeDetail(float* re, float* im, const int16_t* iq, bool inverted,
+                             uint8_t* out)
+{
+    constexpr int M = kDetailBins;
+    constexpr int samples = 128;
+    constexpr int stride = M / samples;
+    for (int i = 0; i < M; ++i) {
+        re[i] = (i < samples) ? static_cast<float>(iq[i * 2]) : 0.0f;
+        im[i] = (i < samples) ? static_cast<float>(iq[i * 2 + 1]) : 0.0f;
+    }
+    iqFftComplex(re, im, M);
+
+    const float scale = 32768.0f * static_cast<float>(samples);
+    const float unit = 1.0f / (scale * scale);
+    for (int k = 0; k < M; ++k) {
+        const int left = (k + M - stride) & (M - 1);
+        const int right = (k + stride) & (M - 1);
+        const float a = re[left] + re[right];
+        const float b = im[left] + im[right];
+        const float denom = a * a + b * b;
+        const float projection = (denom > 0.0f) ? (re[k] * a + im[k] * b) / denom : 0.0f;
+        const float taper = clampf(projection, 0.0f, 0.5f);
+        const float ir = re[k] - taper * a;
+        const float qr = im[k] - taper * b;
+        const float hi = re[k] - 0.5f * a;
+        const float hq = im[k] - 0.5f * b;
+        const float power =
+            (0.85f * (ir * ir + qr * qr) + 0.15f * (hi * hi + hq * hq)) * unit;
+        const int bin = ((inverted ? M - k : k) + M / 2) & (M - 1);
+        if (power >= 1.0f) {
+            out[bin] = 255U;
+        } else if (power <= 1.9952623e-13f) {
+            out[bin] = 1U;
+        } else {
+            out[bin] = static_cast<uint8_t>(255.5f + 20.0f * std::log10(power));
+        }
+    }
 }
 
 } // namespace
@@ -432,6 +553,20 @@ void DspRingIqSpectrum::clear()
     snr_bins_.clear();
     waterfall_.clear();
     waterfall_snr_.clear();
+    waterfall_norm_.clear();
+    rolloff_ = 0.0f;
+    display_peak_db_ = 7.6f;
+    peak_snr_db_ = 0.0f;
+    has_scope_ = false;
+    scope_origin_ = 0;
+    scope_center_ = 0;
+    scope_twice_rate_ = 0;
+    scope_reverse_ = false;
+    average_.fill(0.0f);
+    levels_.fill(0);
+    trail_.fill(0);
+    profile_.fill(0);
+    detail_bins_.fill(0);
     floor_db_ = -120.0f;
     has_floor_ = false;
     waterfall_times_ms_.clear();
@@ -461,10 +596,12 @@ void DspRingIqSpectrum::clear()
 
 void DspRingIqSpectrum::pushRowLocked(const std::vector<float>& row,
                                        const std::vector<float>& snr_row,
+                                       const std::vector<uint8_t>& norm_row,
                                        uint64_t time_ms, bool gap)
 {
     waterfall_.push_back(row);
     waterfall_snr_.push_back(snr_row);
+    waterfall_norm_.push_back(norm_row);
     waterfall_times_ms_.push_back(time_ms);
     waterfall_gap_flags_.push_back(gap ? 1 : 0);
     if (gap) {
@@ -487,6 +624,7 @@ void DspRingIqSpectrum::trimWaterfallLocked()
         }
         waterfall_.pop_front();
         if (!waterfall_snr_.empty()) waterfall_snr_.pop_front();
+        if (!waterfall_norm_.empty()) waterfall_norm_.pop_front();
         if (!waterfall_times_ms_.empty()) waterfall_times_ms_.pop_front();
         if (!waterfall_gap_flags_.empty()) waterfall_gap_flags_.pop_front();
     }
@@ -502,81 +640,206 @@ bool DspRingIqSpectrum::processBlock(const DspRingIqBlock& block, uint64_t arriv
     std::lock_guard<std::mutex> lock(mutex_);
     const int n = kDspRingIqFftSize;
     const int actual = std::min(static_cast<int>(block.iq.size()), n);
-    if (actual < 1) {
+    if (actual < 1 || block.meta.pairs <= 0) {
         ++blocks_skipped_;
         return false;
     }
-    std::vector<std::complex<float>> work(static_cast<size_t>(n),
-                                          std::complex<float>(0.0f, 0.0f));
-    if (actual == 1) {
-        work[0] = block.iq[0];
-    } else {
-        const float denom = static_cast<float>(actual - 1);
-        for (int i = 0; i < actual; ++i) {
-            const float w = 0.5f * (1.0f - std::cos(2.0f * 3.14159265358979323846f *
-                                                    static_cast<float>(i) / denom));
+
+    // 1) 512-point 4x zero-padded complex FFT of the 128-pair hardware block.
+    int16_t iq_raw[256] = {0};
+    const int pairs = std::min(actual, 128);
+    for (int i = 0; i < pairs; ++i) {
+        int16_t vi = 0;
+        int16_t vq = 0;
+        if (i < static_cast<int>(block.raw.size())) {
+            vi = block.raw[static_cast<size_t>(i)].real();
+            vq = block.raw[static_cast<size_t>(i)].imag();
+        } else {
             const std::complex<float> s = block.iq[static_cast<size_t>(i)];
-            work[static_cast<size_t>(i)] =
-                std::complex<float>(std::isfinite(s.real()) ? s.real() * w : 0.0f,
-                                    std::isfinite(s.imag()) ? s.imag() * w : 0.0f);
+            const float re_v = std::isfinite(s.real()) ? s.real() * 32768.0f : 0.0f;
+            const float im_v = std::isfinite(s.imag()) ? s.imag() * 32768.0f : 0.0f;
+            vi = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(re_v)), -32768, 32767));
+            vq = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(im_v)), -32768, 32767));
+        }
+        iq_raw[i * 2] = vi;
+        iq_raw[i * 2 + 1] = vq;
+    }
+    iqSpectrumComputeDetail(detail_re_.data(), detail_im_.data(), iq_raw,
+                            block.meta.inverted, detail_bins_.data());
+    uint8_t* spec = detail_bins_.data();
+
+    const uint32_t twice_rate = static_cast<uint32_t>(block.meta.fs_hz) * 2U;
+    const float hz_per_bin =
+        static_cast<float>(twice_rate) / static_cast<float>(2U * kDetailBins);
+
+    // 2) IF passband roll-off detection and quadratic lift compensation.
+    const float mid = floorAtSpec(spec, hz_per_bin, 0, 9000);
+    const float rim = floorAtSpec(spec, hz_per_bin, 14000, 19500);
+    float depth = clampf((mid - rim) / 9.0f, 0.0f, 1.0f);
+    const bool domain = !has_scope_ || scope_twice_rate_ != twice_rate ||
+                        scope_reverse_ != block.meta.inverted;
+    int32_t cdiff = block.meta.center_hz - scope_center_;
+    if (cdiff < 0) cdiff = -cdiff;
+    const bool reset = domain || cdiff >= kScopeSpanHz;
+    depth = reset ? depth : (depth * 0.1f + rolloff_ * 0.9f);
+    rolloff_ = depth;
+
+    constexpr int half_bins = kDetailBins / 2;
+    for (int i = 0; i < kDetailBins; ++i) {
+        const float t = clampf(
+            (std::fabs(static_cast<float>(i - half_bins)) * hz_per_bin - 7300.0f) / 12700.0f,
+            0.0f, 1.0f);
+        const int corr = static_cast<int>((8.0f * t + 21.0f * t * t) * depth + 0.5f);
+        if (spec[i] != 1U) {
+            spec[i] = static_cast<uint8_t>(clampf(static_cast<float>(spec[i] + corr), 1.0f, 255.0f));
         }
     }
-    fft(work, false);
 
-    const float norm = 2.0f / static_cast<float>(actual);
-    const float df = static_cast<float>(block.meta.fs_hz) / static_cast<float>(n);
+    // 3) Noise floor over the flattened passband with +3.66 dB complex-Gaussian bias fix.
+    const float floor_db = floorAtSpec(spec, hz_per_bin, 0, 17200) + 3.66f;
+    floor_db_ = clampf(floor_db - 127.75f, -127.0f, 0.0f);
+    has_floor_ = true;
+    if (reset) {
+        scope_origin_ = block.meta.center_hz;
+        display_peak_db_ = 7.6f;
+    }
+
+    const int dx =
+        reset ? 0
+              : (gridIdx(block.meta.center_hz - scope_origin_) -
+                 gridIdx(scope_center_ - scope_origin_));
+
+    // Legacy 128-bin view for compatibility (span +-fs/2, ascending frequency).
     frequencies_.clear();
     latest_bins_.clear();
     frequencies_.reserve(static_cast<size_t>(n));
     latest_bins_.reserve(static_cast<size_t>(n));
-    float max_db = config_.min_db;
-    float max_freq = 0.0f;
-    for (int k = -n / 2; k < n / 2; ++k) {
-        const int raw_k = block.meta.inverted ? -k : k;
-        const int fft_idx = ((raw_k % n) + n) % n;
-        const float mag = std::abs(work[static_cast<size_t>(fft_idx)]) * norm;
-        const float db = 20.0f * std::log10(std::max(mag, 1e-7f));
-        const float f = static_cast<float>(k) * df;
-        frequencies_.push_back(f);
-        latest_bins_.push_back(std::clamp(db, config_.min_db, config_.max_db));
-        if (db > max_db) {
-            max_db = db;
-            max_freq = f;
+    const float old_df = static_cast<float>(block.meta.fs_hz) / static_cast<float>(n);
+    int best_bin = 0;
+    for (int j = 1; j < kDetailBins; ++j) {
+        if (spec[j] > spec[best_bin]) {
+            best_bin = j;
         }
     }
-    peak_db_ = max_db;
-    peak_freq_hz_ = max_freq;
+    for (int k = 0; k < n; ++k) {
+        const int j = (k * (kDetailBins / n)) & (kDetailBins - 1);
+        const float db = static_cast<float>(spec[j]) * 0.5f - 127.75f;
+        frequencies_.push_back(static_cast<float>(k - n / 2) * old_df);
+        latest_bins_.push_back(std::clamp(db, config_.min_db, config_.max_db));
+    }
+    peak_db_ = static_cast<float>(spec[best_bin]) * 0.5f - 127.75f;
+    peak_freq_hz_ = static_cast<float>(best_bin - half_bins) * hz_per_bin;
     auto_scale_.update(latest_bins_.data(), latest_bins_.size());
 
-    // Adaptive noise floor: low percentile with slow EMA to resist strong carriers/jitter.
-    {
-        std::vector<float> sorted = latest_bins_;
-        std::sort(sorted.begin(), sorted.end());
-        const size_t n_bins = sorted.size();
-        const float pos = config_.floor_percentile * static_cast<float>(n_bins - 1U);
-        const size_t lo = static_cast<size_t>(pos);
-        const size_t hi = std::min(n_bins - 1U, lo + 1U);
-        const float frac = pos - static_cast<float>(lo);
-        const float target_floor = sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
-        floor_db_ = has_floor_ ? (floor_db_ + config_.floor_alpha * (target_floor - floor_db_))
-                               : target_floor;
-        has_floor_ = true;
+    // 4) 501-point (+-20 kHz, 80 Hz step) interpolation + asymmetric power EMA.
+    float high = reset ? 11.0f : 7.6f;
+    bool has_level = false;
+    float max_level_db = 0.0f;
+    for (int k = 0; k < kProfilePoints; ++k) {
+        const int x = (dx < 0) ? (kProfilePoints - 1 - k) : k;
+        const int prior = x + dx;
+        const float bin = static_cast<float>(kDetailBins) * 0.5f +
+                          (static_cast<float>(x - kProfilePoints / 2) *
+                           static_cast<float>(kProfilePitchHz)) /
+                              hz_per_bin;
+        const int a = static_cast<int>(bin) & (kDetailBins - 1);
+        const int b = (a + 1) & (kDetailBins - 1);
+        const float db =
+            (static_cast<float>(spec[a]) +
+             static_cast<float>(spec[b] - spec[a]) * (bin - std::floor(bin))) *
+                0.5f -
+            floor_db;
+        const float power = std::exp2(db * 0.33219281f);
+        const float last =
+            (reset || prior < 0 || prior >= kProfilePoints) ? 1.0f : average_[prior];
+        const float attack = clampf((power - 12.0f) * 0.04f, 0.0f, 0.39f);
+        const float rate = (power > last)    ? (0.078f + attack)
+                           : (last > 6.0f)   ? 0.48f
+                           : (last > 2.5f && power < 0.5f) ? 0.18f
+                                                           : 0.078f;
+        const float retained =
+            (last > 10.0f * (1.0f + power)) ? (10.0f * (1.0f + power)) : last;
+        const float next_power = retained + (power - retained) * rate;
+        average_[x] = next_power;
+        const float level = std::log2(next_power) * 3.0103f;
+        if (!has_level || level > max_level_db) {
+            max_level_db = level;
+            has_level = true;
+        }
+        if (level + 1.3f > high) {
+            high = level + 1.3f;
+        }
+        const float detail = clampf(db - level, -4.0f, 4.0f);
+        const float mix = clampf((level - 2.4f) * 0.042f, 0.01f, 0.22f);
+        profile_[x] = static_cast<uint8_t>(clampf((db + 3.0f) * 2.0f, 0.0f, 24.0f));
+        levels_[x] = static_cast<int16_t>((level + mix * detail) * 16.0f);
     }
 
-    // Inter-frame power EMA smoothing: flatten short-window jitter while keeping carriers.
-    const bool had_smoothed = smoothed_power_.size() == latest_bins_.size();
-    if (!had_smoothed) {
-        smoothed_power_.assign(latest_bins_.size(), 0.0f);
+    peak_snr_db_ = max_level_db;
+    display_peak_db_ = (high > display_peak_db_)
+                           ? high
+                           : (0.72f * display_peak_db_ + 0.28f * high);
+    const float hot = clampf(display_peak_db_ * 0.41f, 7.75f, 10.0f);
+
+    // 5) Normalized profile curve + high-sensitivity waterfall row (0..255).
+    std::vector<uint8_t> norm_row(static_cast<size_t>(kProfilePoints), 0U);
+    for (int k = 0; k < kProfilePoints; ++k) {
+        const int x = (dx < 0) ? (kProfilePoints - 1 - k) : k;
+        const int prior = x + dx;
+        const float level = static_cast<float>(levels_[x]) * (1.0f / 16.0f);
+        const float weak = clampf((level - 0.55f) * 0.22f, 0.0f, 1.0f);
+        const float db = clampf(0.20f + 0.35f * level, 0.0f, 0.5f) +
+                         clampf(level - 0.75f, 0.0f, 128.0f) + weak * 0.85f;
+        const float linear = db / (display_peak_db_ + 0.4f);
+        const float gain = clampf((display_peak_db_ - 6.5f) * 0.023f, 0.0f, 0.26f);
+        const int grain = profile_[x];
+        profile_[x] = static_cast<uint8_t>(
+            clampf(255.0f * (linear + gain * (weak - linear)) + 0.5f, 0.0f, 255.0f));
+
+        int flanks = 0;
+        if (x >= 6 && x + 6 < kProfilePoints) {
+            for (int j = -6; j <= 6; j += 3) {
+                if (j != 0) {
+                    const int v = levels_[x + j];
+                    flanks += (v > 48) ? 48 : v;
+                }
+            }
+        }
+        const float support = clampf(static_cast<float>(flanks - 78) * (1.0f / 72.0f), 0.0f, 1.0f);
+        const float local_level =
+            level + support * clampf(0.55f + level * 0.65f, 0.0f, 2.4f);
+        const float intensity =
+            clampf((local_level - 0.68f) * 2.82f, 0.0f, 8.46f) +
+            clampf(local_level - 3.68f, 0.0f, 128.0f) * 6.54f / (hot - 3.68f);
+        int target = static_cast<int>(clampf(intensity * 16.0f + 0.5f, 0.0f, 240.0f));
+        const int past =
+            (reset || prior < 0 || prior >= kProfilePoints) ? 0 : trail_[prior];
+        if (target > past + 32 && level < 9.0f) {
+            target = past + 32;
+        }
+        const int decay = (past > 104) ? 2 : (past > 34) ? 6 : 4;
+        trail_[x] = static_cast<uint8_t>(
+            (target >= past) ? target : ((decay * past + (8 - decay) * target) >> 3));
+        const int sparkle = (grain >= 8 && level > -1.0f) ? 1 : 0;
+        const int code = (trail_[x] + 8) >> 4;
+        int color = code ? code : sparkle;
+        if (color > 15) color = 15;
+        norm_row[static_cast<size_t>(x)] = static_cast<uint8_t>(color * 17);
     }
-    snr_bins_.assign(latest_bins_.size(), 0.0f);
-    for (size_t i = 0; i < latest_bins_.size(); ++i) {
-        const float raw_power = std::pow(10.0f, latest_bins_[i] / 10.0f);
-        smoothed_power_[i] = had_smoothed
-                                 ? (smoothed_power_[i] +
-                                    config_.display_alpha * (raw_power - smoothed_power_[i]))
-                                 : raw_power;
-        const float smooth_db = 10.0f * std::log10(std::max(smoothed_power_[i], 1e-20f));
-        snr_bins_[i] = std::clamp(smooth_db - floor_db_, -12.0f, 80.0f);
+
+    scope_center_ = block.meta.center_hz;
+    scope_twice_rate_ = twice_rate;
+    scope_reverse_ = block.meta.inverted;
+    has_scope_ = true;
+
+    // Legacy 128-bin SNR for old consumers/tests (Q4 dB above noise floor).
+    snr_bins_.assign(static_cast<size_t>(n), 0.0f);
+    for (int k = 0; k < n; ++k) {
+        const float f = static_cast<float>(k - n / 2) * old_df;
+        int x = static_cast<int>(std::lround((f + 20000.0f) / static_cast<float>(kProfilePitchHz)));
+        x = std::clamp(x, 0, kProfilePoints - 1);
+        snr_bins_[static_cast<size_t>(k)] =
+            std::clamp(static_cast<float>(levels_[x]) * (1.0f / 16.0f), -12.0f, 80.0f);
     }
 
     const double sample_ms =
@@ -620,11 +883,12 @@ bool DspRingIqSpectrum::processBlock(const DspRingIqBlock& block, uint64_t arriv
     if (pending_gap_rows > 0) {
         const std::vector<float> gap_row(static_cast<size_t>(n), config_.min_db);
         const std::vector<float> gap_snr(static_cast<size_t>(n), -12.0f);
+        const std::vector<uint8_t> gap_norm(static_cast<size_t>(kProfilePoints), 0U);
         for (int i = 0; i < pending_gap_rows; ++i) {
-            pushRowLocked(gap_row, gap_snr, row_time_ms, true);
+            pushRowLocked(gap_row, gap_snr, gap_norm, row_time_ms, true);
         }
     }
-    pushRowLocked(latest_bins_, snr_bins_, row_time_ms, false);
+    pushRowLocked(latest_bins_, snr_bins_, norm_row, row_time_ms, false);
 
     meta_ = block.meta;
     has_meta_ = true;
@@ -678,6 +942,21 @@ SpectrumSnapshot DspRingIqSpectrum::buildSpectrumLocked() const
     out.peak_freq_hz = has_frame_ ? peak_freq_hz_ : 0.0f;
     out.auto_min_db = auto_scale_.minDb();
     out.auto_max_db = auto_scale_.maxDb();
+    out.fft_detail_size = kDetailBins;
+    out.fft_pairs = 128;
+    out.display_peak_db = display_peak_db_;
+    out.peak_snr_db = peak_snr_db_;
+    out.profile_points = has_frame_ ? kProfilePoints : 0;
+    out.profile_min_freq_hz = -20000.0f;
+    out.profile_max_freq_hz = 20000.0f;
+    if (has_frame_) {
+        out.profile.assign(profile_.begin(), profile_.end());
+        out.waterfall_norm.reserve(static_cast<size_t>(waterfall_norm_.size()) *
+                                   static_cast<size_t>(kProfilePoints));
+        for (const auto& row : waterfall_norm_) {
+            out.waterfall_norm.insert(out.waterfall_norm.end(), row.begin(), row.end());
+        }
+    }
     return out;
 }
 

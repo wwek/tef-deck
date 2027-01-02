@@ -10,11 +10,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
@@ -24,6 +26,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,8 +72,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -95,6 +100,54 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
 
+private fun dspCobaltColor(norm: Float): Int {
+    val t = norm.coerceIn(0f, 1f)
+    val stops = arrayOf(
+        floatArrayOf(0.000f, 6f, 14f, 30f),
+        floatArrayOf(0.143f, 12f, 38f, 88f),
+        floatArrayOf(0.286f, 12f, 86f, 158f),
+        floatArrayOf(0.429f, 10f, 148f, 184f),
+        floatArrayOf(0.571f, 44f, 198f, 128f),
+        floatArrayOf(0.714f, 198f, 224f, 62f),
+        floatArrayOf(0.857f, 252f, 158f, 28f),
+        floatArrayOf(1.000f, 255f, 244f, 196f),
+    )
+    var k = 0
+    while (k < stops.size - 2 && t > stops[k + 1][0]) k++
+    val a = stops[k]
+    val b = stops[k + 1]
+    val f = (t - a[0]) / maxOf(b[0] - a[0], 0.0001f)
+    val r = (a[1] + (b[1] - a[1]) * f).toInt().coerceIn(0, 255)
+    val g = (a[2] + (b[2] - a[2]) * f).toInt().coerceIn(0, 255)
+    val bl = (a[3] + (b[3] - a[3]) * f).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+}
+
+private fun buildDspWaterfallBitmap(
+    data: ByteArray,
+    rows: Int,
+    cols: Int,
+    isGap: (Int) -> Boolean,
+): Bitmap? {
+    val visibleRows = minOf(rows, 120)
+    if (visibleRows <= 0 || cols <= 0 || data.size < rows * cols) return null
+    val pixels = IntArray(cols * visibleRows)
+    for (slot in 0 until visibleRows) {
+        val srcRow = rows - 1 - slot
+        val dstBase = slot * cols
+        if (isGap(srcRow)) {
+            for (c in 0 until cols) pixels[dstBase + c] = 0xFF0F1117.toInt()
+        } else {
+            val srcBase = srcRow * cols
+            for (c in 0 until cols) {
+                val v = (data[srcBase + c].toInt() and 0xFF) / 255f
+                pixels[dstBase + c] = dspCobaltColor(v)
+            }
+        }
+    }
+    return Bitmap.createBitmap(pixels, cols, visibleRows, Bitmap.Config.ARGB_8888)
+}
+
 private class ConsoleUiState {
     var snapshot by mutableStateOf(JSONObject())
     var freqText by mutableStateOf("87.50")
@@ -113,6 +166,9 @@ private class ConsoleUiState {
     var spectrumRouteHasUsb by mutableStateOf(false)
     var spectrumDiscOverride by mutableStateOf(false)
     var spectrumNeedsApply by mutableStateOf(false)
+    var dspDirectProfile by mutableStateOf(IntArray(0))
+    var dspDirectHasFrame by mutableStateOf(false)
+    var dspDirectWfBitmap by mutableStateOf<Bitmap?>(null)
     var audioOnlyMode by mutableStateOf(false)
     var dismissedHintKey by mutableStateOf("")
     var recordingFormat by mutableStateOf(0) // 0=WAV, 1=MP3 128k, 2=MP3 192k
@@ -696,6 +752,12 @@ class MainActivity : ComponentActivity() {
             var lastFreq = -1
             var lastTouchedTcpProfile = ""
             var lastSpectrumEffective = ""
+            var lastDspEffective = ""
+            var lastDspReqMs = 0L
+            var lastDspBlocks = -1
+            var pendingDspProfile = IntArray(0)
+            var pendingDspHasFrame = false
+            var pendingDspBitmap: Bitmap? = null
             while (true) {
                 // Keep JNI snapshot JSON serialization and disk profile touch off the main thread.
                 val json = withContext(Dispatchers.Default) {
@@ -712,11 +774,63 @@ class MainActivity : ComponentActivity() {
                         } else if (!isTcpReady) {
                             lastTouchedTcpProfile = ""
                         }
+                        val eff = snap.optJSONObject("spectrum_route")
+                            ?.optString("effective_source", "") ?: ""
+                        val role = snap.optString("auth_role", "")
+                        if (eff == "direct_if_40k") {
+                            if (lastDspEffective != eff) {
+                                lastDspBlocks = -1
+                                pendingDspBitmap = null
+                            }
+                            lastDspEffective = eff
+                            val dspStatus = snap.optJSONObject("dsp")
+                            val busy = dspStatus?.optBoolean("request_pending", false) == true ||
+                                dspStatus?.optBoolean("stream_active", false) == true
+                            val now = SystemClock.uptimeMillis()
+                            if (isTcpReady && role != "guest" && !busy && now - lastDspReqMs >= 150) {
+                                lastDspReqMs = now
+                                svc.requestExtIqStream()
+                            }
+                            val ds = snap.optJSONObject("dsp_spectrum")
+                            pendingDspHasFrame = ds?.optBoolean("has_frame", false) == true
+                            val arr = ds?.optJSONArray("profile")
+                            pendingDspProfile = if (arr != null) {
+                                IntArray(arr.length()) { arr.optInt(it, 0) }
+                            } else {
+                                IntArray(0)
+                            }
+                            val blocks = ds?.optInt("blocks_analyzed", 0) ?: 0
+                            val rows = ds?.optInt("waterfall_rows", 0) ?: 0
+                            val cols = ds?.optInt("profile_points", 0) ?: 0
+                            if (pendingDspHasFrame && blocks != lastDspBlocks && rows > 0 && cols == 501) {
+                                val data = svc.dspWaterfallNormData()
+                                if (data.size >= rows * cols) {
+                                    val gaps = ds?.optJSONArray("gap_flags")
+                                    pendingDspBitmap = buildDspWaterfallBitmap(data, rows, cols) { r ->
+                                        (gaps?.optInt(r, 0) ?: 0) != 0
+                                    }
+                                    lastDspBlocks = blocks
+                                }
+                            }
+                        } else if (lastDspEffective == "direct_if_40k") {
+                            svc.requestExtIqStop()
+                            lastDspEffective = eff
+                            lastDspBlocks = -1
+                            pendingDspProfile = IntArray(0)
+                            pendingDspHasFrame = false
+                            pendingDspBitmap = null
+                        }
                     }
                     snap
                 }
                 if (json.length() > 0) {
                     ui.snapshot = json
+                    ui.dspDirectProfile = pendingDspProfile
+                    ui.dspDirectHasFrame = pendingDspHasFrame
+                    pendingDspBitmap?.let {
+                        ui.dspDirectWfBitmap = it
+                        pendingDspBitmap = null
+                    }
                     val f = json.optInt("freq_khz", 0)
                     if (f > 0 && f != lastFreq) {
                         lastFreq = f
@@ -774,12 +888,14 @@ class MainActivity : ComponentActivity() {
                                     svc?.clearSpectrumHistory()
                                 }
                                 "direct_if_40k" -> {
-                                    // Android 无 @IQ DSP Ring 机内直采，正常由 core 回退；
-                                    // 若未来平台支持，保持音频面标准音频避免静音。
+                                    // 机内直采 @IQ 流：保持音频面标准音频避免静音，由 core 自动拉流。
                                     ui.signalMode = 0
                                     svc?.setSignalMode(0)
                                     svc?.configureIq(false, 0, 0.0, 2800.0, false, false)
                                     svc?.clearSpectrumHistory()
+                                    ui.dspDirectProfile = IntArray(0)
+                                    ui.dspDirectHasFrame = false
+                                    ui.dspDirectWfBitmap = null
                                 }
                             }
                         } else if (ui.spectrumNeedsApply) {
@@ -2483,6 +2599,83 @@ class MainActivity : ComponentActivity() {
                                 }
                                 drawPath(path, ConsoleColors.Success, style = Stroke(width = 1.9f))
                             }
+                        }
+                    }
+                } else if (ui.spectrumRouteEffective == "direct_if_40k" &&
+                    ui.dspDirectHasFrame && ui.dspDirectProfile.size == 501) {
+                    Spacer(Modifier.height(8.dp))
+                    val profile = ui.dspDirectProfile
+                    val dspPeak = ui.snapshot.optJSONObject("dsp_spectrum")
+                        ?.optDouble("display_peak_db", 7.6) ?: 7.6
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConsoleColors.Inset)
+                            .border(1.dp, ConsoleColors.Outline, RoundedCornerShape(12.dp))
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "DIRECT IF · 501 pts ±20 kHz",
+                                color = ConsoleColors.TextSecondary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                String.format(Locale.US, "Peak %.1f dB", dspPeak),
+                                color = ConsoleColors.Warning,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(112.dp),
+                        ) {
+                            for (i in 1..3) {
+                                val gy = size.height * i / 4f
+                                val gx = size.width * i / 4f
+                                drawLine(ConsoleColors.Outline.copy(alpha = 0.55f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                                drawLine(ConsoleColors.Outline.copy(alpha = 0.45f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                            }
+                            val path = Path()
+                            for (i in 0..500) {
+                                val norm = profile[i].coerceIn(0, 255) / 255f
+                                val x = size.width * i / 500f
+                                val y = size.height * (1f - norm)
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, ConsoleColors.Success, style = Stroke(width = 1.8f))
+                            drawLine(ConsoleColors.Warning, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), 1.4f)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            listOf("-20k", "-10k", "0 Hz", "+10k", "+20k").forEach { lbl ->
+                                Text(lbl, color = ConsoleColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        val wfBmp = ui.dspDirectWfBitmap
+                        if (wfBmp != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Image(
+                                bitmap = wfBmp.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                                contentScale = ContentScale.Crop,
+                            )
                         }
                     }
                 } else if (bins != null && visibleBins >= 2) {

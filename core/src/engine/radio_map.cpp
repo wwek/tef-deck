@@ -1,13 +1,13 @@
-#include "tefconsole/engine/radio_map.h"
+#include "tefdeck/engine/radio_map.h"
 
-#include "tefconsole/engine/callsign_lookup.h"
+#include "tefdeck/engine/callsign_lookup.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -779,4 +779,4 @@ RadioMapSnapshot RadioMapStore::snapshot() const
     return snap;
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

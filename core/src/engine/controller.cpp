@@ -1,9 +1,9 @@
-#include "tefconsole/engine/controller.h"
+#include "tefdeck/engine/controller.h"
 
-#include "tefconsole/engine/operating_mode.h"
-#include "tefconsole/io/queue_transport.h"
-#include "tefconsole/io/serial_transport.h"
-#include "tefconsole/io/tcp_transport.h"
+#include "tefdeck/engine/operating_mode.h"
+#include "tefdeck/io/queue_transport.h"
+#include "tefdeck/io/serial_transport.h"
+#include "tefdeck/io/tcp_transport.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,7 +11,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 uint64_t nowMillis()
@@ -2780,4 +2780,4 @@ bool RadioController::requestStateDump()
     return sendCommand("x");
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

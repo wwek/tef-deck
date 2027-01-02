@@ -1,6 +1,6 @@
-#include "tefconsole/engine/server_profiles.h"
+#include "tefdeck/engine/server_profiles.h"
 
-#include "tefconsole/io/tcp_transport.h"
+#include "tefdeck/io/tcp_transport.h"
 
 #include <nlohmann/json.hpp>
 
@@ -16,7 +16,7 @@
 #include <unistd.h>
 #endif
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 uint64_t nowEpochMs()
@@ -290,4 +290,4 @@ bool ServerProfileStore::save(const std::string& path, bool include_passwords) c
 #endif
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

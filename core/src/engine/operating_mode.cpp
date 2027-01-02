@@ -1,10 +1,10 @@
-#include "tefconsole/engine/operating_mode.h"
+#include "tefdeck/engine/operating_mode.h"
 
-#include "tefconsole/engine/controller.h"
+#include "tefdeck/engine/controller.h"
 
 #include <algorithm>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 
 const std::vector<SignalPreset>& signalPresets()
 {
@@ -263,4 +263,4 @@ uint32_t defaultStepHzForBand(protocol::Band band)
     }
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

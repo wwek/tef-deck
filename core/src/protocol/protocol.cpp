@@ -1,4 +1,4 @@
-#include "tefconsole/protocol/protocol.h"
+#include "tefdeck/protocol/protocol.h"
 
 #include <algorithm>
 #include <cctype>
@@ -8,7 +8,7 @@
 #include <cstring>
 #include <limits>
 
-namespace tefconsole::protocol {
+namespace tefdeck::protocol {
 namespace {
 
 std::string trim(const std::string& s)
@@ -2236,4 +2236,4 @@ bool fineTuneSupported(TunerMode mode, uint32_t freq_khz)
     return mode == TunerMode::FM && freq_khz >= 108000;
 }
 
-} // namespace tefconsole::protocol
+} // namespace tefdeck::protocol

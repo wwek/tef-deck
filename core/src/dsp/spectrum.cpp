@@ -1,10 +1,10 @@
-#include "tefconsole/dsp/spectrum.h"
+#include "tefdeck/dsp/spectrum.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 
-namespace tefconsole::dsp {
+namespace tefdeck::dsp {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -622,4 +622,4 @@ float SpectrumAnalyzer::rmsDbfsMono(const float* mono, size_t count)
     return static_cast<float>(10.0 * std::log10(std::max(mean, 1e-18)));
 }
 
-} // namespace tefconsole::dsp
+} // namespace tefdeck::dsp

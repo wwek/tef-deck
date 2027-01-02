@@ -16,7 +16,7 @@ Work rules for each nightly slot:
 
 ## Phase 0 — Foundation (done)
 - [x] Clone reference web console into `.local/` (ignored) and extract protocol.
-- [x] Choose directory `host/tef-console/` inside firmware repo (next to `host/web-tuner`).
+- [x] Choose directory `host/tefdeck/` inside firmware repo (next to `host/web-tuner`).
 - [x] C++17 core: protocol encode/parse, RDS, transports, controller, DSP,
       audio capture/monitor, WAV recorder, CW/RTTY decoders, decoder engine.
 - [x] Full FMDX/XDR firmware protocol surface: legacy commands, V3 `@`
@@ -143,12 +143,12 @@ Work rules for each nightly slot:
       threshold dBFS, hold ms, skipped-frame counter, audio-clock timer); desktop
       gate controls, MM:SS.t timer and recording/paused/low-level status; tests.
 - [x] MP3 export decision: keep WAV PCM16 stereo (`record_format=wav`
-      persisted in `tef-console-audio.cfg`, validated on load; desktop shows
+      persisted in `tefdeck-audio.cfg`, validated on load; desktop shows
       explicit format flag/notice). No LGPL MP3 encoder vendored; optional
       permissive encoder integration can be revisited later.
 - [x] Audio device hot-plug refresh (3 s poll, selection preserved by device
       id, running-input removal detection) and persisted input/output/monitor
-      selection (`tef-console-audio.cfg` via `audio_prefs`); tests.
+      selection (`tefdeck-audio.cfg` via `audio_prefs`); tests.
 - [x] Waterfall as GL RGBA8 texture (throttled upload, no per-cell rects),
       range zoom (2/4/6/12/24 kHz), gain, hover cursor, click marker that also
       tunes CW/PSK31/RTTY/NAVTEX tone parameters, persistent marker overlay,
@@ -183,7 +183,7 @@ Work rules for each nightly slot:
 - [x] UI polish: Chinese/English toggle (major chrome/panels/buttons/About),
       dark/light theme, 85-150% layout scaling, keyboard shortcuts
       (F1/F2/F5/F6/M/[/]/Ctrl+L/Ctrl+G), About/credits modal; prefs persisted
-      in `tef-console-ui.cfg`.
+      in `tefdeck-ui.cfg`.
 
 ## Phase 4 — Desktop packaging & CI
 - [x] `scripts/build_desktop.sh` for macOS/Linux (build dir/options/env,
@@ -193,9 +193,9 @@ Work rules for each nightly slot:
       generated AppIcon.icns via `scripts/make_icon.py`, ad-hoc sign +
       notarization hints), Linux AppDir tar.gz/AppImage script
       (`scripts/package_linux.sh`), CI smoke workflow
-      `.github/workflows/host-tef-console.yml`; verified macOS bundle.
-- [x] `--headless` / CLI mode using core: `tef_console_cli` (and
-      `tef_console --headless`) supports `--port/--baud --tune`, `--scan
+      `.github/workflows/host-tefdeck.yml`; verified macOS bundle.
+- [x] `--headless` / CLI mode using core: `tefdeck_cli` (and
+      `tefdeck --headless`) supports `--port/--baud --tune`, `--scan
       from to step` CSV output, `--decode <mode> <wav>` offline decoder stdout;
       core `audio::readWavFile` PCM16 reader + tests; fixed CW default
       Goertzel initialization.
@@ -224,7 +224,7 @@ Work rules for each nightly slot:
       `Music/recordings/tef-<timestamp>.wav` via core recorder, stops with
       audio/teardown, shows recording state in notification; Compose has
       Record/Stop, elapsed time, Share (FileProvider `ACTION_SEND`) and Save
-      to `Music/TefConsole` (MediaStore on API 29+, legacy permission flow +
+      to `Music/TEFDeck` (MediaStore on API 29+, legacy permission flow +
       `WRITE_EXTERNAL_STORAGE` maxSdk 28 below).
 - [x] Compose parity: all tuner controls (bandwidth/AGC/deemphasis/output/
       antenna/squelch/EQ/IMS/NR/SSB AGC/N/ppm), scan chart interactions,

@@ -2,7 +2,7 @@
 
 [English](PROTOCOL.md) | **简体中文**
 
-本文档严格对照 TEF Deck 共享 C++17 核心层源码（`core/include/tefconsole/protocol/protocol.h`、`core/src/protocol/protocol.cpp`、`core/src/engine/controller.cpp`）编写，完整记录当前实现支持的每一条协议指令、响应格式、鉴权状态机与优雅降级规则。
+本文档严格对照 TEF Deck 共享 C++17 核心层源码（`core/include/tefdeck/protocol/protocol.h`、`core/src/protocol/protocol.cpp`、`core/src/engine/controller.cpp`）编写，完整记录当前实现支持的每一条协议指令、响应格式、鉴权状态机与优雅降级规则。
 
 ---
 

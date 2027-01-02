@@ -56,7 +56,7 @@
     <string name="msg_share_failed">공유 실패: %1$s</string>
     <string name="msg_no_recording_save">저장할 녹음이 없습니다</string>
     <string name="msg_save_failed">저장 실패: %1$s</string>
-    <string name="msg_saved_recording">%1$s을(를) Music/TefConsole에 저장했습니다</string>
+    <string name="msg_saved_recording">%1$s을(를) Music/TEFDeck에 저장했습니다</string>
 
     <string name="tuner_title">튜너</string>
     <string name="tuner_disconnected_title">연결된 기기가 없습니다</string>

@@ -1,6 +1,6 @@
-#include "tefconsole/engine/decode_log_exporter.h"
+#include "tefdeck/engine/decode_log_exporter.h"
 
-#include "tefconsole/engine/callsign_lookup.h"
+#include "tefdeck/engine/callsign_lookup.h"
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -24,7 +24,7 @@
 #include <unistd.h>
 #endif
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 using json = nlohmann::json;
@@ -582,4 +582,4 @@ void DecodeLogStore::clear()
     last_alert_summary_.clear();
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

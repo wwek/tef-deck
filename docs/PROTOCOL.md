@@ -2,7 +2,7 @@
 
 **English** | [简体中文](PROTOCOL.zh.md)
 
-This document specifies the wire protocol implemented by TEF Deck's shared C++17 core (`core/include/tefconsole/protocol/protocol.h`, `core/src/protocol/protocol.cpp`, and `core/src/engine/controller.cpp`). Every command and response listed below corresponds directly to the active implementation.
+This document specifies the wire protocol implemented by TEF Deck's shared C++17 core (`core/include/tefdeck/protocol/protocol.h`, `core/src/protocol/protocol.cpp`, and `core/src/engine/controller.cpp`). Every command and response listed below corresponds directly to the active implementation.
 
 ---
 

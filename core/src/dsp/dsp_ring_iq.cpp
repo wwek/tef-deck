@@ -1,10 +1,10 @@
-#include "tefconsole/dsp/dsp_ring_iq.h"
+#include "tefdeck/dsp/dsp_ring_iq.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 
-namespace tefconsole::dsp {
+namespace tefdeck::dsp {
 namespace {
 
 constexpr int kMaxPendingSeqs = 16;
@@ -649,4 +649,4 @@ SpectrumSnapshot DspRingIqSpectrum::spectrumSnapshot() const
     return snapshot().spectrum;
 }
 
-} // namespace tefconsole::dsp
+} // namespace tefdeck::dsp

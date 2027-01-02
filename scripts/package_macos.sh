@@ -11,8 +11,8 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-build_dir="${TEF_CONSOLE_BUILD_DIR:-$repo_root/build/package-macos}"
-dist_dir="${TEF_CONSOLE_DIST_DIR:-$repo_root/dist}"
+build_dir="${TEFDECK_BUILD_DIR:-$repo_root/build/package-macos}"
+dist_dir="${TEFDECK_DIST_DIR:-$repo_root/dist}"
 do_build=1
 do_sign=1
 app_version="0.1.0"
@@ -58,7 +58,7 @@ fi
 if [[ "$do_build" == "1" ]]; then
     "$script_dir/build_desktop.sh" --build-dir "$build_dir" --no-tests
 fi
-binary="$build_dir/tef_console"
+binary="$build_dir/tefdeck"
 if [[ ! -x "$binary" ]]; then
     echo "error: desktop binary not found: $binary (run scripts/build_desktop.sh first)" >&2
     exit 1
@@ -70,8 +70,8 @@ contents="$app_dir/Contents"
 rm -rf "$app_dir"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
-cp "$binary" "$contents/MacOS/tef-console"
-chmod +x "$contents/MacOS/tef-console"
+cp "$binary" "$contents/MacOS/tefdeck"
+chmod +x "$contents/MacOS/tefdeck"
 
 # Copy prebuilt macOS .icns icon (fall back to iconutil generation if absent).
 if [[ -f "$repo_root/assets/icons/tefdeck.icns" ]]; then
@@ -114,9 +114,9 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key>
   <string>TEFDeck</string>
   <key>CFBundleIdentifier</key>
-  <string>cn.tefconsole.app</string>
+  <string>io.tefdeck.app</string>
   <key>CFBundleExecutable</key>
-  <string>tef-console</string>
+  <string>tefdeck</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

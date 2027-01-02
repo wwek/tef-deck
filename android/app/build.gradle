@@ -11,12 +11,12 @@ if (!allowedAbis.contains(targetAbi)) {
 }
 
 android {
-    namespace "cn.tefconsole.app"
+    namespace "io.tefdeck.app"
     compileSdk 35
     ndkVersion "27.0.12077973"
 
     defaultConfig {
-        applicationId "cn.tefconsole.app"
+        applicationId "io.tefdeck.app"
         minSdk 24
         targetSdk 35
         versionCode((project.findProperty("versionCode") ?: "1").toString().toInteger())

@@ -1,4 +1,4 @@
-#include "tefconsole/engine/update_checker.h"
+#include "tefdeck/engine/update_checker.h"
 
 #include "nlohmann/json.hpp"
 
@@ -30,7 +30,7 @@ extern char** environ;
 #define TEF_DECK_VERSION "0.1.0"
 #endif
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 using json = nlohmann::json;
@@ -1053,4 +1053,4 @@ bool fetchLatestReleaseJson(const std::string& user_agent, const UpdatePrefs& pr
     return false;
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

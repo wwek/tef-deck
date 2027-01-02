@@ -1,4 +1,4 @@
-#include "tefconsole/io/serial_transport.h"
+#include "tefdeck/io/serial_transport.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,7 +23,7 @@
 #include <unistd.h>
 #endif
 
-namespace tefconsole::io {
+namespace tefdeck::io {
 
 namespace {
 
@@ -472,4 +472,4 @@ std::vector<std::string> listSerialPorts()
 
 #endif
 
-} // namespace tefconsole::io
+} // namespace tefdeck::io

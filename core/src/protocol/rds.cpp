@@ -1,10 +1,10 @@
-#include "tefconsole/protocol/rds.h"
+#include "tefdeck/protocol/rds.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
-namespace tefconsole::protocol {
+namespace tefdeck::protocol {
 namespace {
 
 const char* const kPtyTable[32] = {
@@ -586,4 +586,4 @@ const char* RdsDecoder::rtPlusClassName(uint8_t content_type)
     }
 }
 
-} // namespace tefconsole::protocol
+} // namespace tefdeck::protocol

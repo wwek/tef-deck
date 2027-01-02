@@ -3,7 +3,7 @@
 #
 # Usage:
 #   scripts/build_desktop.sh [build_dir]
-#   scripts/build_desktop.sh --build-dir /tmp/tef-console-build --debug --no-tests
+#   scripts/build_desktop.sh --build-dir /tmp/tefdeck-build --debug --no-tests
 #
 # Environment:
 #   BUILD_TYPE=Release|Debug   (default Release)
@@ -14,7 +14,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 
-build_dir="${TEF_CONSOLE_BUILD_DIR:-/tmp/tef-console-build}"
+build_dir="${TEFDECK_BUILD_DIR:-/tmp/tefdeck-build}"
 build_type="${BUILD_TYPE:-Release}"
 run_tests="${RUN_TESTS:-1}"
 jobs="${JOBS:-}"
@@ -90,16 +90,16 @@ else
 fi
 
 if [[ "$run_tests" != "0" ]]; then
-    if [[ -x "$build_dir/tef_console_tests" ]]; then
+    if [[ -x "$build_dir/tefdeck_tests" ]]; then
         echo "== tests"
         ctest --test-dir "$build_dir" --output-on-failure
     else
-        echo "warning: tef_console_tests not built; skipping ctest" >&2
+        echo "warning: tefdeck_tests not built; skipping ctest" >&2
     fi
 fi
 
-if [[ ! -x "$build_dir/tef_console" ]]; then
-    echo "error: expected desktop binary missing: $build_dir/tef_console" >&2
+if [[ ! -x "$build_dir/tefdeck" ]]; then
+    echo "error: expected desktop binary missing: $build_dir/tefdeck" >&2
     exit 1
 fi
-echo "Desktop binary: $build_dir/tef_console"
+echo "Desktop binary: $build_dir/tefdeck"

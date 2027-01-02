@@ -27,7 +27,7 @@ ctest --test-dir /tmp/tef-deck-debug --output-on-failure
 
 ```bash
 cmake -S . -B /tmp/tef-deck-core -DCMAKE_BUILD_TYPE=Release \
-  -DTEF_CONSOLE_BUILD_DESKTOP=OFF -DTEF_CONSOLE_BUILD_TESTS=ON
+  -DTEFDECK_BUILD_DESKTOP=OFF -DTEFDECK_BUILD_TESTS=ON
 cmake --build /tmp/tef-deck-core -j
 ctest --test-dir /tmp/tef-deck-core --output-on-failure
 ```

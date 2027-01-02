@@ -56,7 +56,7 @@
     <string name="msg_share_failed">共有に失敗：%1$s</string>
     <string name="msg_no_recording_save">保存できる録音がありません</string>
     <string name="msg_save_failed">保存に失敗：%1$s</string>
-    <string name="msg_saved_recording">%1$s を Music/TefConsole に保存しました</string>
+    <string name="msg_saved_recording">%1$s を Music/TEFDeck に保存しました</string>
 
     <string name="tuner_title">チューナー</string>
     <string name="tuner_disconnected_title">デバイスが接続されていません</string>

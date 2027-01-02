@@ -1,2 +1,2 @@
 # Keep JNI bridge entry points.
--keep class cn.tefconsole.app.NativeBridge { *; }
+-keep class io.tefdeck.app.NativeBridge { *; }

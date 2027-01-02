@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(tef_console_android LANGUAGES C CXX)
+project(tefdeck_android LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,8 +42,8 @@ set(SHINE_SOURCES
 )
 set_source_files_properties(${SHINE_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
 
-add_library(tef_console_jni SHARED
-    tef_console_jni.cpp
+add_library(tefdeck_jni SHARED
+    tefdeck_jni.cpp
     ${CORE_ROOT}/src/protocol/protocol.cpp
     ${CORE_ROOT}/src/protocol/rds.cpp
     ${CORE_ROOT}/src/io/queue_transport.cpp
@@ -60,6 +60,7 @@ add_library(tef_console_jni SHARED
     ${CORE_ROOT}/src/engine/wefax_scheduler.cpp
     ${CORE_ROOT}/src/dsp/iq_demodulator.cpp
     ${CORE_ROOT}/src/dsp/spectrum.cpp
+    ${CORE_ROOT}/src/dsp/dsp_ring_iq.cpp
     ${CORE_ROOT}/src/audio/audio_pipeline.cpp
     ${CORE_ROOT}/src/audio/audio_prefs.cpp
     ${CORE_ROOT}/src/audio/net_audio_receiver.cpp
@@ -69,11 +70,11 @@ add_library(tef_console_jni SHARED
     ${SHINE_SOURCES}
 )
 
-target_include_directories(tef_console_jni PRIVATE
+target_include_directories(tefdeck_jni PRIVATE
     ${CORE_ROOT}/include
     ${THIRD_PARTY}
     ${THIRD_PARTY}/ft8_lib
     ${THIRD_PARTY}/shine
 )
-target_compile_options(tef_console_jni PRIVATE -Wall -Wextra)
-target_link_libraries(tef_console_jni PRIVATE android log)
+target_compile_options(tefdeck_jni PRIVATE -Wall -Wextra)
+target_link_libraries(tefdeck_jni PRIVATE android log)

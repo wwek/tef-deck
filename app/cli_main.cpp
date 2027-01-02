@@ -2,5 +2,5 @@
 
 int main(int argc, char** argv)
 {
-    return tefconsole::app::runCli(argc, argv);
+    return tefdeck::app::runCli(argc, argv);
 }

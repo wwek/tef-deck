@@ -1,10 +1,10 @@
 #pragma once
 
-namespace tefconsole::app {
+namespace tefdeck::app {
 
 // Headless CLI: tune/scan via RadioController and offline WAV decoding via
-// DecoderEngine. Works without SDL2/ImGui (built as tef_console_cli; also
-// reachable through `tef_console --headless ...`).
+// DecoderEngine. Works without SDL2/ImGui (built as tefdeck_cli; also
+// reachable through `tefdeck --headless ...`).
 int runCli(int argc, char** argv);
 
-} // namespace tefconsole::app
+} // namespace tefdeck::app

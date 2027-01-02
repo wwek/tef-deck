@@ -2,12 +2,12 @@
 
 ## 2026-12-29 — Foundation
 - Done: cloned reference web console to `.local/TEF668X-Radio-Tuner-Web` (ignored);
-  created `host/tef-console` C++17 core + Dear ImGui/SDL2 desktop + Android
+  created `host/tefdeck` C++17 core + Dear ImGui/SDL2 desktop + Android
   Compose/JNI scaffold; protocol/RDS/controller/spectrum/audio/WAV/CW/RTTY;
   desktop app and Android debug APK both build.
 - Verified: host `ctest` all green; `cmake --build` macOS desktop; Android
   `./gradlew --offline :app:assembleDebug` BUILD SUCCESSFUL.
-- Done (follow-up): confirmed directory name `host/tef-console/`; extended
+- Done (follow-up): confirmed directory name `host/tefdeck/`; extended
   core protocol to full firmware FMDX/XDR compatibility matrix (legacy +
   V3 `@` namespace + pre-handshake management builders + `@CAP` auto query);
   desktop UI switched to `@BAND/@MODE/@TUNE/@FILTER/@BW/@STEP/@DECODER/
@@ -93,7 +93,7 @@
 - 2026-12-30 slot 12: device hot-plug refresh + persisted audio selection:
   added core `audio_prefs` (input/output device, monitor enable/volume
   key=value config with safe fallback/clamp), desktop loads/saves
-  `tef-console-audio.cfg`, polls device list every 3 s preserving selection,
+  `tefdeck-audio.cfg`, polls device list every 3 s preserving selection,
   detects removed running input and restarts capture on device switch; tests
   added (228 checks). Verified desktop build + ctest + Android assembleDebug.
 - 2026-12-30 slot 13: recording format decision: kept WAV PCM16 stereo and
@@ -142,7 +142,7 @@
 - 2026-12-30 slot 21: desktop UI polish: EN/中文 toggle for main chrome and
   panels, dark/light theme, 85-150% UI scale, keyboard shortcuts
   (F1/F2/F5/F6/M/[/]/Ctrl+L/Ctrl+G), About/credits modal with shortcuts and
-  dependency credits; UI preferences persist in `tef-console-ui.cfg`.
+  dependency credits; UI preferences persist in `tefdeck-ui.cfg`.
   Verified desktop build + ctest (270 checks).
 - 2026-12-30 slot 22: desktop build tooling: expanded
   `scripts/build_desktop.sh` (build-dir/--debug/--release/--clean/--no-tests,
@@ -154,10 +154,10 @@
   (Info.plist, AppIcon.icns, ad-hoc codesign, notarization hints; verified
   bundle lint/signature), `scripts/package_linux.sh` (AppDir tar.gz,
   .desktop/icon/README, library copy, optional linuxdeploy AppImage),
-  `.github/workflows/host-tef-console.yml` (Ubuntu desktop + core-only CI),
+  `.github/workflows/host-tefdeck.yml` (Ubuntu desktop + core-only CI),
   and host .gitignore for build/dist/runtime artifacts.
-- 2026-12-30 slot 24: headless CLI + WAV reader: added `tef_console_cli`
-  target (core-only) and `tef_console --headless` dispatch; `--port/--baud
+- 2026-12-30 slot 24: headless CLI + WAV reader: added `tefdeck_cli`
+  target (core-only) and `tefdeck --headless` dispatch; `--port/--baud
   --tune`, `--scan from to step --timeout-ms` CSV output, `--decode <mode>
   <wav>` offline decoder; added core `audio::readWavFile` PCM16 reader and
   tests; fixed CW default Goertzel filter init (default CwDecoder now decodes
@@ -205,7 +205,7 @@
   and shows Recording in the foreground notification. Compose audio panel
   adds Record/Stop with elapsed time and Share/Save: share via FileProvider
   (`file_paths.xml`, `${applicationId}.fileprovider`) + `ACTION_SEND`;
-  save to `Music/TefConsole` via MediaStore on API 29+ or legacy
+  save to `Music/TEFDeck` via MediaStore on API 29+ or legacy
   public-storage copy with runtime `WRITE_EXTERNAL_STORAGE` request
   (manifest maxSdkVersion 28) below that. Verified desktop CMake build +
   ctest (2/2 pass) and Android `assembleDebug` BUILD SUCCESSFUL.
@@ -225,7 +225,7 @@
   `TEF_RELEASE_KEY_ALIAS` when provided, otherwise falls back to the debug
   key for local smoke; added `scripts/smoke_android_apk.sh` to validate
   release APK metadata (package/minSdk/targetSdk/permissions), arm64-v8a-only
-  `libtef_console_jni.so` ELF aarch64, classes/resources, 16 KB-page zip
+  `libtefdeck_jni.so` ELF aarch64, classes/resources, 16 KB-page zip
   alignment and apksigner v2/v3 verification. Verified desktop CMake build
   + ctest (2/2 pass), Android `assembleDebug` BUILD SUCCESSFUL, and
   `assembleRelease` + APK smoke passed (8.6 MB, arm64-v8a, v2/v3 signed).

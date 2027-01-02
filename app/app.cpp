@@ -1,12 +1,12 @@
 #include "app.h"
 #include "app_icon_data.h"
 
-#include "tefconsole/audio/audio_prefs.h"
-#include "tefconsole/engine/callsign_lookup.h"
-#include "tefconsole/engine/operating_mode.h"
-#include "tefconsole/io/tcp_transport.h"
-#include "tefconsole/io/transport.h"
-#include "tefconsole/protocol/protocol.h"
+#include "tefdeck/audio/audio_prefs.h"
+#include "tefdeck/engine/callsign_lookup.h"
+#include "tefdeck/engine/operating_mode.h"
+#include "tefdeck/io/tcp_transport.h"
+#include "tefdeck/io/transport.h"
+#include "tefdeck/protocol/protocol.h"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -40,7 +40,7 @@
 extern char** environ;
 #endif
 
-namespace tefconsole::app {
+namespace tefdeck::app {
 namespace {
 
 constexpr int kHistoryPoints = 360;
@@ -819,9 +819,9 @@ bool DesktopApp::init(const char* title, int width, int height)
     ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_);
     ImGui_ImplOpenGL3_Init("#version 150");
 
-    audio::loadAudioPreferences("tef-console-audio.cfg", &audio_prefs_);
-    favorites_.load("tef-console-favorites.json");
-    server_profiles_.load("tef-console-servers.json");
+    audio::loadAudioPreferences("tefdeck-audio.cfg", &audio_prefs_);
+    favorites_.load("tefdeck-favorites.json");
+    server_profiles_.load("tefdeck-servers.json");
     if (!server_profiles_.profiles().empty()) {
         selected_server_index_ = 0;
     }
@@ -1135,7 +1135,7 @@ void DesktopApp::shutdown()
 
 void DesktopApp::loadUiPrefs()
 {
-    std::ifstream in("tef-console-ui.cfg");
+    std::ifstream in("tefdeck-ui.cfg");
     if (!in) {
         return;
     }
@@ -1202,7 +1202,7 @@ void DesktopApp::loadUiPrefs()
 
 void DesktopApp::saveUiPrefs()
 {
-    std::ofstream out("tef-console-ui.cfg", std::ios::trunc);
+    std::ofstream out("tefdeck-ui.cfg", std::ios::trunc);
     if (!out) {
         return;
     }
@@ -1338,14 +1338,14 @@ void DesktopApp::applyUiStyle()
 
 void DesktopApp::saveFavorites()
 {
-    if (!favorites_.save("tef-console-favorites.json")) {
+    if (!favorites_.save("tefdeck-favorites.json")) {
         status_message_ = tr("Failed to save favorites", "保存收藏夹失败");
     }
 }
 
 void DesktopApp::saveServerProfiles()
 {
-    if (!server_profiles_.save("tef-console-servers.json", true)) {
+    if (!server_profiles_.save("tefdeck-servers.json", true)) {
         status_message_ = tr("Failed to save server profiles", "保存服务器配置失败");
     }
 }
@@ -1536,8 +1536,8 @@ void DesktopApp::handleShortcuts()
             audio_error_.clear();
             const auto fmt = static_cast<audio::RecordingFormat>(std::clamp(rec_format_index_, 0, 2));
             const std::string out_path =
-                fmt == audio::RecordingFormat::Wav ? "tef-console-recording.wav"
-                                                   : "tef-console-recording.mp3";
+                fmt == audio::RecordingFormat::Wav ? "tefdeck-recording.wav"
+                                                   : "tefdeck-recording.mp3";
             std::snprintf(record_path_, sizeof(record_path_), "%s", out_path.c_str());
             engine_.recorder().configureGate(rec_gate_enabled_,
                                              static_cast<double>(rec_gate_threshold_db_),
@@ -1613,8 +1613,8 @@ bool DesktopApp::applyAudioDevices(std::vector<audio::AudioDeviceInfo> new_input
 
 void DesktopApp::persistAudioPrefs()
 {
-    if (!audio::saveAudioPreferences("tef-console-audio.cfg", audio_prefs_)) {
-        audio_error_ = "Failed to save tef-console-audio.cfg";
+    if (!audio::saveAudioPreferences("tefdeck-audio.cfg", audio_prefs_)) {
+        audio_error_ = "Failed to save tefdeck-audio.cfg";
     }
 }
 
@@ -3549,8 +3549,8 @@ void DesktopApp::drawSpectrumTab()
             audio_error_.clear();
             const auto fmt = static_cast<audio::RecordingFormat>(rec_format_index_);
             const std::string out_path =
-                fmt == audio::RecordingFormat::Wav ? "tef-console-recording.wav"
-                                                   : "tef-console-recording.mp3";
+                fmt == audio::RecordingFormat::Wav ? "tefdeck-recording.wav"
+                                                   : "tefdeck-recording.mp3";
             std::snprintf(record_path_, sizeof(record_path_), "%s", out_path.c_str());
             engine_.recorder().configureGate(rec_gate_enabled_,
                                              static_cast<double>(rec_gate_threshold_db_),
@@ -4806,9 +4806,9 @@ void DesktopApp::exportDecoderText(int format)
         format == 0 ? engine::DecodeExportFormat::Txt
                     : (format == 1 ? engine::DecodeExportFormat::Csv
                                    : engine::DecodeExportFormat::Json);
-    const std::string path = format == 0 ? "tef-console-decode.txt"
-                           : format == 1 ? "tef-console-decode.csv"
-                                         : "tef-console-decode.json";
+    const std::string path = format == 0 ? "tefdeck-decode.txt"
+                           : format == 1 ? "tefdeck-decode.csv"
+                                         : "tefdeck-decode.json";
     // Non-blocking background export via DecodeLogStore (RFC 4180 + formula-safe CSV).
     engine_.decodeLogs().enqueueExport(path, fmt);
     status_message_ = std::string(tr("Queued export: ", "已加入后台导出: ")) + path;
@@ -5032,18 +5032,18 @@ void DesktopApp::drawDecoderImages(decode::DecoderMode mode)
                  ImVec2(static_cast<float>(w) * scale, static_cast<float>(h) * scale),
                  ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
     if (sstv_shown != nullptr && ImGui::Button(tr("Save PPM", "保存 PPM"))) {
-        writePpmFile("tef-console-sstv.ppm", sstv_shown->width, sstv_shown->height,
+        writePpmFile("tefdeck-sstv.ppm", sstv_shown->width, sstv_shown->height,
                      sstv_shown->rgb.data());
     } else if (wefax_shown != nullptr) {
         if (ImGui::Button(tr("Save PNG", "保存 PNG"))) {
             std::string err;
-            status_message_ = engine::saveWefaxImagePng(*wefax_shown, "tef-console-wefax.png", &err)
-                                  ? tr("Saved tef-console-wefax.png", "已保存 tef-console-wefax.png")
+            status_message_ = engine::saveWefaxImagePng(*wefax_shown, "tefdeck-wefax.png", &err)
+                                  ? tr("Saved tefdeck-wefax.png", "已保存 tefdeck-wefax.png")
                                   : ("PNG error: " + err);
         }
         ImGui::SameLine(0, 6);
         if (ImGui::Button(tr("Save PGM", "保存 PGM"))) {
-            writePgmFile("tef-console-wefax.pgm", wefax_shown->width, wefax_shown->lines,
+            writePgmFile("tefdeck-wefax.pgm", wefax_shown->width, wefax_shown->lines,
                          wefax_shown->gray.data());
         }
         if (std::fabs(wefax_shown->applied_slant_ppm) >= 0.5) {
@@ -5205,7 +5205,7 @@ void DesktopApp::drawDecoderTab()
         engine::AutoSaveConfig acfg;
         acfg.enabled = (decoder_autosave_idx_ > 0);
         acfg.interval_sec = kAutoSaveSecs[decoder_autosave_idx_];
-        acfg.path = "tef-console-decode-autosave.json";
+        acfg.path = "tefdeck-decode-autosave.json";
         acfg.format = engine::DecodeExportFormat::Json;
         engine_.decodeLogs().setAutoSaveConfig(acfg);
     }
@@ -5927,9 +5927,9 @@ void DesktopApp::drawServerManagerModal()
         ImGui::EndChild();
 
         if (ImGui::Button(tr("Export (no passwords)", "安全导出（去密码）"), ImVec2(-FLT_MIN, 0))) {
-            if (server_profiles_.save("tef-console-servers-export.json", false)) {
-                status_message_ = tr("Exported tef-console-servers-export.json (passwords stripped)",
-                                     "已导出 tef-console-servers-export.json（已剥离密码）");
+            if (server_profiles_.save("tefdeck-servers-export.json", false)) {
+                status_message_ = tr("Exported tefdeck-servers-export.json (passwords stripped)",
+                                     "已导出 tefdeck-servers-export.json（已剥离密码）");
             }
         }
 
@@ -6571,4 +6571,4 @@ int DesktopApp::run()
     return 0;
 }
 
-} // namespace tefconsole::app
+} // namespace tefdeck::app

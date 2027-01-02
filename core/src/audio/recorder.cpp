@@ -1,4 +1,4 @@
-#include "tefconsole/audio/recorder.h"
+#include "tefdeck/audio/recorder.h"
 
 #include "shine.h"
 
@@ -10,7 +10,7 @@
 #include <limits>
 #include <vector>
 
-namespace tefconsole::audio {
+namespace tefdeck::audio {
 namespace {
 
 void putU16LE(uint8_t* dst, uint16_t value)
@@ -507,4 +507,4 @@ bool transcodeWavToMp3(const std::string& wav_path, const std::string& mp3_path,
     return true;
 }
 
-} // namespace tefconsole::audio
+} // namespace tefdeck::audio

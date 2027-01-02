@@ -7,7 +7,7 @@ Engineering rules and architecture contract for **TEF Deck** (`wwek/tef-deck`), 
 Three strictly separated layers — **never leak UI or platform types into `core/`**:
 
 - `core/` — GUI-agnostic C++17 library: FMDX/XDR + V3 `@` protocol codec, RDS decoder, `SerialTransport`, `QueueTransport`, `TcpTransport` (XDR-GTK / `xdrd` SHA-1 auth), `RadioController`, FFT spectrum & waterfall DSP, `AudioPipeline` / `WavRecorder`, digital decoders (`CW`, `RTTY`, `PSK31`, `NAVTEX`, `APRS`, `SSTV`, `WEFAX`, `WSPR`, `FT8`, `DRM30`), favorites & server profile stores.
-- `app/` — Desktop workbench (`tef_console`, Dear ImGui + SDL2 + OpenGL3) and zero-GUI CLI (`tef_console_cli`).
+- `app/` — Desktop workbench (`tefdeck`, Dear ImGui + SDL2 + OpenGL3) and zero-GUI CLI (`tefdeck_cli`).
 - `android/` — Native Android app (Kotlin + Jetpack Compose + JNI bridging directly to `core/`). Java/Kotlin handles Android permissions, USB Host OTG, AudioRecord/AudioTrack, Keystore, and FGS lifecycle — never reimplement the wire protocol in Kotlin.
 - `tests/` — Host CTest regression suite (408 checks including loopback Mock XDR TCP scenarios).
 
@@ -21,7 +21,7 @@ Three strictly separated layers — **never leak UI or platform types into `core
    - Serialize `connect` / `connectTcp` / `disconnect` / `setSharedTransport` via `lifecycle_mutex_`, guard `transport_` pointer swaps via `transport_mutex_`, and pass local `shared_ptr` copies into reader loops.
    - Use non-blocking `requestStop()` (no `reader_.join()`) for teardown wakeup from UI / `onDestroy()`.
    - Both desktop (`DesktopApp::conn_worker_`) and Android (`TefSessionService::connExecutor`) must execute connection transitions on a dedicated single-threaded background worker — never block the UI thread on DNS or thread `join()`.
-3. **JNI Safety (`tef_console_jni.cpp`)**:
+3. **JNI Safety (`tefdeck_jni.cpp`)**:
    - Never pass raw UTF-8 (especially 4-byte emoji `0xF0..0xF4`) to `env->NewStringUTF()` (CheckJNI aborts on non-Modified UTF-8). Always convert via `protocol::utf8ToUtf16()` (invalid bytes & NUL -> `U+FFFD`, supplementary plane -> valid UTF-16 surrogate pairs) and call `env->NewString()`.
    - Serialize JSON snapshots with `nlohmann::json::error_handler_t::replace` inside `try/catch (...)`.
    - Protect all `decoders` and `recorder` accesses with `audio_mutex`, guard `QueueTransport` via `shared_ptr` + `transport_mutex`, clamp `nativeFeedRx` length to `GetArrayLength(data)`, and guard native `handle` lifetime in Kotlin with `ReentrantReadWriteLock` + serialized `connExecutor` destruction.
@@ -54,7 +54,7 @@ Three strictly separated layers — **never leak UI or platform types into `core
 - **Core-Only (no SDL2/OpenGL)**:
   ```bash
   cmake -S . -B /tmp/tef-deck-core -DCMAKE_BUILD_TYPE=Release \
-    -DTEF_CONSOLE_BUILD_DESKTOP=OFF -DTEF_CONSOLE_BUILD_TESTS=ON
+    -DTEFDECK_BUILD_DESKTOP=OFF -DTEFDECK_BUILD_TESTS=ON
   cmake --build /tmp/tef-deck-core -j
   ctest --test-dir /tmp/tef-deck-core --output-on-failure
   ```

@@ -1,4 +1,4 @@
-#include "tefconsole/engine/callsign_lookup.h"
+#include "tefdeck/engine/callsign_lookup.h"
 
 #include <cstdint>
 
@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 std::string normalizeCall(const std::string& raw)
@@ -230,4 +230,4 @@ std::string callsignInfoText(const std::string& raw)
     return lookupCallsign(raw, &info) ? info.text : std::string();
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

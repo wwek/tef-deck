@@ -56,7 +56,7 @@
     <string name="msg_share_failed">分享失败：%1$s</string>
     <string name="msg_no_recording_save">没有可保存的录音</string>
     <string name="msg_save_failed">保存失败：%1$s</string>
-    <string name="msg_saved_recording">已保存 %1$s 到 Music/TefConsole</string>
+    <string name="msg_saved_recording">已保存 %1$s 到 Music/TEFDeck</string>
 
     <string name="tuner_title">调谐器</string>
     <string name="tuner_disconnected_title">还没有连接设备</string>

@@ -1,9 +1,9 @@
 build/
 dist/
 *.app/
-tef-console-*.cfg
-tef-console-favorites.json
-tef-console-decode.*
-tef-console-sstv.ppm
-tef-console-wefax.pgm
-tef-console-recording.wav
+tefdeck-*.cfg
+tefdeck-favorites.json
+tefdeck-decode.*
+tefdeck-sstv.ppm
+tefdeck-wefax.pgm
+tefdeck-recording.wav

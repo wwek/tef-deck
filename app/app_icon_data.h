@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace tefconsole::app {
+namespace tefdeck::app {
 
 constexpr int kAppIconWidth = 64;
 constexpr int kAppIconHeight = 64;
@@ -1037,4 +1037,4 @@ alignas(4) constexpr uint8_t kAppIconRgba[64 * 64 * 4] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
-} // namespace tefconsole::app
+} // namespace tefdeck::app

@@ -1,6 +1,6 @@
-#include "tefconsole/audio/audio_engine.h"
+#include "tefdeck/audio/audio_engine.h"
 
-#include "tefconsole/audio/audio_pipeline.h"
+#include "tefdeck/audio/audio_pipeline.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +9,7 @@
 
 #include "miniaudio.h"
 
-namespace tefconsole::audio {
+namespace tefdeck::audio {
 namespace {
 
 struct DeviceEntry {
@@ -407,4 +407,4 @@ std::string AudioEngine::lastError() const
     return impl_->last_error;
 }
 
-} // namespace tefconsole::audio
+} // namespace tefdeck::audio

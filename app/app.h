@@ -1,10 +1,10 @@
 #pragma once
 
-#include "tefconsole/audio/audio_prefs.h"
-#include "tefconsole/engine/console_engine.h"
-#include "tefconsole/engine/favorites.h"
-#include "tefconsole/engine/server_profiles.h"
-#include "tefconsole/engine/update_checker.h"
+#include "tefdeck/audio/audio_prefs.h"
+#include "tefdeck/engine/console_engine.h"
+#include "tefdeck/engine/favorites.h"
+#include "tefdeck/engine/server_profiles.h"
+#include "tefdeck/engine/update_checker.h"
 
 #include <SDL.h>
 
@@ -20,7 +20,7 @@
 
 struct ImFont;
 
-namespace tefconsole::app {
+namespace tefdeck::app {
 
 class DesktopApp {
 public:
@@ -253,7 +253,7 @@ private:
     uint64_t last_device_check_ms_ = 0;
     float monitor_volume_ = 0.8f;
     bool monitor_enabled_ = true;
-    char record_path_[512] = "tef-console-recording.wav";
+    char record_path_[512] = "tefdeck-recording.wav";
     int rec_format_index_ = 0; // 0=WAV, 1=MP3 128k, 2=MP3 192k
     bool rec_gate_enabled_ = false;
     int rec_gate_threshold_db_ = -40;
@@ -391,4 +391,4 @@ private:
     std::string status_message_;
 };
 
-} // namespace tefconsole::app
+} // namespace tefdeck::app

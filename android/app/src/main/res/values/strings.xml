@@ -56,7 +56,7 @@
     <string name="msg_share_failed">Share failed: %1$s</string>
     <string name="msg_no_recording_save">No recording to save</string>
     <string name="msg_save_failed">Save failed: %1$s</string>
-    <string name="msg_saved_recording">Saved %1$s to Music/TefConsole</string>
+    <string name="msg_saved_recording">Saved %1$s to Music/TEFDeck</string>
 
     <string name="tuner_title">Tuner</string>
     <string name="tuner_disconnected_title">No tuner connected</string>

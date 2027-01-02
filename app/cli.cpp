@@ -1,10 +1,10 @@
 #include "cli.h"
 
-#include "tefconsole/audio/recorder.h"
-#include "tefconsole/decode/decoder.h"
-#include "tefconsole/engine/controller.h"
-#include "tefconsole/engine/operating_mode.h"
-#include "tefconsole/protocol/protocol.h"
+#include "tefdeck/audio/recorder.h"
+#include "tefdeck/decode/decoder.h"
+#include "tefdeck/engine/controller.h"
+#include "tefdeck/engine/operating_mode.h"
+#include "tefdeck/protocol/protocol.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,7 +15,7 @@
 #include <string>
 #include <thread>
 
-namespace tefconsole::app {
+namespace tefdeck::app {
 namespace {
 
 void printUsage(FILE* stream)
@@ -24,10 +24,10 @@ void printUsage(FILE* stream)
         "TEFDeck headless CLI\n"
         "\n"
         "Usage:\n"
-        "  tef_console_cli --port <path> [--baud 115200] --tune <khz>\n"
-        "  tef_console_cli --port <path> --scan <from_khz> <to_khz> <step_khz> [--timeout-ms 5000]\n"
-        "  tef_console_cli --decode <mode> <file.wav>\n"
-        "  tef_console --headless <same options>\n"
+        "  tefdeck_cli --port <path> [--baud 115200] --tune <khz>\n"
+        "  tefdeck_cli --port <path> --scan <from_khz> <to_khz> <step_khz> [--timeout-ms 5000]\n"
+        "  tefdeck_cli --decode <mode> <file.wav>\n"
+        "  tefdeck --headless <same options>\n"
         "\n"
         "Options:\n"
         "  -p, --port <path>       Serial device path (e.g. /dev/cu.usbmodem0001)\n"
@@ -275,4 +275,4 @@ int runCli(int argc, char** argv)
     return result;
 }
 
-} // namespace tefconsole::app
+} // namespace tefdeck::app

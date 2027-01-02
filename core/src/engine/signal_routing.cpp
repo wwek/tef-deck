@@ -1,14 +1,14 @@
-#include "tefconsole/engine/signal_routing.h"
+#include "tefdeck/engine/signal_routing.h"
 
-#include "tefconsole/audio/net_audio_receiver.h"
-#include "tefconsole/engine/controller.h"
+#include "tefdeck/audio/net_audio_receiver.h"
+#include "tefdeck/engine/controller.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 std::string toLowerAscii(std::string s)
@@ -860,4 +860,4 @@ bool applyDecoderQuickPreset(RadioController* radio,
     return true;
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

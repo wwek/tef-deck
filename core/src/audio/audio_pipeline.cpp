@@ -1,8 +1,8 @@
-#include "tefconsole/audio/audio_pipeline.h"
+#include "tefdeck/audio/audio_pipeline.h"
 
 #include <algorithm>
 
-namespace tefconsole::audio {
+namespace tefdeck::audio {
 
 AudioPipeline::AudioPipeline(uint32_t sample_rate, uint32_t channels,
                              size_t max_queue_seconds)
@@ -158,4 +158,4 @@ AudioPipeline::Snapshot AudioPipeline::snapshot() const
     return snap;
 }
 
-} // namespace tefconsole::audio
+} // namespace tefdeck::audio

@@ -10,7 +10,7 @@ Prebuilt packages for **macOS**, **Windows**, **Linux**, and **Android 7.0+ (API
 | :--- | :--- | :--- |
 | **macOS (arm64)** | `tef-deck-<ver>-macos-arm64.zip` | Unzip and drag `TEFDeck.app` to Applications. Requires `brew install sdl2-compat` if not bundled. |
 | **Windows (x64)** | `tef-deck-<ver>-windows-x64.zip` | Portable archive including `tef-deck.exe`, `tef-deck-cli.exe`, and `SDL2.dll`. Extract and run. |
-| **Linux (x86_64)** | `tef-deck-<ver>-linux-x86_64.tar.gz` | Relocatable AppDir tarball; extract and launch `usr/bin/tef-console`. |
+| **Linux (x86_64)** | `tef-deck-<ver>-linux-x86_64.tar.gz` | Relocatable AppDir tarball; extract and launch `usr/bin/tefdeck`. |
 | **Android 7.0+ (`arm64-v8a`)** | `tef-deck-<ver>-android-arm64-v8a.apk` | Enable *Install unknown apps* and sideload directly on phones/tablets running Android 7.0 (API 24) or newer. |
 
 ## Verify SHA-256 Checksums

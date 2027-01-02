@@ -1,10 +1,10 @@
-#include "tefconsole/dsp/iq_demodulator.h"
+#include "tefdeck/dsp/iq_demodulator.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 
-namespace tefconsole::dsp {
+namespace tefdeck::dsp {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -415,4 +415,4 @@ void IqDemodulator::processStereoIqToStereo(const float* iq_interleaved, float* 
     }
 }
 
-} // namespace tefconsole::dsp
+} // namespace tefdeck::dsp

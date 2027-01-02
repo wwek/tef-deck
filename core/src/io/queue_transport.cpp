@@ -1,9 +1,9 @@
-#include "tefconsole/io/queue_transport.h"
+#include "tefdeck/io/queue_transport.h"
 
 #include <algorithm>
 #include <chrono>
 
-namespace tefconsole::io {
+namespace tefdeck::io {
 
 bool QueueTransport::open(const std::string& path, int baud)
 {
@@ -108,4 +108,4 @@ size_t QueueTransport::txPending() const
     return tx_.size();
 }
 
-} // namespace tefconsole::io
+} // namespace tefdeck::io

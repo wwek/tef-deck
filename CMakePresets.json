@@ -13,8 +13,8 @@
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "TEF_CONSOLE_BUILD_DESKTOP": "ON",
-        "TEF_CONSOLE_BUILD_TESTS": "ON"
+        "TEFDECK_BUILD_DESKTOP": "ON",
+        "TEFDECK_BUILD_TESTS": "ON"
       }
     },
     {
@@ -24,8 +24,8 @@
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "TEF_CONSOLE_BUILD_DESKTOP": "ON",
-        "TEF_CONSOLE_BUILD_TESTS": "ON"
+        "TEFDECK_BUILD_DESKTOP": "ON",
+        "TEFDECK_BUILD_TESTS": "ON"
       }
     },
     {
@@ -35,8 +35,8 @@
       "binaryDir": "${sourceDir}/build/core",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "TEF_CONSOLE_BUILD_DESKTOP": "OFF",
-        "TEF_CONSOLE_BUILD_TESTS": "ON"
+        "TEFDECK_BUILD_DESKTOP": "OFF",
+        "TEFDECK_BUILD_TESTS": "ON"
       }
     }
   ],

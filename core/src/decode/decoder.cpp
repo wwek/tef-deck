@@ -1,6 +1,6 @@
-#include "tefconsole/decode/decoder.h"
+#include "tefdeck/decode/decoder.h"
 
-#include "tefconsole/dsp/spectrum.h"
+#include "tefdeck/dsp/spectrum.h"
 
 #include <common/monitor.h>
 #include <ft8/constants.h>
@@ -16,7 +16,7 @@
 #include <limits>
 #include <mutex>
 
-namespace tefconsole::decode {
+namespace tefdeck::decode {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -6120,4 +6120,4 @@ bool DecoderEngine::takeCompletedWefaxImage(WefaxImage* out)
     return wefax_->takeCompletedImage(out);
 }
 
-} // namespace tefconsole::decode
+} // namespace tefdeck::decode

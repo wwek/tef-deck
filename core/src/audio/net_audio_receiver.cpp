@@ -1,4 +1,4 @@
-#include "tefconsole/audio/net_audio_receiver.h"
+#include "tefdeck/audio/net_audio_receiver.h"
 
 #include <algorithm>
 #include <cctype>
@@ -26,7 +26,7 @@
 #include <unistd.h>
 #endif
 
-namespace tefconsole::audio {
+namespace tefdeck::audio {
 namespace {
 
 #ifdef _WIN32
@@ -1236,4 +1236,4 @@ void NetAudioReceiver::runRtpPushLoop(NetAudioConfig cfg)
     running_.store(false);
 }
 
-} // namespace tefconsole::audio
+} // namespace tefdeck::audio

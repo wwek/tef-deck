@@ -1,28 +1,28 @@
-#include "tefconsole/audio/audio_engine.h"
-#include "tefconsole/audio/audio_pipeline.h"
-#include "tefconsole/audio/audio_prefs.h"
-#include "tefconsole/audio/net_audio_receiver.h"
-#include "tefconsole/audio/recorder.h"
-#include "tefconsole/decode/decoder.h"
-#include "tefconsole/dsp/dsp_ring_iq.h"
-#include "tefconsole/dsp/iq_demodulator.h"
-#include "tefconsole/dsp/spectrum.h"
-#include "tefconsole/engine/callsign_lookup.h"
-#include "tefconsole/engine/console_engine.h"
-#include "tefconsole/engine/controller.h"
-#include "tefconsole/engine/decode_log_exporter.h"
-#include "tefconsole/engine/favorites.h"
-#include "tefconsole/engine/operating_mode.h"
-#include "tefconsole/engine/radio_map.h"
-#include "tefconsole/engine/server_profiles.h"
-#include "tefconsole/engine/signal_routing.h"
-#include "tefconsole/engine/update_checker.h"
-#include "tefconsole/engine/wefax_scheduler.h"
-#include "tefconsole/io/queue_transport.h"
-#include "tefconsole/io/tcp_transport.h"
-#include "tefconsole/io/transport.h"
-#include "tefconsole/protocol/protocol.h"
-#include "tefconsole/protocol/rds.h"
+#include "tefdeck/audio/audio_engine.h"
+#include "tefdeck/audio/audio_pipeline.h"
+#include "tefdeck/audio/audio_prefs.h"
+#include "tefdeck/audio/net_audio_receiver.h"
+#include "tefdeck/audio/recorder.h"
+#include "tefdeck/decode/decoder.h"
+#include "tefdeck/dsp/dsp_ring_iq.h"
+#include "tefdeck/dsp/iq_demodulator.h"
+#include "tefdeck/dsp/spectrum.h"
+#include "tefdeck/engine/callsign_lookup.h"
+#include "tefdeck/engine/console_engine.h"
+#include "tefdeck/engine/controller.h"
+#include "tefdeck/engine/decode_log_exporter.h"
+#include "tefdeck/engine/favorites.h"
+#include "tefdeck/engine/operating_mode.h"
+#include "tefdeck/engine/radio_map.h"
+#include "tefdeck/engine/server_profiles.h"
+#include "tefdeck/engine/signal_routing.h"
+#include "tefdeck/engine/update_checker.h"
+#include "tefdeck/engine/wefax_scheduler.h"
+#include "tefdeck/io/queue_transport.h"
+#include "tefdeck/io/tcp_transport.h"
+#include "tefdeck/io/transport.h"
+#include "tefdeck/protocol/protocol.h"
+#include "tefdeck/protocol/rds.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -59,7 +59,7 @@
 #include <string>
 #include <vector>
 
-using namespace tefconsole;
+using namespace tefdeck;
 
 namespace {
 
@@ -3483,7 +3483,7 @@ void testCallsignLookup()
 
 void testFavoritesStore()
 {
-    const std::string path = tempTestPath("tef_console_favorites_test.json");
+    const std::string path = tempTestPath("tefdeck_favorites_test.json");
     std::remove(path.c_str());
     engine::FavoritesStore store;
     std::string cat_id;
@@ -3608,7 +3608,7 @@ void testOperatingModePresets()
 
 void testWavRecorder()
 {
-    const std::string path = tempTestPath("tef_console_test.wav");
+    const std::string path = tempTestPath("tefdeck_test.wav");
     audio::WavRecorder rec;
     check(rec.start(path, 48000, 2), "WAV recorder start");
     std::vector<float> frames(480 * 2, 0.25f);
@@ -3628,7 +3628,7 @@ void testWavRecorder()
               std::fabs(wav.samples[0] - 0.25f) < 0.001f,
           "WAV reader roundtrip", wav_error);
     std::remove(path.c_str());
-    const std::string bad_path = tempTestPath("tef_console_bad.wav");
+    const std::string bad_path = tempTestPath("tefdeck_bad.wav");
     {
         std::ofstream bad(bad_path, std::ios::binary | std::ios::trunc);
         bad << "not a wav file";
@@ -3640,7 +3640,7 @@ void testWavRecorder()
 
 void testRecorderGate()
 {
-    const std::string path = tempTestPath("tef_console_gate_test.wav");
+    const std::string path = tempTestPath("tefdeck_gate_test.wav");
     audio::WavRecorder rec;
     rec.configureGate(true, -20.0, 100.0);
     check(rec.gateEnabled() && std::fabs(rec.gateThresholdDb() + 20.0) < 1e-6 &&
@@ -3820,7 +3820,7 @@ void testAudioPipelineIsolation()
 
 void testAudioPrefs()
 {
-    const std::string path = tempTestPath("tef_console_audio_test.cfg");
+    const std::string path = tempTestPath("tefdeck_audio_test.cfg");
     std::remove(path.c_str());
     audio::AudioPreferences prefs;
     check(!audio::loadAudioPreferences(path, &prefs) && prefs.input_id.empty() &&
@@ -4335,8 +4335,8 @@ void testSha1AndXdrTcpProtocol()
 
 void testServerProfileStore()
 {
-    const std::string path = tempTestPath("tef_console_test_servers.json");
-    const std::string export_path = tempTestPath("tef_console_test_servers_nopw.json");
+    const std::string path = tempTestPath("tefdeck_test_servers.json");
+    const std::string export_path = tempTestPath("tefdeck_test_servers_nopw.json");
     std::remove(path.c_str());
     std::remove(export_path.c_str());
 
@@ -5314,7 +5314,7 @@ void testDecodeLogExporterAndAlerts()
               bad_js.find("\"RTTY\"") != std::string::npos,
           "JSON export safely replaces invalid UTF-8 bytes without throwing");
 
-    const std::string tmp_csv = tempTestPath("tef_console_test_decode_log.csv");
+    const std::string tmp_csv = tempTestPath("tefdeck_test_decode_log.csv");
     std::string err;
     check(logs.exportNow(tmp_csv, engine::DecodeExportFormat::Csv, &err),
           "Atomic CSV export succeeds");
@@ -5323,7 +5323,7 @@ void testDecodeLogExporterAndAlerts()
     engine::AutoSaveConfig as_cfg;
     as_cfg.enabled = true;
     as_cfg.interval_sec = 60;
-    as_cfg.path = tempTestPath("tef_console_test_autosave.json");
+    as_cfg.path = tempTestPath("tefdeck_test_autosave.json");
     as_cfg.format = engine::DecodeExportFormat::Json;
     logs.setAutoSaveConfig(as_cfg);
     check(logs.pollAutoSave(1000), "Auto-save triggers when dirty");
@@ -5369,10 +5369,10 @@ void testMp3RecordingAndTranscode()
         check(found_sync, std::string(label) + ": contains valid MPEG-1 Layer III frame header");
     };
 
-    const std::string mp3_128 = tempTestPath("tef_console_test_128.mp3");
-    const std::string mp3_192 = tempTestPath("tef_console_test_192.mp3");
-    const std::string wav_path = tempTestPath("tef_console_test_src.wav");
-    const std::string mp3_trans = tempTestPath("tef_console_test_trans.mp3");
+    const std::string mp3_128 = tempTestPath("tefdeck_test_128.mp3");
+    const std::string mp3_192 = tempTestPath("tefdeck_test_192.mp3");
+    const std::string wav_path = tempTestPath("tefdeck_test_src.wav");
+    const std::string mp3_trans = tempTestPath("tefdeck_test_trans.mp3");
 
     audio::WavRecorder rec;
     check(!rec.start(wav_path, 500000, 2, audio::RecordingFormat::Wav),
@@ -5455,7 +5455,7 @@ void testWefaxSlantAndScheduler()
           "WefaxDecoder::setManualSlantPpm clamps non-finite input to 0");
 
     // Verify zero-dependency PNG export header & chunks.
-    const std::string png_path = tempTestPath("tef_console_test_wefax.png");
+    const std::string png_path = tempTestPath("tefdeck_test_wefax.png");
     std::string png_err;
     check(engine::saveWefaxImagePng(fixed, png_path, &png_err), "Saves WEFAX grayscale PNG");
     {
@@ -5691,7 +5691,7 @@ void testComplexIqEngine()
 
 void testDspMemoryIqUacPipeline()
 {
-    using namespace tefconsole;
+    using namespace tefdeck;
     constexpr double kFs = 48000.0;
     constexpr double kTwoPi = 6.28318530717958647692;
 
@@ -5925,7 +5925,7 @@ void testNetAudioReceiverAndProfiles()
     // 2. ServerProfileStore backward compatibility (legacy JSON without audio_mode/rtp_port)
     //    and round-trip persistence of new fields.
     {
-        const std::string legacy_path = tempTestPath("tef_console_legacy_servers.json");
+        const std::string legacy_path = tempTestPath("tefdeck_legacy_servers.json");
         {
             std::ofstream out(legacy_path, std::ios::trunc);
             out << "{\"version\":1,\"profiles\":[{\"id\":\"legacy_1\",\"name\":\"Old\","
@@ -5938,7 +5938,7 @@ void testNetAudioReceiverAndProfiles()
               "Legacy server profile JSON loads safely with default audio_mode=none and rtp_port=5004");
         std::remove(legacy_path.c_str());
 
-        const std::string new_path = tempTestPath("tef_console_net_audio_servers.json");
+        const std::string new_path = tempTestPath("tefdeck_net_audio_servers.json");
         engine::ServerProfile p;
         p.name = "Roof TEF";
         p.host = "192.168.50.10";
@@ -6526,7 +6526,7 @@ void testDualPlaneSignalRoutingAndPresets()
                   !eng.iqDemodulator().enabled(),
               "ConsoleEngine DiscIf mode disables narrowband IQ demod for unfiltered passthrough");
 
-        const std::string wav_path = tempTestPath("tef_console_disc_if_raw.wav");
+        const std::string wav_path = tempTestPath("tefdeck_disc_if_raw.wav");
         std::remove(wav_path.c_str());
         check(eng.startRecording(wav_path, audio::RecordingFormat::Wav),
               "ConsoleEngine starts raw WAV recording in DiscIf mode");
@@ -7517,7 +7517,7 @@ void testWinDualBoardQaRegressions()
 
 void testSigTapCompatibilityAndUnifiedIqSource()
 {
-    using namespace tefconsole;
+    using namespace tefdeck;
 
     // 1. 显式携带 tap=i2s_mem 的 @SIG,iq,mem 行解析
     {
@@ -7760,7 +7760,7 @@ int main()
     testWindowsSerialPortSortingAndAudioEnum();
     testWinDualBoardQaRegressions();
 
-    std::cout << "tef_console tests: " << (g_checks - g_failures) << "/" << g_checks
+    std::cout << "tefdeck tests: " << (g_checks - g_failures) << "/" << g_checks
               << " passed\n";
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed\n";

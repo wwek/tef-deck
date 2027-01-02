@@ -1,4 +1,4 @@
-#include "tefconsole/engine/wefax_scheduler.h"
+#include "tefdeck/engine/wefax_scheduler.h"
 
 #include <algorithm>
 #include <array>
@@ -8,7 +8,7 @@
 #include <ctime>
 #include <vector>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len)
@@ -309,4 +309,4 @@ WefaxScheduleEvent WefaxScheduler::tick(uint64_t utc_epoch_sec)
     return ev;
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

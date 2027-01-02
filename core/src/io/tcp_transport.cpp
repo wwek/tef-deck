@@ -1,4 +1,4 @@
-#include "tefconsole/io/tcp_transport.h"
+#include "tefdeck/io/tcp_transport.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,7 +24,7 @@
 #include <unistd.h>
 #endif
 
-namespace tefconsole::io {
+namespace tefdeck::io {
 namespace {
 
 #ifdef _WIN32
@@ -612,4 +612,4 @@ void TcpTransport::setError(const std::string& msg)
     last_error_ = msg;
 }
 
-} // namespace tefconsole::io
+} // namespace tefdeck::io

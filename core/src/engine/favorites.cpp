@@ -1,4 +1,4 @@
-#include "tefconsole/engine/favorites.h"
+#include "tefdeck/engine/favorites.h"
 
 #include <nlohmann/json.hpp>
 
@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <fstream>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 uint64_t nowEpochMs()
@@ -364,4 +364,4 @@ bool FavoritesStore::save(const std::string& path) const
     return static_cast<bool>(out);
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

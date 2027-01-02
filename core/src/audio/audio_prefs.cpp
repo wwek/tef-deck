@@ -1,4 +1,4 @@
-#include "tefconsole/audio/audio_prefs.h"
+#include "tefdeck/audio/audio_prefs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <fstream>
 #include <string>
 
-namespace tefconsole::audio {
+namespace tefdeck::audio {
 namespace {
 
 std::string sanitizeValue(const std::string& value)
@@ -92,4 +92,4 @@ bool saveAudioPreferences(const std::string& path, const AudioPreferences& prefs
     return static_cast<bool>(out);
 }
 
-} // namespace tefconsole::audio
+} // namespace tefdeck::audio

@@ -138,7 +138,7 @@
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/tef_console
+./build/tefdeck
 ```
 
 ### Windows（MSVC 2022 + vcpkg）
@@ -156,7 +156,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ```bash
 cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release \
-  -DTEF_CONSOLE_BUILD_DESKTOP=OFF -DTEF_CONSOLE_BUILD_TESTS=ON
+  -DTEFDECK_BUILD_DESKTOP=OFF -DTEFDECK_BUILD_TESTS=ON
 cmake --build build-core -j
 ctest --test-dir build-core --output-on-failure
 ```

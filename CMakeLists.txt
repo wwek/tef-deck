@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(tef_console VERSION 0.1.0 LANGUAGES C CXX)
+project(tefdeck VERSION 0.1.0 LANGUAGES C CXX)
 
 # MSVC 默认沿用系统代码页（中文 Windows 下为 GBK/CP936），统一启用 /utf-8 防止无 BOM 的 UTF-8 中文注释被误读吞换行
 if(MSVC)
@@ -14,8 +14,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-option(TEF_CONSOLE_BUILD_DESKTOP "Build the Dear ImGui + SDL2 desktop app" ON)
-option(TEF_CONSOLE_BUILD_TESTS "Build host unit tests" ON)
+option(TEFDECK_BUILD_DESKTOP "Build the Dear ImGui + SDL2 desktop app" ON)
+option(TEFDECK_BUILD_TESTS "Build host unit tests" ON)
 set(TEF_DECK_VERSION "${PROJECT_VERSION}" CACHE STRING "Application display version")
 
 find_package(Threads REQUIRED)
@@ -52,7 +52,7 @@ set(SHINE_SOURCES
     third_party/shine/tables.c
 )
 
-add_library(tef_console_core STATIC
+add_library(tefdeck_core STATIC
     core/src/protocol/protocol.cpp
     core/src/protocol/rds.cpp
     core/src/io/serial_transport.cpp
@@ -82,7 +82,7 @@ add_library(tef_console_core STATIC
     ${FT8_LIB_SOURCES}
     ${SHINE_SOURCES}
 )
-target_include_directories(tef_console_core
+target_include_directories(tefdeck_core
     PUBLIC core/include
     PRIVATE third_party third_party/miniaudio third_party/ft8_lib third_party/shine
 )
@@ -91,45 +91,45 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES COMPILE_FLAGS "-w" COMPILE_DEFINITIONS "FT8_LIB_SILENT")
     set_source_files_properties(${SHINE_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
 endif()
-target_compile_definitions(tef_console_core PUBLIC NOMINMAX TEF_DECK_VERSION="${TEF_DECK_VERSION}")
-target_link_libraries(tef_console_core PUBLIC Threads::Threads)
+target_compile_definitions(tefdeck_core PUBLIC NOMINMAX TEF_DECK_VERSION="${TEF_DECK_VERSION}")
+target_link_libraries(tefdeck_core PUBLIC Threads::Threads)
 if(APPLE)
-    target_link_libraries(tef_console_core PUBLIC
+    target_link_libraries(tefdeck_core PUBLIC
         "-framework CoreFoundation"
         "-framework CoreAudio"
         "-framework AudioToolbox"
     )
 elseif(WIN32)
-    target_link_libraries(tef_console_core PUBLIC ole32 uuid winmm ws2_32 winhttp shell32 advapi32)
+    target_link_libraries(tefdeck_core PUBLIC ole32 uuid winmm ws2_32 winhttp shell32 advapi32)
 else()
-    target_link_libraries(tef_console_core PUBLIC ${CMAKE_DL_LIBS} m)
+    target_link_libraries(tefdeck_core PUBLIC ${CMAKE_DL_LIBS} m)
 endif()
 
-add_executable(tef_console_cli
+add_executable(tefdeck_cli
     app/cli_main.cpp
     app/cli.cpp
 )
-target_include_directories(tef_console_cli PRIVATE app)
-target_link_libraries(tef_console_cli PRIVATE tef_console_core)
+target_include_directories(tefdeck_cli PRIVATE app)
+target_link_libraries(tefdeck_cli PRIVATE tefdeck_core)
 
-if(TEF_CONSOLE_BUILD_DESKTOP)
+if(TEFDECK_BUILD_DESKTOP)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(SDL2_PC IMPORTED_TARGET sdl2)
     endif()
     if(TARGET PkgConfig::SDL2_PC)
-        set(TEF_CONSOLE_SDL2_TARGET PkgConfig::SDL2_PC)
+        set(TEFDECK_SDL2_TARGET PkgConfig::SDL2_PC)
     else()
         find_package(SDL2 REQUIRED)
         if(TARGET SDL2::SDL2)
-            set(TEF_CONSOLE_SDL2_TARGET SDL2::SDL2)
+            set(TEFDECK_SDL2_TARGET SDL2::SDL2)
         else()
-            set(TEF_CONSOLE_SDL2_TARGET ${SDL2_LIBRARIES})
+            set(TEFDECK_SDL2_TARGET ${SDL2_LIBRARIES})
         endif()
     endif()
     find_package(OpenGL REQUIRED)
 
-    add_library(tef_console_imgui STATIC
+    add_library(tefdeck_imgui STATIC
         third_party/imgui/imgui.cpp
         third_party/imgui/imgui_draw.cpp
         third_party/imgui/imgui_tables.cpp
@@ -137,14 +137,14 @@ if(TEF_CONSOLE_BUILD_DESKTOP)
         third_party/imgui/backends/imgui_impl_sdl2.cpp
         third_party/imgui/backends/imgui_impl_opengl3.cpp
     )
-    target_include_directories(tef_console_imgui PUBLIC
+    target_include_directories(tefdeck_imgui PUBLIC
         third_party/imgui
         third_party/imgui/backends
-        ${TEF_CONSOLE_SDL2_TARGET}
+        ${TEFDECK_SDL2_TARGET}
     )
-    target_link_libraries(tef_console_imgui PUBLIC ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
+    target_link_libraries(tefdeck_imgui PUBLIC ${TEFDECK_SDL2_TARGET} OpenGL::GL)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(tef_console_imgui PRIVATE -w)
+        target_compile_options(tefdeck_imgui PRIVATE -w)
     endif()
 
     set(TEF_DESKTOP_SOURCES
@@ -162,38 +162,38 @@ if(TEF_CONSOLE_BUILD_DESKTOP)
         list(APPEND TEF_DESKTOP_SOURCES "${TEF_MACOS_ICON}")
     endif()
 
-    add_executable(tef_console ${TEF_DESKTOP_SOURCES})
-    target_include_directories(tef_console PRIVATE app)
-    target_link_libraries(tef_console PRIVATE tef_console_core tef_console_imgui ${TEF_CONSOLE_SDL2_TARGET} OpenGL::GL)
+    add_executable(tefdeck ${TEF_DESKTOP_SOURCES})
+    target_include_directories(tefdeck PRIVATE app)
+    target_link_libraries(tefdeck PRIVATE tefdeck_core tefdeck_imgui ${TEFDECK_SDL2_TARGET} OpenGL::GL)
     if(WIN32)
         # Build GUI subsystem executable (no console window) while keeping portable
-        # main() entry point without linking SDL2main. Keep tef_console_cli as CONSOLE.
-        set_target_properties(tef_console PROPERTIES WIN32_EXECUTABLE TRUE)
-        target_compile_definitions(tef_console PRIVATE SDL_MAIN_HANDLED)
+        # main() entry point without linking SDL2main. Keep tefdeck_cli as CONSOLE.
+        set_target_properties(tefdeck PROPERTIES WIN32_EXECUTABLE TRUE)
+        target_compile_definitions(tefdeck PRIVATE SDL_MAIN_HANDLED)
         if(MSVC)
-            target_link_options(tef_console PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+            target_link_options(tefdeck PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
         elseif(MINGW)
-            target_link_options(tef_console PRIVATE -mwindows)
+            target_link_options(tefdeck PRIVATE -mwindows)
         endif()
     endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(tef_console PRIVATE -Wno-nontrivial-memcall)
+        target_compile_options(tefdeck PRIVATE -Wno-nontrivial-memcall)
     endif()
     if(APPLE)
         # SDL2 uses Cocoa; pkg-config normally adds these, keep explicit for static builds.
-        target_link_libraries(tef_console PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
-        set_target_properties(tef_console PROPERTIES
+        target_link_libraries(tefdeck PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+        set_target_properties(tefdeck PROPERTIES
             MACOSX_BUNDLE_ICON_FILE "tefdeck.icns"
         )
     endif()
 endif()
 
-if(TEF_CONSOLE_BUILD_TESTS)
+if(TEFDECK_BUILD_TESTS)
     enable_testing()
-    add_executable(tef_console_tests tests/test_main.cpp)
-    target_include_directories(tef_console_tests PRIVATE third_party/ft8_lib)
-    target_compile_definitions(tef_console_tests PRIVATE TEF_DECK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(tef_console_tests PRIVATE tef_console_core)
-    add_test(NAME tef_console_core_tests COMMAND tef_console_tests)
-    add_test(NAME tef_console_cli_help COMMAND tef_console_cli --help)
+    add_executable(tefdeck_tests tests/test_main.cpp)
+    target_include_directories(tefdeck_tests PRIVATE third_party/ft8_lib)
+    target_compile_definitions(tefdeck_tests PRIVATE TEF_DECK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(tefdeck_tests PRIVATE tefdeck_core)
+    add_test(NAME tefdeck_core_tests COMMAND tefdeck_tests)
+    add_test(NAME tefdeck_cli_help COMMAND tefdeck_cli --help)
 endif()

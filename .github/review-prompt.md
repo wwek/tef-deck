@@ -14,7 +14,7 @@ Use this checklist in a fresh, read-only review session before merging medium/la
 - Does `RadioController` serialize `connect`/`connectTcp`/`disconnect`/`setSharedTransport` via `lifecycle_mutex_`, swap `transport_` via `transport_mutex_`, and provide non-blocking `requestStop()` without `reader_.join()`?
 - Are pre-`Ready` writes and `Guest` (`a1`) write/scan commands blocked, `WaitSalt`/`WaitAuth`/`Handshaking` timeouts enforced, and idle `Guest` (`o0,*`) exempt from the 6 s stall reconnect loop?
 
-## T3 — JNI & Memory / Thread Safety (`tef_console_jni.cpp` & Kotlin)
+## T3 — JNI & Memory / Thread Safety (`tefdeck_jni.cpp` & Kotlin)
 - Does `utf8ToJstring()` convert via `protocol::utf8ToUtf16()` + `env->NewString()` (never `NewStringUTF` on 4-byte emoji)?
 - Does `nativeSnapshotJson()` use `nlohmann::json::error_handler_t::replace` inside `try/catch (...)`?
 - Are all `decoders` and `recorder` accesses under `audio_mutex`, `QueueTransport` held via `shared_ptr` + `transport_mutex`, and `nativeFeedRx` length clamped to `GetArrayLength(data)`?

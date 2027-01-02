@@ -1,9 +1,9 @@
-#include "tefconsole/engine/console_engine.h"
+#include "tefdeck/engine/console_engine.h"
 
 #include <atomic>
 #include <chrono>
 
-namespace tefconsole::engine {
+namespace tefdeck::engine {
 namespace {
 
 uint64_t nowUtcMs()
@@ -282,4 +282,4 @@ bool ConsoleEngine::stopRecording()
     return recorder_.stop();
 }
 
-} // namespace tefconsole::engine
+} // namespace tefdeck::engine

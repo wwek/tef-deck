@@ -91,7 +91,7 @@ echo "Smoke APK: ${APK}"
 BADGING="${TMP_DIR}/badging.txt"
 "${AAPT2}" dump badging "${APK}" > "${BADGING}"
 
-grep -q "^package: name='cn.tefconsole.app'" "${BADGING}" || fail "unexpected package name"
+grep -q "^package: name='io.tefdeck.app'" "${BADGING}" || fail "unexpected package name"
 grep -q "^minSdkVersion:'24'" "${BADGING}" || fail "unexpected minSdk"
 grep -q "targetSdkVersion:'35'" "${BADGING}" || fail "unexpected targetSdk"
 grep -q "native-code:.*arm64-v8a" "${BADGING}" || fail "arm64-v8a native code missing"
@@ -102,9 +102,9 @@ done
 
 ENTRIES="${TMP_DIR}/entries.txt"
 unzip -l "${APK}" > "${ENTRIES}"
-grep -q "lib/arm64-v8a/libtef_console_jni.so" "${ENTRIES}" ||
-    fail "lib/arm64-v8a/libtef_console_jni.so missing"
-if grep -q "lib/armeabi-v7a/libtef_console_jni.so" "${ENTRIES}"; then
+grep -q "lib/arm64-v8a/libtefdeck_jni.so" "${ENTRIES}" ||
+    fail "lib/arm64-v8a/libtefdeck_jni.so missing"
+if grep -q "lib/armeabi-v7a/libtefdeck_jni.so" "${ENTRIES}"; then
     if [[ "${APK}" != *debug* ]]; then
         fail "unexpected armeabi-v7a payload in default arm64-v8a release"
     fi
@@ -115,8 +115,8 @@ fi
 grep -q "classes.dex" "${ENTRIES}" || fail "classes.dex missing"
 grep -q "res/xml/file_paths.xml\|res/.*\.xml" "${ENTRIES}" || fail "resources missing"
 
-unzip -p "${APK}" lib/arm64-v8a/libtef_console_jni.so > "${TMP_DIR}/libtef_console_jni.so"
-FILE_INFO="$(file "${TMP_DIR}/libtef_console_jni.so")"
+unzip -p "${APK}" lib/arm64-v8a/libtefdeck_jni.so > "${TMP_DIR}/libtefdeck_jni.so"
+FILE_INFO="$(file "${TMP_DIR}/libtefdeck_jni.so")"
 echo "${FILE_INFO}"
 echo "${FILE_INFO}" | grep -qi "ELF 64-bit" || fail "native library is not ELF 64-bit"
 echo "${FILE_INFO}" | grep -qi "ARM aarch64\|aarch64" || fail "native library is not arm64"

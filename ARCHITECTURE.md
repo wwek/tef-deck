@@ -15,7 +15,7 @@ Desktop (Dear ImGui + SDL2 + OpenGL3)      Android (Kotlin + Jetpack Compose)
 
 Rules:
 
-- `core/include/tefconsole/...` public headers must stay free of ImGui, SDL,
+- `core/include/tefdeck/...` public headers must stay free of ImGui, SDL,
   JNI, Android or other UI/framework includes.
 - All blocking I/O runs on worker threads (`RadioController` reader thread,
   `AudioEngine` miniaudio callback thread, Android USB rx/tx threads). UI
@@ -36,19 +36,19 @@ Rules:
 
 | Path | Contents |
 |---|---|
-| `core/include/tefconsole/protocol/` | `protocol.h`, `rds.h` |
-| `core/include/tefconsole/io/` | `transport.h`, `serial_transport.h`, `queue_transport.h` |
-| `core/include/tefconsole/engine/` | `controller.h`, `console_engine.h` |
-| `core/include/tefconsole/dsp/` | `spectrum.h` (FFT + spectrum + waterfall) |
-| `core/include/tefconsole/audio/` | `audio_engine.h`, `recorder.h` |
-| `core/include/tefconsole/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8 implemented; DRM30 Mode B OFDM + FAC + SDC (4/16-QAM) + MSC cell deinterleaver + 16-QAM EEP level-0/1 + UEP part A/B logical frames implemented, remaining 64-QAM + AAC planned) |
+| `core/include/tefdeck/protocol/` | `protocol.h`, `rds.h` |
+| `core/include/tefdeck/io/` | `transport.h`, `serial_transport.h`, `queue_transport.h` |
+| `core/include/tefdeck/engine/` | `controller.h`, `console_engine.h` |
+| `core/include/tefdeck/dsp/` | `spectrum.h` (FFT + spectrum + waterfall) |
+| `core/include/tefdeck/audio/` | `audio_engine.h`, `recorder.h` |
+| `core/include/tefdeck/decode/` | `decoder.h` (CW/RTTY/PSK31/NAVTEX/APRS/SSTV/WEFAX/WSPR/FT8 implemented; DRM30 Mode B OFDM + FAC + SDC (4/16-QAM) + MSC cell deinterleaver + 16-QAM EEP level-0/1 + UEP part A/B logical frames implemented, remaining 64-QAM + AAC planned) |
 | `core/src/<folder>/` | matching implementation files |
 | `app/` | desktop entrypoint and ImGui UI |
-| `android/app/src/main/java/cn/tefconsole/app/` | Compose Activity, USB and AudioRecord bridges |
+| `android/app/src/main/java/cn/tefdeck/app/` | Compose Activity, USB and AudioRecord bridges |
 | `android/app/src/main/cpp/` | JNI bridge and Android native CMake |
 | `tests/` | host regression tests (CTest) |
 | `third_party/` | Dear ImGui (MIT), miniaudio (MIT-0/PD), nlohmann/json (MIT), ft8_lib (MIT) |
-| `scripts/` | `build_desktop.sh`, `package_macos.sh`, `package_linux.sh`, `make_icon.py`, `convert_callsign_data.py`, `smoke_android_apk.sh`; `CMakePresets.json` at root; CI in `.github/workflows/host-tef-console.yml` |
+| `scripts/` | `build_desktop.sh`, `package_macos.sh`, `package_linux.sh`, `make_icon.py`, `convert_callsign_data.py`, `smoke_android_apk.sh`; `CMakePresets.json` at root; CI in `.github/workflows/host-tefdeck.yml` |
 
 ## Threading model
 
@@ -61,13 +61,13 @@ Rules:
   decoder/spectrum/recorder frames. `takeCapturedFrames()` swaps the capture
   queue for the core/UI polling thread; playback renders from monitor queue.
 - `audio::readWavFile` reads PCM16 mono/stereo WAV files into interleaved
-  float frames for offline CLI/tests; `tef_console_cli` (`app/cli.*`) links
+  float frames for offline CLI/tests; `tefdeck_cli` (`app/cli.*`) links
   only core for `--tune`/`--scan`/`--decode` scripting.
 - `audio_prefs`: versioned `key=value` file for desktop input/output device
   ids, monitor enable/volume and recording format flag (`wav`); missing or
   malformed entries fall back safely.
 - `FavoritesStore`: frequency bookmarks + custom categories with local JSON
-  file `tef-console-favorites.json`; malformed files reset to an empty store.
+  file `tefdeck-favorites.json`; malformed files reset to an empty store.
 - `RadioController` tracks scan progress per round (round/total points, last
   point, merged peak) and exposes `snapScanFrequencyKhz` / `nearestScanPoint`
   for chart click tuning.
@@ -81,7 +81,7 @@ Rules:
   drained audio, `snapshot()` copies a consistent view for the renderer
   (including UTC row timestamps and `frames_analyzed` so the desktop UI can
   upload the waterfall as a GL texture / place FT8-WSPR slot lines).
-- Desktop UI prefs (`tef-console-ui.cfg`): language (en/zh), theme
+- Desktop UI prefs (`tefdeck-ui.cfg`): language (en/zh), theme
   (dark/light), scale (0.8-1.6); `DesktopApp` applies style/colors at runtime
   and handles keyboard shortcuts when no text input is focused.
 - Desktop decoder UI talks to `DecoderEngine` config/gallery accessors
@@ -110,7 +110,7 @@ Rules:
 - Android recording: `TefSessionService` starts/stops core `WavRecorder` via
   JNI into app external files `Music/recordings/tef-<stamp>.wav`; Compose
   exposes Record/Stop, elapsed time, Share through `FileProvider`
-  (`ACTION_SEND`) and Save to `Music/TefConsole` (MediaStore API 29+,
+  (`ACTION_SEND`) and Save to `Music/TEFDeck` (MediaStore API 29+,
   legacy public-storage copy with runtime permission below 29).
 - Android Compose parity: JNI exposes protocol-builder wrappers for tuner
   controls (`D/A/B/Z/Q/G/L/N/O/W`), band/demod/tuneHz/seek, and decoder

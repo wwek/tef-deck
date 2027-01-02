@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **macOS（arm64）** | `tef-deck-<ver>-macos-arm64.zip` | 解压后运行应用包；如系统未安装 SDL2，请执行 `brew install sdl2-compat`。 |
 | **Windows（x64）** | `tef-deck-<ver>-windows-x64.zip` | 便携压缩包，内置 `tef-deck.exe`、`tef-deck-cli.exe` 与 `SDL2.dll`，解压即用。 |
-| **Linux（x86_64）** | `tef-deck-<ver>-linux-x86_64.tar.gz` | 便携 AppDir 压缩包，解压后运行 `usr/bin/tef-console`。 |
+| **Linux（x86_64）** | `tef-deck-<ver>-linux-x86_64.tar.gz` | 便携 AppDir 压缩包，解压后运行 `usr/bin/tefdeck`。 |
 | **Android 7.0+（`arm64-v8a`）** | `tef-deck-<ver>-android-arm64-v8a.apk` | 允许安装未知来源应用后即可在 Android 7.0（API 24）及以上手机/平板安装。 |
 
 ## SHA-256 完整性校验

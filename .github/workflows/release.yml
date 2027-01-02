@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           bash scripts/package_linux.sh --no-build --build-dir build --dist dist
           mkdir -p out
-          cp dist/tef-console-linux-*.tar.gz \
+          cp dist/tefdeck-linux-*.tar.gz \
             "out/tef-deck-${VER}-linux-x86_64.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
@@ -179,8 +179,8 @@ jobs:
           $ver = $env:VER
           $stage = "dist\tef-deck-$ver-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "build\Release\tef_console.exe" "$stage\tef-deck.exe"
-          Copy-Item "build\Release\tef_console_cli.exe" "$stage\tef-deck-cli.exe"
+          Copy-Item "build\Release\tefdeck.exe" "$stage\tef-deck.exe"
+          Copy-Item "build\Release\tefdeck_cli.exe" "$stage\tef-deck-cli.exe"
           Copy-Item "$env:SDL2_ROOT\lib\x64\SDL2.dll" "$stage\SDL2.dll"
           Copy-Item "README.md" "$stage\README.md"
           Copy-Item "LICENSE" "$stage\LICENSE"

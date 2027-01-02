@@ -208,7 +208,8 @@
 "lang_ja" = "Japanese";
 "lang_ko" = "Korean";
 "settings_about" = "About";
+"about_app" = "App";
 "about_version" = "Version";
-"about_bundle" = "Bundle ID";
+"about_bundle" = "App ID";
 "about_network_mode" = "Network mode";
 "about_network_only" = "Network-only (XDR TCP / HTTP audio)";

@@ -208,7 +208,8 @@
 "lang_ja" = "日本語";
 "lang_ko" = "한국어";
 "settings_about" = "关于";
+"about_app" = "应用";
 "about_version" = "版本";
-"about_bundle" = "Bundle ID";
+"about_bundle" = "App ID";
 "about_network_mode" = "网络模式";
 "about_network_only" = "纯网络（XDR TCP / HTTP 音频）";

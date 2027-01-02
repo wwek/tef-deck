@@ -41,6 +41,9 @@ struct TunerView: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheet()
         }
+        .onAppear {
+            if LaunchConfig.openSettings { showSettings = true }
+        }
     }
 
     private var activeProfile: ServerProfile? { vm.activeProfile() }
@@ -166,7 +169,10 @@ struct TunerView: View {
             rulerRow
             Divider().overlay(Theme.stroke).padding(.vertical, 1)
             signalBlock
-            rdsRow
+            // RDS 仅在宽带 FM（WFM）解调下存在；其余模式彻底收起，不占高度
+            if isWfmMode {
+                rdsRow
+            }
         }
         .card(padding: 14, radius: 16)
     }
@@ -181,8 +187,11 @@ struct TunerView: View {
                 InfoPill(text: "EXT", color: Theme.amber)
             }
             Spacer(minLength: 2)
-            StatusLamp(text: "ST", on: vm.snap.isStereo, color: Theme.green)
-            StatusLamp(text: "RDS", on: vm.snap.rds.hasAny && vm.snap.isReady, color: Theme.accent)
+            // 立体声与 RDS 指示仅在 WFM 模式下展示
+            if isWfmMode {
+                StatusLamp(text: "ST", on: vm.snap.isStereo, color: Theme.green)
+                StatusLamp(text: "RDS", on: vm.snap.rds.hasAny && vm.snap.isReady, color: Theme.accent)
+            }
         }
     }
 
@@ -464,6 +473,11 @@ struct TunerView: View {
         return m == "USB" || m == "LSB" || m == "CW"
     }
 
+    // RDS、立体声与去加重/强制单声道仅对宽带 FM（WFM）有效
+    private var isWfmMode: Bool {
+        vm.snap.modeBadgeText == "WFM"
+    }
+
     private var controlPanel: some View {
         VStack(spacing: 8) {
             CompactSegmented(items: availableBands,
@@ -480,7 +494,9 @@ struct TunerView: View {
             HStack(spacing: 6) {
                 bandwidthMenu
                 stepMenu
-                deemphMenu
+                if isWfmMode {
+                    deemphMenu
+                }
                 optionsMenu
             }
         }
@@ -570,10 +586,12 @@ struct TunerView: View {
 
     private var optionsMenu: some View {
         Menu {
-            Button {
-                vm.toggleForceMono()
-            } label: {
-                Label(loc.t("opt_force_mono"), systemImage: vm.snap.isForcedMono ? "checkmark.circle.fill" : "circle")
+            if isWfmMode {
+                Button {
+                    vm.toggleForceMono()
+                } label: {
+                    Label(loc.t("opt_force_mono"), systemImage: vm.snap.isForcedMono ? "checkmark.circle.fill" : "circle")
+                }
             }
             Button {
                 vm.toggleAutoSquelch()
@@ -620,7 +638,7 @@ struct TunerView: View {
     }
 
     private var optionsShort: String {
-        if vm.snap.isForcedMono { return loc.t("opt_mono_short") }
+        if isWfmMode && vm.snap.isForcedMono { return loc.t("opt_mono_short") }
         if vm.snap.autoSquelch { return loc.t("opt_squelch_short") }
         return loc.t("opt_default_short")
     }

@@ -57,6 +57,11 @@ enum LaunchConfig {
         }
     }
 
+    static var openSettings: Bool {
+        guard let v = value("-ui-settings")?.lowercased() else { return false }
+        return v != "0" && v != "false"
+    }
+
     static var autoIq: Bool {
         let v = value("-ui-iq-auto")?.lowercased() ?? ""
         return v == "1" || v == "true" || v == "iq"

@@ -73,6 +73,23 @@
 
 ---
 
+## DSP 内存 IQ：TEF I2S → STM32 USB UAC → TEFDeck Iq40k
+
+当 ESP32 板的 TEF I2S 输入不可用时，可用 STM32 USB-UAC 桥把 TEF6686 的 DSP 内存 IQ 作为 48 kHz 立体声 USB 麦克风输入，直接驱动 TEFDeck 的 **Iq40k** 瀑布：
+
+1. **连接 STM32 板 USB**（CDC 串口做控制 + 复合 UAC 麦克风，例如 `麦克风 (2- TEF668X Audio)`）。输入设备名含 `TEF` / `UAC` 时 TEFDeck 自动归类为 **USB UAC**。
+2. **切到非 WFM 模式**（例如 `@BAND,SW`、`@MODE,am`、`@TUNE,15000000`，再发 `@SIG,iq,mem`）。固件回显 `@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1` 后会被解析进 `RadioState` 并**自动切到 40 kHz IQ（Iq40k）**，无需发送 `@IQ`。
+3. **选择 UAC 输入并点击「开始采集」**。工具栏会显示 **USB UAC · IQ（DSP 内存 I2S）** 与 `draft=1` 提示；48 kHz 采样率下复数频谱/瀑布显示 **±24 kHz** 轴，L=I / R=Q（若接线相反可勾选 **交换 I/Q**）。
+4. **DC 去除默认关闭**，避免把强台 AM 的近直流载波（实测约 -70 Hz）当 0 Hz 尖峰切除；需要时再勾选 `DC` 才会扣除窗口均值（仅 0 Hz）。
+
+**限制与说明**
+- UAC 流为 48 kHz、16-bit 立体声 I/Q；TEF 音频出口会把 ~40.625 / 42.1875 kHz 环样本在内部重采样到 48 kHz，因此 ±24 kHz 轴是 48 kHz UAC 采样率对应的范围，不是原始 TEF 环采样率。
+- ×256 饱和增益只在 `mem` 模式下生效，正常 AM/FM 音频不变。
+- `draft=1` 表示固件的内存 IQ 通路仍是草稿；WFM/FM 不支持 `mem` IQ（请用 AM/SW 等窄带模式）。
+- 目前 ESP32 板的 TEF I2S 通路不可用（`i2s_read_count=0`、超时），该功能请使用 STM32 UAC 桥。
+
+---
+
 ## 安装下载与内置更新
 
 - **预编译安装包**：前往 [GitHub Releases](https://github.com/wwek/tef-deck/releases) 下载 **macOS（arm64）**、**Windows（x64）**、**Linux（x86_64）** 与 **Android 7.0+（`arm64-v8a` APK）** 及 `SHA256SUMS.txt` 校验文件。

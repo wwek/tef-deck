@@ -371,13 +371,20 @@ private:
     // 40 kHz Complex IQ SDR & Dual-Plane Data Plane UI state.
     bool data_plane_modal_open_requested_ = false;
     engine::SignalMode signal_mode_ = engine::SignalMode::Audio;
+    // 统一 IQ 源偏好：记录用户上次在 IQ 区域选中的来源（默认 USB UAC 内存 I2S）
+    engine::IqSourceKind preferred_iq_source_ = engine::IqSourceKind::UsbUacMem;
+    // Independent DSP Ring IQ (@IQ,read snapshot / @IQ,stream) source state.
+    bool dsp_ring_iq_view_ = false;
+    int dsp_ring_iq_mode_index_ = 0; // 0=@IQ,read, 1=@IQ,stream
+    int dsp_ring_iq_pairs_ = 128;
+    int dsp_ring_iq_blocks_ = 8;
     std::string dismissed_hint_key_;
     bool iq_sdr_enabled_ = false;
     int iq_sdr_mode_index_ = 0; // 0=USB, 1=LSB, 2=CW, 3=AM, 4=SAM
     float iq_sdr_offset_hz_ = 0.0f;
     int iq_sdr_bw_hz_ = 2800;
     bool iq_sdr_swap_ = false;
-    bool iq_sdr_dc_remove_ = true;
+    bool iq_sdr_dc_remove_ = false;
 
     std::deque<float> signal_history_;
     std::deque<float> audio_history_;

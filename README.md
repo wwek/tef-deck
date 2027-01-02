@@ -73,6 +73,23 @@
 
 ---
 
+## DSP Memory IQ over TEF I2S → STM32 USB UAC (Iq40k)
+
+For TEF6686 boards where the ESP32 TEF I2S input is unavailable, a STM32 USB-UAC bridge can expose the tuner's DSP memory IQ as a 48 kHz stereo USB microphone and feed TEF Deck's **Iq40k** waterfall directly:
+
+1. **Connect the STM32 board** over USB (CDC serial for control + composite UAC microphone such as `麦克风 (2- TEF668X Audio)`). TEF Deck classifies any input name containing `TEF` / `UAC` as **USB UAC**.
+2. **Tune a non-WFM mode** (for example `@BAND,SW`, `@MODE,am`, `@TUNE,15000000`, then `@SIG,iq,mem`). The firmware echo `@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1` is parsed into `RadioState` and **auto-routes to 40 kHz IQ** — no `@IQ` command is required.
+3. **Select the UAC input and Start Audio.** The toolbar shows **USB UAC · IQ (DSP Memory I2S)** with a `draft=1` hint; the complex spectrum/waterfall spans **±24 kHz at 48 kHz** with L=I / R=Q (use **Swap I/Q** if your wiring reverses the channels).
+4. **DC removal is OFF by default** so strong near-DC AM carriers (measured around -70 Hz) remain visible. The `DC` checkbox only notches the 0 Hz mean spike if needed.
+
+**Limits / notes**
+- The UAC stream is 48 kHz, 16-bit stereo (I/Q). The TEF audio path internally resamples the ~40.625 / 42.1875 kHz ring samples to 48 kHz, so the ±24 kHz axis is the 48 kHz UAC rate, not the raw TEF ring rate.
+- ×256 saturation gain applies **only in `mem` mode**; normal AM/FM audio is unchanged.
+- `draft=1` indicates the firmware's memory-IQ path is still provisional; WFM/FM does not support `mem` IQ (use AM / SW / other narrow modes).
+- The ESP32 TEF-I2S path is currently not usable for this feature (`i2s_read_count=0`, timeouts); use the STM32 UAC bridge.
+
+---
+
 ## Installation & Updates
 
 - **Prebuilt Binaries**: Download packages for **macOS (arm64)**, **Windows (x64)**, **Linux (x86_64)**, and **Android 7.0+ (`arm64-v8a` APK)** plus `SHA256SUMS.txt` from [GitHub Releases](https://github.com/wwek/tef-deck/releases).

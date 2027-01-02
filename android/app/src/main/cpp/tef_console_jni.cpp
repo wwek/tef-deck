@@ -1234,6 +1234,7 @@ Java_cn_tefconsole_app_NativeBridge_nativeSnapshotJson(JNIEnv* env, jobject, jlo
     root["cap_has_i2s"] = tefconsole::protocol::triStateName(state.cap_has_i2s);
     root["cap_fmsi"] = state.cap_fmsi;
     root["sig_format"] = tefconsole::protocol::signalFormatName(state.sig_format);
+    root["sig_tap"] = state.sig_tap;
     std::string tcp_host;
     if (state.transport_kind == tefconsole::engine::TransportKind::XdrTcp &&
         !state.endpoint_label.empty()) {

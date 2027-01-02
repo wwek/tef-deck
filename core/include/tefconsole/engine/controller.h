@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tefconsole/dsp/dsp_ring_iq.h"
 #include "tefconsole/io/transport.h"
 #include "tefconsole/protocol/protocol.h"
 #include "tefconsole/protocol/rds.h"
@@ -223,6 +224,7 @@ struct RadioState {
 
     // Active baseband signal format echoed by @SIG.
     protocol::SignalFormat sig_format = protocol::SignalFormat::Unknown;
+    std::string sig_tap; // @SIG 采样点（如 i2s_mem，非 IQ 模式时清空）
     int sig_fs_hz = 0;
     int sig_center_hz = 0;
     int sig_bw_hz = 0;
@@ -364,6 +366,12 @@ public:
     bool enterSigDisc(protocol::DiscProfile profile);
     bool enterSigIf(std::optional<int> bw_khz = std::nullopt);
     bool enterSigIq(const std::string& submode, std::optional<int> bw_khz = std::nullopt);
+    // DSP Ring IQ direct-read (ESP32 @IQ,read / @IQ,stream / @IQ,stop).
+    bool requestExtIqRead(std::optional<int> pairs = std::nullopt);
+    bool requestExtIqStream(std::optional<int> blocks = std::nullopt);
+    bool requestExtIqStop();
+    std::vector<dsp::DspRingIqBlock> takeDspRingIqBlocks();
+    dsp::DspRingIqStatus dspRingIqStatus() const;
     bool requestCapabilities();
     bool requestInfo();
     bool requestDiag();
@@ -409,6 +417,7 @@ private:
     mutable std::mutex mutex_;
     RadioState state_;
     protocol::RdsDecoder rds_decoder_;
+    dsp::DspRingIqAssembler iq_assembler_;
     std::vector<LogEntry> logs_;
     EventCallback callback_;
     std::string last_error_;

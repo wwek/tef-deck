@@ -714,6 +714,33 @@ std::string commandExtSigIq(const std::string& submode, std::optional<int> bw_kh
     return line;
 }
 
+std::string commandExtIqRead(std::optional<int> pairs)
+{
+    if (!pairs.has_value()) {
+        return "@IQ,read";
+    }
+    if (*pairs < 1 || *pairs > 128) {
+        return {};
+    }
+    return "@IQ,read," + std::to_string(*pairs);
+}
+
+std::string commandExtIqStream(std::optional<int> blocks)
+{
+    if (!blocks.has_value()) {
+        return "@IQ,stream";
+    }
+    if (*blocks < 1 || *blocks > 64) {
+        return {};
+    }
+    return "@IQ,stream," + std::to_string(*blocks);
+}
+
+std::string commandExtIqStop()
+{
+    return "@IQ,stop";
+}
+
 std::string commandExtBand(Band band)
 {
     return std::string("@BAND,") + bandName(band);
@@ -1045,6 +1072,8 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
             } else if (key == "fmt") {
                 const SignalFormat sf = parseSignalFormat(val);
                 if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+            } else if (key == "tap") {
+                ev.sig_tap = val;
             } else if (key == "draft") {
                 int v = 0;
                 if (parseInt(val, &v)) ev.flag2 = (v != 0);
@@ -1268,6 +1297,9 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                 if (key == "fmt") {
                     const SignalFormat sf = parseSignalFormat(val);
                     if (sf != SignalFormat::Unknown) ev.signal_format = sf;
+                } else if (key == "tap") {
+                    // 按固件回显值保存 @SIG 采样点（如 tap=i2s_mem）
+                    ev.sig_tap = val;
                 } else {
                     int v = 0;
                     if (!parseInt(val, &v)) continue;
@@ -1285,7 +1317,139 @@ std::vector<WireEvent> parseExtLine(const std::string& line)
                     }
                 }
             }
+            // 向后兼容兜底：老固件回显 @SIG,iq,mem 但未携带 tap= 时自动推断为 i2s_mem
+            if (kind == "iq" && ev.signal_format == SignalFormat::ComplexIq &&
+                ev.sig_tap.empty()) {
+                std::string sub_lower = ev.text2;
+                for (char& ch : sub_lower) {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                if (sub_lower == "mem") {
+                    ev.sig_tap = "i2s_mem";
+                }
+            }
         }
+        events.push_back(std::move(ev));
+        return events;
+    }
+    if (cmd == "@IQ") {
+        if (tokens.size() < 2) {
+            ev.type = WireEvent::Type::Raw;
+            ev.text = clampText(line, kMaxExtText);
+            events.push_back(std::move(ev));
+            return events;
+        }
+        const std::string& sub = tokens[1];
+        if (sub == "meta") {
+            bool have_seq = false;
+            for (size_t i = 2; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+                const size_t eq = tokens[i].find('=');
+                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                    continue;
+                }
+                const std::string key = tokens[i].substr(0, eq);
+                const std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
+                ev.fields.emplace_back(key, val);
+                uint32_t u = 0;
+                int v = 0;
+                if (key == "seq") {
+                    if (parseUint(val, &u)) {
+                        ev.iq_seq = u;
+                        have_seq = true;
+                    }
+                } else if (key == "tap") {
+                    ev.iq_tap = val;
+                } else if (key == "mode") {
+                    ev.iq_mode = val;
+                    ev.iq_stream = (val == "stream");
+                } else if (key == "block") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_block = v;
+                } else if (key == "blocks") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_blocks = v;
+                } else if (key == "t_ms") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_t_ms = v;
+                } else if (key == "pairs") {
+                    if (parseInt(val, &v) && v > 0) ev.iq_pairs = v;
+                } else if (key == "fs") {
+                    if (parseInt(val, &v) && v > 0) ev.iq_fs_hz = v;
+                } else if (key == "center") {
+                    if (parseInt(val, &v)) ev.iq_center_hz = v;
+                } else if (key == "inverted") {
+                    if (parseInt(val, &v)) ev.iq_inverted = (v != 0);
+                }
+            }
+            if (!have_seq) {
+                ev.type = WireEvent::Type::Raw;
+                ev.fields.clear();
+                ev.text = clampText(line, kMaxExtText);
+                events.push_back(std::move(ev));
+                return events;
+            }
+            ev.type = WireEvent::Type::ExtIqMeta;
+            events.push_back(std::move(ev));
+            return events;
+        }
+        if (sub == "data") {
+            uint32_t seq = 0;
+            int chunk = -1;
+            if (tokens.size() >= 5 && parseUint(tokens[2], &seq) &&
+                parseInt(tokens[3], &chunk) && chunk >= 0) {
+                ev.type = WireEvent::Type::ExtIqData;
+                ev.iq_seq = seq;
+                ev.iq_chunk = chunk;
+                ev.iq_hex = clampText(tokens[4], 512U);
+                events.push_back(std::move(ev));
+                return events;
+            }
+            ev.type = WireEvent::Type::Raw;
+            ev.text = clampText(line, kMaxExtText);
+            events.push_back(std::move(ev));
+            return events;
+        }
+        if (sub == "END") {
+            uint32_t seq = 0;
+            if (tokens.size() >= 3 && parseUint(tokens[2], &seq)) {
+                ev.type = WireEvent::Type::ExtIqEnd;
+                ev.iq_seq = seq;
+                events.push_back(std::move(ev));
+                return events;
+            }
+            ev.type = WireEvent::Type::Raw;
+            ev.text = clampText(line, kMaxExtText);
+            events.push_back(std::move(ev));
+            return events;
+        }
+        if (sub == "stream" && tokens.size() >= 3 && tokens[2] == "end") {
+            ev.type = WireEvent::Type::ExtIqStreamEnd;
+            for (size_t i = 3; i < tokens.size() && ev.fields.size() < kMaxExtFields; ++i) {
+                const size_t eq = tokens[i].find('=');
+                if (eq == std::string::npos || eq == 0 || eq > kMaxFieldKey) {
+                    continue;
+                }
+                const std::string key = tokens[i].substr(0, eq);
+                const std::string val = clampText(tokens[i].substr(eq + 1), kMaxFieldValue);
+                ev.fields.emplace_back(key, val);
+                int v = 0;
+                if (key == "ok") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_ok = v;
+                } else if (key == "failed") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_failed = v;
+                } else if (key == "elapsed_ms") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_elapsed_ms = v;
+                } else if (key == "blocks") {
+                    if (parseInt(val, &v) && v >= 0) ev.iq_blocks = v;
+                } else if (key == "avg_block_ms") {
+                    double d = 0.0;
+                    if (parseDouble(val, &d) && d >= 0.0) ev.iq_avg_block_ms = d;
+                }
+            }
+            events.push_back(std::move(ev));
+            return events;
+        }
+        // Command echoes (@IQ,read/N, @IQ,stream/N, @IQ,stop) and retired @IQ
+        // audio-path syntax stay Raw for forward compatibility.
+        ev.type = WireEvent::Type::Raw;
+        ev.text = clampText(line, kMaxExtText);
         events.push_back(std::move(ev));
         return events;
     }

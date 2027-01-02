@@ -144,15 +144,28 @@ Connecting ──(TCP 建连并测得 RTT)──► Authenticating (WaitSalt →
 | `@MODE,<demod>` | TX / RX | `wfm`、`am`、`usb`、`lsb`、`cw`、`rtty`、`psk`、`sam`、`nfm` | ❌ | ❌ | ✅ | 纯解调切换（`@MODE,iq` / `@MODE,disc` 已废弃并按 `Raw` 拒绝）。 |
 | `@TUNE,<freq_hz>` | TX / RX | 全范围 1 Hz 直调（AM `5k..32.766M`、FM/VHF/UHF `46..327.1M`、AIR `108..327.1M`） | ❌ | ❌ | ✅ | 额定段无角标；扩展段显示微妙的 `EXT` 徽章。若 `@SIG` 激活则客户端先发 `@SIG,off`。 |
 | `@BW,<hz>` | TX / RX | 按 Hz 直接设置中频带宽（`0`=自动） | ❌ | ❌ | ✅ | 桌面与 Android JNI 统一通过 `setBandwidthSmart()` 发送。 |
-| `@SIG,<kind>[,...]` | TX / RX | `off` \| `disc,<profile>` \| `if[,<bw_khz>]` \| `iq,<zero_if\|offset6\|offset8\|offset12>[,<bw_khz>]` | ❌ | ❌ | ✅ | 唯一基带通路入口（`@IQ`/`@DISC`/`@FILTER` 已废弃）；回显使用 `fmt=`/`fs=`/`center=`/`bw=`/`draft=`。 |
+| `@SIG,<kind>[,...]` | TX / RX | `off` \| `disc,<profile>` \| `if[,<bw_khz>]` \| `iq,<mem\|zero_if\|offset6\|offset8\|offset12>[,<bw_khz>]` | ❌ | ❌ | ✅ | 唯一音频/I2S 基带输出路由入口（旧版音频路由 `@IQ`/`@DISC`/`@FILTER` 已废弃）；回显使用 `tap=`/`fmt=`/`fs=`/`center=`/`bw=`/`draft=`。STM32 DSP 内存 IQ 经 TEF I2S → USB UAC 示例：`@SIG,iq,mem,tap=i2s_mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1`（自动路由到主机 Iq40k；老固件省略 `tap=` 时客户端默认兜底推断为 `tap=i2s_mem`）。 |
+| `@IQ,<op>[,...]` | TX / RX | TX：`read[,<pairs>]` \| `stream[,<blocks>]` \| `stop`；RX：`meta,seq=...,tap=dsp_ring,...` / `data,<seq>,<chunk>,<hex>` / `END,<seq>` / `stream,end,ok=...,failed=...,elapsed_ms=...,avg_block_ms=...,blocks=...` | ❌ | ❌ | ✅ | 控制面带内 DSP Ring IQ 直读（`tap=dsp_ring`，每块最多 128 对 I/Q，块间带时间 gap）；免 I2S / USB UAC 音频口，需在非 WFM 且 `@SIG,off` 状态下使用。 |
 | `@DIAG` | TX / RX | 可选 `LOCAL_ADMIN` 诊断快照 | ❌ | ❌ | ✅ | 替代已废弃的 `V?`/`VQ`；XDR TCP 下自动禁用。 |
 | `@SYS,<domain>,<op>[,...]` | TX | 可选 `LOCAL_ADMIN` 本地管理 | ❌ | ❌ | ✅ | `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `pwd` / `psk` / `secret` 与 `@SYS,wifi,sta,` 密码在日志中强脱敏。 |
 | `@OPT,<key>[,<val>]` | TX / RX | 统一可选运行参数（不落 NVS）：`step,<hz>` \| `mute_tune,<0\|1>` \| `ssb_agc,<slow\|fast>` \| `sam_side,<both\|usb\|lsb>` \| `polar,<0\|1\|mono>` \| `fmsi[,<0\|1>]` \| `decoder,<off\|cw\|rtty\|psk>[,<rtty_mode>,<rev>,<pitch>]`；异步推送 `@OPT,decoder_text,<mode>,<text>`（键名大小写不敏感，剥离控制字符） | ❌ | ❌ | ✅ | 替代已废弃的 `@STEP`/`@MUTE_TUNE`/`@SSB_AGC`/`@SAM_SIDE`/`@POLAR`/`@FMSI`/`@DECODER`/`@DEC`；`@OPT,step` 仅发送硬件支持的细步进（`0`/`10`/`100`/`1000`/`8330`/`8333` Hz）。 |
 | `@ERR,<code>[,<detail>]` | RX | 扩展错误响应（12 标准码 + 可选详情） | ❌ | ❌ | ✅ | 写入 `last_error_code` / `last_error_detail`；探测期收到 `@ERR,unknown` 立即降级 `Standard XDR`。 |
 
+#### 2.6.1 `@SIG`（`tap=i2s_mem`）与 `@IQ`（`tap=dsp_ring`）职责边界、共存关系与选型
+
+两者在 Layer B `@` 命名空间中共存，分别承担数据面带外连续流与控制面带内直读职责：
+
+| 对比维度 | `@SIG`（`tap=i2s_mem`） | `@IQ`（`tap=dsp_ring`） |
+| :--- | :--- | :--- |
+| **职责定位** | 音频 / I2S 输出路由（带外连续流） | 控制面带内直读（快照 / 间歇块流） |
+| **传输通路** | TEF I2S → STM32/桥接 → USB UAC 48 kHz 立体声（L=I、R=Q） | 现有 XDR 串口 / TCP 文本控制链路（`@IQ,meta` / `data` / `END`） |
+| **连续性与场景** | 连续 ±24 kHz 频谱与瀑布图、实时监听、软件正交解调（USB/LSB/CW/AM/SAM）与录音 | 128 对/块的间歇采样，块间存在时间 gap（以深色瀑布空行显示）；免音频口快速频谱观察 |
+| **`tap=` 语义与兼容** | 标准回显示例：`@SIG,iq,mem,tap=i2s_mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1`。当老固件回显 `@SIG,iq,mem` 但省略 `tap=` 时，客户端自动兜底推断 `tap=i2s_mem`；后续 `@INFO` 不会清空已解析的 `sig_tap`，仅在切出 IQ（如 `@SIG,off` / `@MODE`）或重连复位时清理。 | `@IQ,meta` 显式上报 `tap=dsp_ring`。要求处于非 WFM 解调且 `@SIG,off`（同一调谐器上与活跃 `@SIG` I2S 路由互斥）。 |
+| **选型建议** | 硬件具备 I2S / USB UAC 音频桥接且需要连续瀑布、实时监听或软件解调时，优先选 `@SIG`（`tap=i2s_mem`），且无需再发 `@IQ`。 | 硬件仅有串口 / TCP 控制口（无音频桥接）且只需免音频口频谱快照或间歇瀑布观察时，选择 `@IQ`（`tap=dsp_ring`）。 |
+
 ### 2.7 已废弃的 Layer C 指令
 
-29 个裸双字母管理命令构造器（`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`）、幽灵单字母指令（`E`, `L`, `N`, `O`, `V?`, `VQ`）、以及旧版 `@IQ` / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` 均已从 `core/` 移除且零别名。日志脱敏规则仍防御性保留 `NP,` 与 `WF,` 拦截，并与 `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `@SYS,wifi,sta,` 等脱敏策略协同生效。
+29 个裸双字母管理命令构造器（`VI`, `AI`, `AD`, `AS`, `TI`, `TS`, `PI`, `PR`, `SI`, `SR`, `WI`, `WE`, `WM`, `WF`, `WC`, `BI`, `BE`, `OI`, `NI`, `NE`, `NP`, `NT`, `OE`, `OH`, `OP`, `OT`, `RI`, `RE`, `RP`）、幽灵单字母指令（`E`, `L`, `N`, `O`, `V?`, `VQ`）、以及旧版音频通路 `@IQ` 路由 / `@DISC` / `@FILTER` / `@MODE,iq|disc` / `@STEP` / `@MUTE_TUNE` / `@SSB_AGC` / `@SAM_SIDE` / `@POLAR` / `@FMSI` / `@DECODER` / `@DEC` 均已从 `core/` 移除且零别名（现代 `@IQ,read|stream|stop` 专用于控制面 DSP Ring 直读，见 §2.6.1）。日志脱敏规则仍防御性保留 `NP,` 与 `WF,` 拦截，并与 `@SYS,tcp,pass,` / `@SYS,tcp,password,` / `@SYS,wifi,sta,` 等脱敏策略协同生效。
 
 ---
 

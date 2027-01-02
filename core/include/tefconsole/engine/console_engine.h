@@ -4,6 +4,7 @@
 #include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/dsp_ring_iq.h"
 #include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/controller.h"
@@ -39,6 +40,9 @@ public:
     const audio::NetAudioReceiver& netAudio() const { return net_audio_; }
     dsp::SpectrumAnalyzer& spectrum() { return spectrum_; }
     const dsp::SpectrumAnalyzer& spectrum() const { return spectrum_; }
+    dsp::DspRingIqSpectrum& dspRingIqSpectrum() { return dsp_ring_iq_spectrum_; }
+    const dsp::DspRingIqSpectrum& dspRingIqSpectrum() const { return dsp_ring_iq_spectrum_; }
+    dsp::DspRingIqStatus dspRingIqStatus() const { return radio_.dspRingIqStatus(); }
     dsp::IqDemodulator& iqDemodulator() { return iq_demod_; }
     const dsp::IqDemodulator& iqDemodulator() const { return iq_demod_; }
     decode::DecoderEngine& decoders() { return decoders_; }
@@ -82,6 +86,7 @@ private:
     audio::NetAudioReceiver net_audio_;
     bool audio_monitor_only_ = false;
     dsp::SpectrumAnalyzer spectrum_;
+    dsp::DspRingIqSpectrum dsp_ring_iq_spectrum_;
     dsp::IqDemodulator iq_demod_;
     decode::DecoderEngine decoders_;
     audio::WavRecorder recorder_;

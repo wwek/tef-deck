@@ -26,7 +26,7 @@ struct IqDemodConfig {
     double bandwidth_hz = 2800.0;  // Audio/IF filter width in Hz [200, 12000]
     double cw_bfo_hz = 700.0;      // CW pitch offset in Hz [300, 1200]
     bool swap_iq = false;          // Swap Left/Right (I/Q) channels
-    bool dc_remove = true;         // Remove complex DC spike at 0 Hz
+    bool dc_remove = false;        // Optional complex DC/0 Hz blocker (default off; keeps near-DC memory IQ carriers)
     double sample_rate = 48000.0;  // Complex I/Q sample rate
 };
 

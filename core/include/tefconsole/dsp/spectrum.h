@@ -29,6 +29,12 @@ struct SpectrumSnapshot {
     float peak_freq_hz = 0.0f;
     float auto_min_db = -100.0f;
     float auto_max_db = -20.0f;
+    // DSP Ring IQ block source metadata (false for audio/40 kHz IQ paths).
+    bool dsp_ring_iq = false;
+    double center_hz = 0.0;
+    bool inverted = false;
+    // One flag per waterfall row (oldest first): 1 = inter-block gap row.
+    std::vector<uint8_t> waterfall_gap_flags;
 };
 
 struct OscilloscopeSnapshot {
@@ -97,9 +103,11 @@ public:
     void setSampleRate(float sample_rate);
     void process(const float* mono, size_t count);
     // Process interleaved stereo IQ (Left=I, Right=Q) with complex FFT + Hann window + FFTShift
-    // spanning +/-20 kHz (40 kHz total bandwidth at 48 kHz sample rate).
+    // spanning +/-Fs/2 (e.g. +/-24 kHz at 48 kHz sample rate).
+    // dc_remove subtracts the window mean (0 Hz bin); off by default so near-DC
+    // DSP memory IQ carriers remain visible in the waterfall.
     void processComplexIq(const float* stereo_interleaved, size_t frames,
-                          bool swap_iq = false, bool dc_remove = true);
+                          bool swap_iq = false, bool dc_remove = false);
     // Feed demodulated mono audio into the oscilloscope ring buffer without running
     // mono FFT (used in 40 kHz IQ mode where FFT runs on complex IQ samples).
     void pushOscilloscopeAudio(const float* mono, size_t count);

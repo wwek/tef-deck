@@ -2060,7 +2060,7 @@ class MainActivity : ComponentActivity() {
                 val iqOffsetHz = iqSdr?.optDouble("offset_hz", 0.0) ?: 0.0
                 val iqBwHz = iqSdr?.optDouble("bandwidth_hz", 2800.0) ?: 2800.0
                 val iqSwap = iqSdr?.optBoolean("swap_iq", false) == true
-                val iqDc = iqSdr?.optBoolean("dc_remove", true) != false
+                val iqDc = iqSdr?.optBoolean("dc_remove", false) == true
 
                 Spacer(Modifier.height(8.dp))
                 // 3-tier Signal Morphology selector (Audio / 40 kHz IQ / Disc-IF).

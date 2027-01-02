@@ -33,7 +33,7 @@ enum class DataPlane : int {
 // Three signal morphologies carried over the data plane.
 enum class SignalMode : int {
     Audio = 0,  // Standard demodulated audio (FM/AM/external SSB line-in)
-    Iq40k = 1,  // 40 kHz complex I/Q stream (+/-20 kHz waterfall + software demod)
+    Iq40k = 1,  // 48 kHz complex I/Q stream (+/-24 kHz waterfall + software demod; 40 kHz nominal mode)
     DiscIf = 2, // Discriminator / 12 kHz IF unfiltered passthrough (wideband + raw WAV for Dream)
 };
 
@@ -127,10 +127,41 @@ uint16_t companionRtpPort(const RadioState& cap_state, uint16_t fallback = 5004)
 
 // Classify an active local audio capture input deterministically.
 // Returns DataPlane::None for empty monitor-only placeholders ("Network Audio"),
-// never promotes generic USB devices to UsbUac when firmware reports i2s=0,
-// and requires explicit TEF/UAC/ESP32/FMDX markers (or i2s=1 + "usb").
+// always maps explicit TEF/UAC/ESP32/FMDX device names to UsbUac (even when
+// firmware reports i2s=0/unknown, e.g. STM32 TEF I2S -> USB UAC bridge), never
+// promotes generic USB devices when i2s=0, and honors i2s=1 + "usb".
 DataPlane classifyLocalInputDataPlane(const std::string& active_input_name,
                                       protocol::TriState cap_has_i2s);
+
+// 统一 IQ 源类型：用于频谱页在非 IQ / USB UAC 内存 I2S IQ / XDR 串口 DSP Ring IQ 间切换与判定。
+enum class IqSourceKind : int {
+    None = 0,       // 非 IQ 视图（标准音频或 Disc / IF）
+    UsbUacMem = 1,  // USB UAC · DSP Memory I2S (tap=i2s_mem，48 kHz 连续流)
+    XdrDspRing = 2, // XDR · DSP Ring (tap=dsp_ring，控制面快照/间歇流)
+};
+
+const char* iqSourceKindKey(IqSourceKind kind);
+
+// 根据当前信号形态与 DSP Ring 视图开关判定激活的 IQ 源（XDR DSP Ring 优先于音频态）。
+IqSourceKind resolveActiveIqSource(SignalMode signal_mode, bool dsp_ring_iq_view);
+
+// 判断是否为 TEF DSP 内存 IQ（经 TEF I2S -> STM32 -> USB UAC 48 kHz 立体声流，tap=i2s_mem）。
+bool isDspMemoryIqFormat(protocol::SignalFormat sig_format, const std::string& iq_mode,
+                         const std::string& sig_tap = {});
+
+// 解析当前有效的 @SIG 采样点名称：显式 sig_tap 优先；若为 @SIG,iq,mem 且未携带 tap= 则兜底返回 "i2s_mem"。
+std::string resolveEffectiveSigTap(protocol::RawMode raw_mode,
+                                   protocol::SignalFormat sig_format,
+                                   const std::string& iq_mode,
+                                   const std::string& sig_tap);
+
+// 判断当前连接的固件会话是否支持一键下发 @SIG,iq,mem（需已连接、非访客、Extended 且支持 mem 模式）。
+bool canRequestDspMemoryIq(const RadioState& state);
+
+// Data-plane slot label shown in the toolbar / status pill, e.g.
+// "USB UAC · IQ (DSP Memory I2S)" when a TEF DSP memory IQ stream is active.
+std::string formatDataPlaneSlotLabel(DataPlane plane, SignalMode mode,
+                                     bool dsp_memory_iq, bool chinese);
 
 // Format an active raw baseband signal label dynamically from firmware state
 // (e.g. "IF 17 kHz", "IQ 40 kHz", "Disc 28 kHz", or "Disc / IF" when unspecified).

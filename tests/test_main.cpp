@@ -4,6 +4,7 @@
 #include "tefconsole/audio/net_audio_receiver.h"
 #include "tefconsole/audio/recorder.h"
 #include "tefconsole/decode/decoder.h"
+#include "tefconsole/dsp/dsp_ring_iq.h"
 #include "tefconsole/dsp/iq_demodulator.h"
 #include "tefconsole/dsp/spectrum.h"
 #include "tefconsole/engine/callsign_lookup.h"
@@ -188,6 +189,179 @@ private:
     size_t rx_pos_ = 0;
     std::string tx_;
 };
+
+std::string iqHexByte(uint8_t b)
+{
+    static const char* const kHex = "0123456789abcdef";
+    std::string out;
+    out.push_back(kHex[(b >> 4) & 0x0F]);
+    out.push_back(kHex[b & 0x0F]);
+    return out;
+}
+
+std::string makeIqChunkHex(int base_index, int pairs)
+{
+    std::string out;
+    for (int p = 0; p < pairs; ++p) {
+        const int16_t i = static_cast<int16_t>(base_index + p);
+        const int16_t q = static_cast<int16_t>(-(base_index + p) - 100);
+        const uint16_t ui = static_cast<uint16_t>(i);
+        const uint16_t uq = static_cast<uint16_t>(q);
+        out += iqHexByte(static_cast<uint8_t>(ui & 0xFF));
+        out += iqHexByte(static_cast<uint8_t>((ui >> 8) & 0xFF));
+        out += iqHexByte(static_cast<uint8_t>(uq & 0xFF));
+        out += iqHexByte(static_cast<uint8_t>((uq >> 8) & 0xFF));
+    }
+    return out;
+}
+
+std::string makeIqMetaLine(uint32_t seq, bool stream, int block, int blocks, int t_ms,
+                           int pairs, int fs, int center, bool inverted)
+{
+    std::string line = "@IQ,meta,seq=" + std::to_string(seq) + ",tap=dsp_ring,mode=";
+    line += stream ? "stream" : "snapshot";
+    if (stream) {
+        line += ",block=" + std::to_string(block) + ",blocks=" + std::to_string(blocks) +
+                ",t_ms=" + std::to_string(t_ms);
+    }
+    line += ",pairs=" + std::to_string(pairs) + ",fs=" + std::to_string(fs) +
+            ",center=" + std::to_string(center) +
+            ",inverted=" + (inverted ? "1" : "0");
+    return line;
+}
+
+void appendSyntheticIqBlockLines(std::vector<std::string>* lines, uint32_t seq, bool stream,
+                                 int block, int blocks, int t_ms, int pairs, int fs,
+                                 int center, bool inverted, int skip_chunk = -1,
+                                 bool reverse_chunks = false, int short_pairs = -1)
+{
+    lines->push_back(makeIqMetaLine(seq, stream, block, blocks, t_ms, pairs, fs, center,
+                                    inverted));
+    const int chunk_count = (pairs + dsp::kDspRingIqPairsPerChunk - 1) /
+                            dsp::kDspRingIqPairsPerChunk;
+    for (int n = 0; n < chunk_count; ++n) {
+        const int ci = reverse_chunks ? (chunk_count - 1 - n) : n;
+        if (ci == skip_chunk) continue;
+        const int base = ci * dsp::kDspRingIqPairsPerChunk;
+        int pc = std::min(dsp::kDspRingIqPairsPerChunk, pairs - base);
+        if (ci == 0 && short_pairs >= 0) pc = std::min(pc, short_pairs);
+        lines->push_back("@IQ,data," + std::to_string(seq) + "," + std::to_string(ci) + "," +
+                         makeIqChunkHex(base, pc));
+    }
+    lines->push_back("@IQ,END," + std::to_string(seq));
+}
+
+bool feedDspRingIqLine(dsp::DspRingIqAssembler& assembler, const std::string& line,
+                       uint64_t now_ms)
+{
+    const auto events = protocol::parseLine(line);
+    bool handled = false;
+    for (const auto& ev : events) {
+        switch (ev.type) {
+        case protocol::WireEvent::Type::ExtIqMeta: {
+            dsp::DspRingIqMeta meta;
+            meta.seq = ev.iq_seq;
+            meta.tap = ev.iq_tap;
+            meta.mode = ev.iq_mode;
+            meta.stream = ev.iq_stream;
+            meta.block = ev.iq_block;
+            meta.blocks = ev.iq_blocks;
+            meta.t_ms = ev.iq_t_ms;
+            meta.pairs = ev.iq_pairs;
+            meta.fs_hz = ev.iq_fs_hz;
+            meta.center_hz = ev.iq_center_hz;
+            meta.inverted = ev.iq_inverted;
+            assembler.onMeta(meta, now_ms);
+            handled = true;
+            break;
+        }
+        case protocol::WireEvent::Type::ExtIqData:
+            assembler.onData(ev.iq_seq, ev.iq_chunk, ev.iq_hex, now_ms);
+            handled = true;
+            break;
+        case protocol::WireEvent::Type::ExtIqEnd:
+            assembler.onEnd(ev.iq_seq, now_ms);
+            handled = true;
+            break;
+        case protocol::WireEvent::Type::ExtIqStreamEnd: {
+            dsp::DspRingIqStreamSummary summary;
+            summary.valid = true;
+            summary.ok = ev.iq_ok;
+            summary.failed = ev.iq_failed;
+            summary.elapsed_ms = ev.iq_elapsed_ms;
+            summary.avg_block_ms = ev.iq_avg_block_ms;
+            summary.blocks = ev.iq_blocks;
+            assembler.onStreamEnd(summary, now_ms);
+            handled = true;
+            break;
+        }
+        case protocol::WireEvent::Type::ExtError:
+            if (assembler.requestPending()) {
+                assembler.onError(ev.error, ev.text, now_ms);
+            }
+            handled = true;
+            break;
+        default:
+            break;
+        }
+    }
+    return handled;
+}
+
+bool readFixtureLines(const char* filename, std::vector<std::string>* lines)
+{
+    lines->clear();
+    std::string path = "tests/fixtures/";
+    path += filename;
+#ifdef TEF_DECK_SOURCE_DIR
+    path = std::string(TEF_DECK_SOURCE_DIR) + "/tests/fixtures/" + filename;
+#endif
+    std::ifstream in(path);
+    if (!in) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (!line.empty()) {
+            lines->push_back(line);
+        }
+    }
+    return !lines->empty();
+}
+
+dsp::DspRingIqBlock makeSyntheticIqBlock(uint32_t seq, bool stream, int block, int blocks,
+                                         int t_ms, int pairs, int fs, int center,
+                                         bool inverted)
+{
+    dsp::DspRingIqBlock block_data;
+    block_data.meta.seq = seq;
+    block_data.meta.tap = "dsp_ring";
+    block_data.meta.mode = stream ? "stream" : "snapshot";
+    block_data.meta.stream = stream;
+    block_data.meta.block = block;
+    block_data.meta.blocks = blocks;
+    block_data.meta.t_ms = t_ms;
+    block_data.meta.pairs = pairs;
+    block_data.meta.fs_hz = fs;
+    block_data.meta.center_hz = center;
+    block_data.meta.inverted = inverted;
+    block_data.expected_pairs = pairs;
+    block_data.expected_chunks = (pairs + dsp::kDspRingIqPairsPerChunk - 1) /
+                                 dsp::kDspRingIqPairsPerChunk;
+    block_data.chunks_received = block_data.expected_chunks;
+    block_data.complete = true;
+    for (int i = 0; i < pairs; ++i) {
+        const int16_t iv = static_cast<int16_t>(((i % 11) - 5) * 100);
+        const int16_t qv = static_cast<int16_t>(((i % 7) - 3) * 100);
+        block_data.raw.emplace_back(iv, qv);
+        block_data.iq.emplace_back(static_cast<float>(iv) / 32768.0f,
+                                   static_cast<float>(qv) / 32768.0f);
+    }
+    return block_data;
+}
 
 void testProtocolEncoding()
 {
@@ -510,6 +684,14 @@ void testProtocolParsing()
               ev[0].signal_format == SignalFormat::ComplexIq &&
               ev[0].text2 == "offset12" && ev[0].bw_khz == 17 &&
               ev[0].center_hz == 12000 && ev[0].flag2, "parse @SIG,iq,offset12,17");
+    // STM32 DSP memory IQ echo over USB UAC (48 kHz stereo complex IQ).
+    ev = parseLine("@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtSig &&
+              ev[0].raw_mode == RawMode::IQ &&
+              ev[0].signal_format == SignalFormat::ComplexIq &&
+              ev[0].text2 == "mem" && ev[0].sample_rate_hz == 48000 &&
+              ev[0].center_hz == 0 && ev[0].bw_hz == 40000 && ev[0].bw_khz == 40 &&
+              ev[0].flag2, "parse @SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
 
     // @INFO and @DIAG parsing.
     ev = parseLine("@INFO,band=SW,mode=usb,freq=14074000,bw=2700,sig=off,fmt=off,draft=0,stage=2");
@@ -577,6 +759,498 @@ void testProtocolParsing()
               sw_ctx.to_khz == 27000U &&
               lw_ctx.from_khz == 144U && lw_ctx.to_khz == 519U,
           "default scan ranges stay inside rated broadcast bands");
+}
+
+void testDspRingIqProtocolAndReassembly()
+{
+    using namespace protocol;
+    // Command builders.
+    check(commandExtIqRead() == "@IQ,read" && commandExtIqRead(128) == "@IQ,read,128" &&
+              commandExtIqRead(1) == "@IQ,read,1" && commandExtIqRead(0).empty() &&
+              commandExtIqRead(129).empty(),
+          "encode @IQ,read snapshot command with pairs bounds");
+    check(commandExtIqStream() == "@IQ,stream" &&
+              commandExtIqStream(8) == "@IQ,stream,8" &&
+              commandExtIqStream(64) == "@IQ,stream,64" &&
+              commandExtIqStream(0).empty() && commandExtIqStream(65).empty(),
+          "encode @IQ,stream command with blocks bounds");
+    check(commandExtIqStop() == "@IQ,stop", "encode @IQ,stop");
+
+    // Meta parsing: snapshot and stream fields.
+    auto ev = parseLine(
+        "@IQ,meta,seq=18,tap=dsp_ring,mode=snapshot,pairs=128,fs=42187,center=15000000,inverted=1");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqMeta && ev[0].iq_seq == 18 &&
+              ev[0].iq_tap == "dsp_ring" && ev[0].iq_mode == "snapshot" && !ev[0].iq_stream &&
+              ev[0].iq_pairs == 128 && ev[0].iq_fs_hz == 42187 &&
+              ev[0].iq_center_hz == 15000000 && ev[0].iq_inverted,
+          "parse @IQ,meta snapshot fields");
+    ev = parseLine(
+        "@IQ,meta,seq=31,tap=dsp_ring,mode=stream,block=1,blocks=16,t_ms=53,pairs=128,fs=40625,center=7050000,inverted=0");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqMeta && ev[0].iq_seq == 31 &&
+              ev[0].iq_stream && ev[0].iq_mode == "stream" && ev[0].iq_block == 1 &&
+              ev[0].iq_blocks == 16 && ev[0].iq_t_ms == 53 && ev[0].iq_pairs == 128 &&
+              ev[0].iq_fs_hz == 40625 && ev[0].iq_center_hz == 7050000 &&
+              !ev[0].iq_inverted,
+          "parse @IQ,meta stream fields");
+    ev = parseLine("@IQ,data,18,3,d9ff8900d9ff8500");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqData && ev[0].iq_seq == 18 &&
+              ev[0].iq_chunk == 3 && ev[0].iq_hex == "d9ff8900d9ff8500",
+          "parse @IQ,data chunk line");
+    ev = parseLine("@IQ,END,18");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqEnd && ev[0].iq_seq == 18,
+          "parse @IQ,END");
+    ev = parseLine("@IQ,stream,end,ok=16,failed=1,elapsed_ms=850,avg_block_ms=53.1,blocks=17");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqStreamEnd &&
+              ev[0].iq_ok == 16 && ev[0].iq_failed == 1 && ev[0].iq_elapsed_ms == 850 &&
+              std::fabs(ev[0].iq_avg_block_ms - 53.1) < 1e-6 && ev[0].iq_blocks == 17,
+          "parse @IQ,stream,end summary");
+    // Malformed / non-frame @IQ lines stay Raw / bounded without crashing.
+    ev = parseLine("@IQ,meta,tap=dsp_ring,mode=snapshot");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "reject @IQ,meta missing seq as Raw");
+    ev = parseLine("@IQ,data,abc,0,00112233");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "reject @IQ,data bad seq as Raw");
+    ev = parseLine("@IQ,stream,end,ok=x,failed=-1,avg_block_ms=nan");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::ExtIqStreamEnd &&
+              ev[0].iq_ok == 0 && ev[0].iq_failed == 0 && ev[0].iq_avg_block_ms == 0.0,
+          "malformed @IQ,stream,end fields default safely");
+    ev = parseLine("@IQ,stream,2");
+    check(ev.size() == 1 && ev[0].type == WireEvent::Type::Raw,
+          "@IQ,stream command echo remains Raw");
+
+    // Little-endian int16 hex decode: 01 00 = +1, fe ff = -2.
+    std::vector<std::complex<int16_t>> decoded;
+    bool ok = false;
+    int count = dsp::decodeDspRingIqHex("0100feff", 16, &decoded, &ok);
+    check(count == 1 && ok && decoded.size() == 1 && decoded[0].real() == 1 &&
+              decoded[0].imag() == -2,
+          "decode little-endian int16 I/Q hex pair");
+    count = dsp::decodeDspRingIqHex("0100020003000400", 16, &decoded, &ok);
+    check(count == 2 && ok && decoded[1].real() == 3 && decoded[1].imag() == 4,
+          "decode multiple interleaved I/Q hex pairs");
+    count = dsp::decodeDspRingIqHex("0100zz00", 16, &decoded, &ok);
+    check(!ok && count == 0, "reject non-hex @IQ,data payload");
+    count = dsp::decodeDspRingIqHex("0100", 16, &decoded, &ok);
+    check(!ok && count == 0, "reject short @IQ,data payload");
+
+    // Reassembly: 8 chunks x 16 pairs delivered out of order, then END.
+    dsp::DspRingIqAssembler assembler;
+    std::vector<std::string> lines;
+    appendSyntheticIqBlockLines(&lines, 101, false, -1, -1, 0, 128, 42187, 15000000, true,
+                                -1, true);
+    for (const auto& line : lines) {
+        check(feedDspRingIqLine(assembler, line, 1000), "feed reversed-chunk IQ line",
+              line.substr(0, 32));
+    }
+    auto blocks = assembler.takeBlocks();
+    auto st = assembler.status();
+    check(blocks.size() == 1 && blocks[0].complete && !blocks[0].short_block &&
+              blocks[0].raw.size() == 128 && blocks[0].raw[0].real() == 0 &&
+              blocks[0].raw[0].imag() == -100 && blocks[0].raw[127].real() == 127 &&
+              blocks[0].raw[127].imag() == -227 && blocks[0].chunks_received == 8 &&
+              blocks[0].expected_chunks == 8 && st.stats.out_of_order_chunks > 0 &&
+              st.stats.blocks_completed == 1,
+          "reassemble 8x16 out-of-order chunks into 128 complete I/Q pairs");
+
+    // Missing chunk -> short/incomplete block, no crash.
+    lines.clear();
+    appendSyntheticIqBlockLines(&lines, 102, false, -1, -1, 0, 128, 42187, 15000000, true, 4);
+    for (const auto& line : lines) feedDspRingIqLine(assembler, line, 2000);
+    blocks = assembler.takeBlocks();
+    st = assembler.status();
+    check(blocks.size() == 1 && !blocks[0].complete && blocks[0].short_block &&
+              blocks[0].raw.size() == 112 && blocks[0].chunks_received == 7 &&
+              blocks[0].expected_chunks == 8 && st.stats.blocks_short == 1,
+          "missing chunk marks short block without crashing");
+
+    // Short chunk payload -> incomplete block.
+    lines.clear();
+    appendSyntheticIqBlockLines(&lines, 103, false, -1, -1, 0, 128, 42187, 15000000, true, -1,
+                                false, 3);
+    for (const auto& line : lines) feedDspRingIqLine(assembler, line, 3000);
+    blocks = assembler.takeBlocks();
+    check(blocks.size() == 1 && !blocks[0].complete && blocks[0].short_block &&
+              blocks[0].raw.size() == 115 && blocks[0].chunks_received == 8,
+          "short chunk payload yields incomplete block");
+
+    // Interleaved seqs with chunks out of order across seqs and END out of order;
+    // data before meta is buffered until meta+END arrive.
+    assembler.reset();
+    std::vector<std::string> lines20;
+    std::vector<std::string> lines21;
+    appendSyntheticIqBlockLines(&lines20, 20, false, -1, -1, 0, 128, 42187, 15000000, false);
+    appendSyntheticIqBlockLines(&lines21, 21, false, -1, -1, 0, 128, 42187, 15000000, false);
+    // lines* layout: meta, data 0..7, END.
+    feedDspRingIqLine(assembler, lines20[8], 4000); // seq20 data chunk 6 before meta
+    feedDspRingIqLine(assembler, lines20[0], 4000);
+    feedDspRingIqLine(assembler, lines21[0], 4001);
+    for (int n = 0; n < 8; ++n) {
+        const int ci = 7 - n;
+        feedDspRingIqLine(assembler, lines20[static_cast<size_t>(1 + ci)], 4010 + n * 2);
+        feedDspRingIqLine(assembler, lines21[static_cast<size_t>(1 + ci)], 4011 + n * 2);
+    }
+    feedDspRingIqLine(assembler, lines21[9], 4030);
+    feedDspRingIqLine(assembler, lines20[9], 4031);
+    blocks = assembler.takeBlocks();
+    st = assembler.status();
+    check(blocks.size() == 2 && blocks[0].complete && blocks[1].complete &&
+              blocks[0].meta.seq == 21 && blocks[1].meta.seq == 20 &&
+              blocks[0].raw.size() == 128 && blocks[1].raw.size() == 128 &&
+              st.stats.orphan_chunks >= 1 && st.stats.blocks_completed == 2 &&
+              st.stats.out_of_order_chunks > 0,
+          "reassemble interleaved multi-seq stream with out-of-order chunks/meta");
+
+    // Duplicate chunk dropped, block still completes.
+    assembler.reset();
+    lines.clear();
+    appendSyntheticIqBlockLines(&lines, 22, false, -1, -1, 0, 128, 42187, 15000000, false);
+    feedDspRingIqLine(assembler, lines[0], 5000);
+    feedDspRingIqLine(assembler, lines[1], 5000);
+    feedDspRingIqLine(assembler, lines[1], 5001);
+    for (size_t i = 2; i < lines.size(); ++i) feedDspRingIqLine(assembler, lines[i], 5002);
+    blocks = assembler.takeBlocks();
+    st = assembler.status();
+    check(blocks.size() == 1 && blocks[0].complete && st.stats.chunks_dropped >= 1,
+          "duplicate chunk increments dropped and keeps complete block");
+
+    // Stream timing + summary.
+    assembler.reset();
+    assembler.beginRequest(true, 128, 2, 100);
+    lines.clear();
+    appendSyntheticIqBlockLines(&lines, 30, true, 0, 2, 0, 128, 40625, 7050000, false);
+    appendSyntheticIqBlockLines(&lines, 31, true, 1, 2, 53, 128, 40625, 7050000, false);
+    uint64_t feed_ms = 1100;
+    for (const auto& line : lines) {
+        feedDspRingIqLine(assembler, line, feed_ms);
+        if (line.rfind("@IQ,END,", 0) == 0) feed_ms += 53;
+    }
+    feedDspRingIqLine(
+        assembler, "@IQ,stream,end,ok=2,failed=0,elapsed_ms=13,avg_block_ms=6.5,blocks=2", 1300);
+    st = assembler.status();
+    const double expected_sample_ms = 1000.0 * 128.0 / 40625.0;
+    const double expected_gap_ms = 53.0 - expected_sample_ms;
+    check(st.has_summary && st.last_summary.ok == 2 && st.last_summary.failed == 0 &&
+              st.last_summary.elapsed_ms == 13 &&
+              std::fabs(st.last_summary.avg_block_ms - 6.5) < 1e-9 &&
+              st.last_summary.blocks == 2 && !st.request_pending && !st.stream_active,
+          "apply @IQ,stream,end summary and clear active state");
+    check(st.stats.blocks_completed == 2 && st.stats.period_samples == 1 &&
+              st.stats.has_last_t_ms && st.stats.last_t_ms == 53 &&
+              std::fabs(st.stats.last_period_ms - 53.0) < 1e-9 &&
+              std::fabs(st.stats.avg_period_ms - 53.0) < 1e-9 &&
+              std::fabs(st.stats.last_sample_ms - expected_sample_ms) < 1e-6 &&
+              std::fabs(st.stats.last_gap_ms - expected_gap_ms) < 1e-6 &&
+              std::fabs(st.stats.avg_gap_ms - expected_gap_ms) < 1e-6,
+          "stream t_ms period/gap timing stats");
+    check(st.stats.arrival_samples == 1 &&
+              st.stats.last_arrival_period_ms >= 53.0,
+          "host arrival period timing stats");
+
+    // Error line marks pending request failed.
+    assembler.beginRequest(false, 128, 0, 2000);
+    feedDspRingIqLine(assembler, "@ERR,state,dsp_ring_iq_requires_non_wfm", 2100);
+    st = assembler.status();
+    check(st.last_error_code == "state" &&
+              st.last_error_detail == "dsp_ring_iq_requires_non_wfm" &&
+              !st.request_pending && !st.stream_active,
+          "assemble @ERR state detail and clear request pending");
+    // Stray END / malformed data never crash.
+    feedDspRingIqLine(assembler, "@IQ,END,999", 2200);
+    feedDspRingIqLine(assembler, "@IQ,data,999,0,zzzzzzzz", 2201);
+    st = assembler.status();
+    check(st.stats.chunks_dropped >= 1 || st.stats.malformed_lines >= 1,
+          "stray END and malformed data are counted and ignored");
+
+    // Controller integration: command TX path + RX -> block/status + stop.
+    {
+        engine::RadioController controller;
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        controller.setTransport(std::move(transport));
+        check(controller.connect("iq-loop", 115200), "DSP IQ loopback connect");
+        raw->queueRx("OK");
+        raw->queueRx("@CAP,proto=1,fw=test,board=esp32s3");
+        raw->queueRx("@CAP,END");
+        check(waitUntil([&]() { return controller.isExtendedMode(); }),
+              "DSP IQ loopback enters Extended mode");
+        (void)raw->takeTx();
+        check(controller.requestExtIqRead(128), "requestExtIqRead sends command");
+        check(raw->takeTx().find("@IQ,read,128\n") != std::string::npos,
+              "controller TX @IQ,read,128");
+        std::vector<std::string> fixture;
+        check(readFixtureLines("iq-15000-multi.txt", &fixture) && fixture.size() >= 10,
+              "read iq-15000-multi fixture");
+        for (size_t i = 0; i < 10 && i < fixture.size(); ++i) raw->queueRx(fixture[i]);
+        check(waitUntil([&]() { return controller.dspRingIqStatus().stats.blocks_completed >= 1; }),
+              "controller assembles fixture snapshot block");
+        auto taken = controller.takeDspRingIqBlocks();
+        auto cstatus = controller.dspRingIqStatus();
+        check(taken.size() == 1 && taken[0].complete && taken[0].meta.seq == 18 &&
+                  taken[0].meta.fs_hz == 42187 && taken[0].meta.center_hz == 15000000 &&
+                  taken[0].meta.inverted && cstatus.last_meta.tap == "dsp_ring",
+              "controller exposes complete DSP Ring IQ snapshot block");
+
+        check(controller.requestExtIqStream(2), "requestExtIqStream sends command");
+        check(raw->takeTx().find("@IQ,stream,2\n") != std::string::npos,
+              "controller TX @IQ,stream,2");
+        std::vector<std::string> stream_lines;
+        appendSyntheticIqBlockLines(&stream_lines, 40, true, 0, 2, 0, 128, 40625, 7050000,
+                                    false);
+        appendSyntheticIqBlockLines(&stream_lines, 41, true, 1, 2, 53, 128, 40625, 7050000,
+                                    false);
+        stream_lines.push_back(
+            "@IQ,stream,end,ok=2,failed=0,elapsed_ms=13,avg_block_ms=6.5,blocks=2");
+        for (const auto& line : stream_lines) raw->queueRx(line);
+        check(waitUntil([&]() { return controller.dspRingIqStatus().has_summary; }),
+              "controller receives stream summary");
+        cstatus = controller.dspRingIqStatus();
+        check(cstatus.last_summary.ok == 2 && cstatus.last_summary.failed == 0 &&
+                  cstatus.last_summary.blocks == 2 && cstatus.stats.blocks_completed == 2,
+              "controller stream summary and stats");
+        (void)controller.takeDspRingIqBlocks();
+
+        check(controller.requestExtIqStop(), "requestExtIqStop sends command");
+        check(raw->takeTx().find("@IQ,stop\n") != std::string::npos,
+              "controller TX @IQ,stop");
+
+        check(controller.requestExtIqRead(128), "requestExtIqRead for error test");
+        (void)raw->takeTx();
+        raw->queueRx("@ERR,state,dsp_ring_iq_raw_active");
+        check(waitUntil([&]() {
+                  return controller.dspRingIqStatus().last_error_code == "state";
+              }),
+              "controller captures @IQ error detail");
+        cstatus = controller.dspRingIqStatus();
+        check(cstatus.last_error_detail == "dsp_ring_iq_raw_active" &&
+                  !cstatus.request_pending,
+              "controller exposes DSP Ring IQ @ERR detail");
+        controller.disconnect();
+    }
+
+    // ConsoleEngine drains blocks into independent spectrum/waterfall, with gap rows.
+    {
+        engine::ConsoleEngine eng;
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        eng.radio().setTransport(std::move(transport));
+        check(eng.radio().connect("iq-eng", 115200), "ConsoleEngine DSP IQ connect");
+        raw->queueRx("OK");
+        raw->queueRx("@CAP,proto=1,fw=test,board=esp32s3");
+        raw->queueRx("@CAP,END");
+        check(waitUntil([&]() { return eng.radio().isExtendedMode(); }),
+              "ConsoleEngine DSP IQ Extended mode");
+        (void)raw->takeTx();
+        check(eng.radio().requestExtIqStream(3), "ConsoleEngine stream request");
+        std::vector<std::string> stream_lines;
+        appendSyntheticIqBlockLines(&stream_lines, 50, true, 0, 3, 0, 128, 40625, 7050000,
+                                    false);
+        appendSyntheticIqBlockLines(&stream_lines, 51, true, 1, 3, 53, 128, 40625, 7050000,
+                                    false);
+        appendSyntheticIqBlockLines(&stream_lines, 52, true, 2, 3, 106, 128, 40625, 7050000,
+                                    false);
+        stream_lines.push_back(
+            "@IQ,stream,end,ok=3,failed=0,elapsed_ms=159,avg_block_ms=53.0,blocks=3");
+        for (const auto& line : stream_lines) raw->queueRx(line);
+        check(waitUntil([&]() { return eng.dspRingIqStatus().has_summary; }),
+              "ConsoleEngine receives stream blocks and summary");
+        eng.poll();
+        const auto snap = eng.dspRingIqSpectrum().snapshot();
+        check(snap.has_block && snap.has_meta && snap.blocks_analyzed == 3 &&
+                  snap.spectrum.dsp_ring_iq && snap.spectrum.fft_size == 128 &&
+                  snap.spectrum.bins_db.size() == 128 && snap.spectrum.waterfall_rows > 3 &&
+                  snap.gap_rows > 0 && snap.data_rows == 3 &&
+                  snap.spectrum.waterfall_gap_flags.size() ==
+                      static_cast<size_t>(snap.spectrum.waterfall_rows),
+              "ConsoleEngine DSP Ring IQ spectrum/waterfall contains gap rows");
+        check(std::fabs(snap.last_period_ms - 53.0) < 1e-6 &&
+                  std::fabs(snap.avg_period_ms - 53.0) < 1e-6 &&
+                  std::fabs(snap.last_gap_ms - (53.0 - 1000.0 * 128.0 / 40625.0)) < 1e-4,
+              "ConsoleEngine DSP Ring IQ timing stats");
+        eng.radio().disconnect();
+    }
+}
+
+void testDspRingIqSpectrum()
+{
+    // Load real captured fixture block seq=18 from iq-15000-multi.txt.
+    std::vector<std::string> fixture;
+    bool loaded = readFixtureLines("iq-15000-multi.txt", &fixture);
+    check(loaded && fixture.size() >= 10, "read iq-15000-multi.txt fixture");
+    if (loaded) {
+        dsp::DspRingIqAssembler assembler;
+        std::vector<std::string> first_block;
+        for (const auto& line : fixture) {
+            first_block.push_back(line);
+            if (line.rfind("@IQ,END,", 0) == 0) break;
+        }
+        for (const auto& line : first_block) feedDspRingIqLine(assembler, line, 1000);
+        auto blocks = assembler.takeBlocks();
+        check(blocks.size() == 1 && blocks[0].complete && blocks[0].raw.size() == 128 &&
+                  blocks[0].raw[0].real() == -39 && blocks[0].raw[0].imag() == 137 &&
+                  blocks[0].meta.fs_hz == 42187 && blocks[0].meta.center_hz == 15000000 &&
+                  blocks[0].meta.inverted,
+              "fixture 15000 block reassembly + first little-endian I/Q pair (-39,137)");
+
+        dsp::DspRingIqSpectrum spectrum;
+        const bool processed = !blocks.empty() && spectrum.processBlock(blocks[0], 5000);
+        const auto snap = spectrum.snapshot();
+        check(processed && snap.has_block && snap.has_meta && snap.meta.seq == 18 &&
+                  snap.spectrum.dsp_ring_iq && snap.spectrum.iq_mode &&
+                  snap.spectrum.fft_size == 128 && snap.spectrum.bins_db.size() == 128 &&
+                  snap.spectrum.frequencies_hz.size() == 128 &&
+                  std::fabs(static_cast<double>(snap.spectrum.center_hz) - 15000000.0) < 1e-6 &&
+                  snap.spectrum.inverted && snap.meta.inverted,
+              "fixture 15000 DSP Ring IQ 128-point complex spectrum metadata");
+        check(!snap.spectrum.frequencies_hz.empty() &&
+                  snap.spectrum.frequencies_hz.front() < -20000.0f &&
+                  snap.spectrum.frequencies_hz.back() > 20000.0f &&
+                  snap.spectrum.min_freq_hz == snap.spectrum.frequencies_hz.front() &&
+                  snap.spectrum.max_freq_hz == snap.spectrum.frequencies_hz.back(),
+              "fixture 15000 frequency axis spans +-fs/2 in ascending order");
+
+        // Noise floor from median bin; strong station features at 0 Hz carrier and
+        // sidelobes near +-317 Hz (+-330 Hz bin) / +-635 Hz (+-659 Hz bin).
+        std::vector<float> sorted = snap.spectrum.bins_db;
+        std::sort(sorted.begin(), sorted.end());
+        const float median_db = sorted[sorted.size() / 2];
+        auto binNear = [&](float target_hz) -> float {
+            float best_db = -1000.0f;
+            for (size_t i = 0; i < snap.spectrum.bins_db.size(); ++i) {
+                if (std::fabs(snap.spectrum.frequencies_hz[i] - target_hz) <=
+                    static_cast<float>(42187.0 / 128.0) * 1.05f) {
+                    best_db = std::max(best_db, snap.spectrum.bins_db[i]);
+                }
+            }
+            return best_db;
+        };
+        const float carrier_db = binNear(0.0f);
+        const float minus317_db = binNear(-317.0f);
+        const float plus317_db = binNear(317.0f);
+        const float minus635_db = binNear(-635.0f);
+        const float plus635_db = binNear(635.0f);
+        check(carrier_db > median_db + 18.0f &&
+                  std::fabs(snap.spectrum.peak_freq_hz) < 330.0f,
+              "fixture 15000 0 Hz carrier is strongest peak",
+              "carrier=" + std::to_string(carrier_db) + " med=" + std::to_string(median_db) +
+                  " peakf=" + std::to_string(snap.spectrum.peak_freq_hz));
+        check(minus317_db > median_db + 12.0f && plus317_db > median_db + 8.0f,
+              "fixture 15000 +-317 Hz sidebands present near +-330 Hz bins",
+              "-317=" + std::to_string(minus317_db) + " +317=" + std::to_string(plus317_db) +
+                  " med=" + std::to_string(median_db));
+        check(std::max(minus635_db, plus635_db) > median_db + 10.0f &&
+                  std::min(minus635_db, plus635_db) > median_db + 2.0f,
+              "fixture 15000 +-635 Hz sidebands present near +-659 Hz bins",
+              "-635=" + std::to_string(minus635_db) + " +635=" + std::to_string(plus635_db) +
+                  " med=" + std::to_string(median_db));
+    }
+
+    // Second real fixture 6080 kHz: metadata parse/analysis sanity.
+    {
+        std::vector<std::string> fixture6080;
+        bool loaded6080 = readFixtureLines("iq-6080-multi.txt", &fixture6080);
+        check(loaded6080 && fixture6080.size() >= 10, "read iq-6080-multi.txt fixture");
+        if (loaded6080) {
+            dsp::DspRingIqAssembler assembler;
+            for (const auto& line : fixture6080) {
+                feedDspRingIqLine(assembler, line, 2000);
+                if (line.rfind("@IQ,END,", 0) == 0) break;
+            }
+            auto blocks = assembler.takeBlocks();
+            dsp::DspRingIqSpectrum spectrum;
+            const bool processed = !blocks.empty() && spectrum.processBlock(blocks[0], 2000);
+            const auto snap = spectrum.snapshot();
+            check(processed && snap.has_block && snap.meta.fs_hz == 40625 &&
+                      snap.meta.center_hz == 6080000 && snap.meta.inverted &&
+                      snap.spectrum.bins_db.size() == 128,
+                  "fixture 6080 block parses/analyzes with fs=40625 center=6080000 inv=1");
+        }
+    }
+
+    // Inverted flag mirrors frequency axis: +1500 Hz synthetic tone -> -1500 Hz when inverted.
+    {
+        auto makeTone = [](bool inverted) {
+            dsp::DspRingIqBlock block = makeSyntheticIqBlock(
+                60, false, -1, -1, 0, 128, 48000, 1000000, inverted);
+            for (int i = 0; i < 128; ++i) {
+                const float phase =
+                    2.0f * 3.14159265358979323846f * 1500.0f * static_cast<float>(i) / 48000.0f;
+                const std::complex<float> s(0.5f * std::cos(phase), 0.5f * std::sin(phase));
+                block.iq[static_cast<size_t>(i)] = s;
+                block.raw[static_cast<size_t>(i)] = std::complex<int16_t>(
+                    static_cast<int16_t>(s.real() * 32768.0f),
+                    static_cast<int16_t>(s.imag() * 32768.0f));
+            }
+            return block;
+        };
+        dsp::DspRingIqSpectrum normal;
+        normal.processBlock(makeTone(false), 3000);
+        const auto normal_snap = normal.snapshot();
+        dsp::DspRingIqSpectrum mirrored;
+        mirrored.processBlock(makeTone(true), 3000);
+        const auto mirrored_snap = mirrored.snapshot();
+        check(std::fabs(normal_snap.spectrum.peak_freq_hz - 1500.0f) < 375.0f &&
+                  std::fabs(mirrored_snap.spectrum.peak_freq_hz + 1500.0f) < 375.0f,
+              "inverted metadata mirrors complex FFT frequency axis",
+              "normal=" + std::to_string(normal_snap.spectrum.peak_freq_hz) +
+                  " mirrored=" + std::to_string(mirrored_snap.spectrum.peak_freq_hz));
+        bool bins_mirrored = normal_snap.spectrum.bins_db.size() ==
+                             mirrored_snap.spectrum.bins_db.size();
+        if (bins_mirrored) {
+            // FFTShift bin k maps to (-k) mod 128; DC stays at index N/2.
+            const size_t n = normal_snap.spectrum.bins_db.size();
+            for (size_t i = 1; i + 1 < n; ++i) {
+                if (std::fabs(normal_snap.spectrum.bins_db[i] -
+                              mirrored_snap.spectrum.bins_db[n - i]) > 0.5f) {
+                    bins_mirrored = false;
+                    break;
+                }
+            }
+        }
+        check(bins_mirrored, "inverted frequency bins are mirrored around DC");
+    }
+
+    // Stream gap rows + timing stats + short block skip.
+    {
+        dsp::DspRingIqSpectrum config_spectrum(dsp::DspRingIqSpectrumConfig {64, -110.0f, 0.0f});
+        config_spectrum.clear();
+        const int fs = 40625;
+        for (int i = 0; i < 3; ++i) {
+            dsp::DspRingIqBlock block =
+                makeSyntheticIqBlock(70 + static_cast<uint32_t>(i), true, i, 3, i * 53, 128,
+                                     fs, 7050000, false);
+            config_spectrum.processBlock(block, static_cast<uint64_t>(10000 + i * 53));
+        }
+        const auto snap = config_spectrum.snapshot();
+        const double sample_ms = 1000.0 * 128.0 / fs;
+        const int gap_flag_count = static_cast<int>(
+            std::count(snap.spectrum.waterfall_gap_flags.begin(),
+                       snap.spectrum.waterfall_gap_flags.end(), uint8_t{1}));
+        check(snap.data_rows == 3 && snap.gap_rows > 0 &&
+                  snap.gap_rows == gap_flag_count &&
+                  snap.data_rows + snap.gap_rows == snap.spectrum.waterfall_rows &&
+                  snap.spectrum.waterfall_gap_flags.size() ==
+                      static_cast<size_t>(snap.spectrum.waterfall_rows),
+              "stream block gaps insert dark waterfall rows by time axis",
+              "data=" + std::to_string(snap.data_rows) +
+                  " gap=" + std::to_string(snap.gap_rows));
+        check(std::fabs(snap.last_period_ms - 53.0) < 1e-6 &&
+                  std::fabs(snap.avg_period_ms - 53.0) < 1e-6 &&
+                  std::fabs(snap.sample_ms - sample_ms) < 1e-6 &&
+                  std::fabs(snap.last_gap_ms - (53.0 - sample_ms)) < 1e-6 &&
+                  std::fabs(snap.avg_gap_ms - (53.0 - sample_ms)) < 1e-6 &&
+                  std::fabs(snap.last_arrival_period_ms - 53.0) < 1e-6,
+              "stream gap/timing stats from t_ms and arrival timestamps");
+        dsp::DspRingIqBlock incomplete =
+            makeSyntheticIqBlock(80, true, 0, 1, 0, 128, fs, 7050000, false);
+        incomplete.complete = false;
+        incomplete.short_block = true;
+        check(!config_spectrum.processBlock(incomplete, 10200),
+              "spectrum skips incomplete/short block safely");
+        const auto snap_after = config_spectrum.snapshot();
+        check(snap_after.blocks_skipped == 1 && snap_after.blocks_analyzed == 3,
+              "skipped short block counted without altering spectrum");
+    }
 }
 
 void testRdsDecoder()
@@ -5015,6 +5689,218 @@ void testComplexIqEngine()
     check(all_finite, "IQ demodulator outputs 0 NaN/Inf on malformed inputs");
 }
 
+void testDspMemoryIqUacPipeline()
+{
+    using namespace tefconsole;
+    constexpr double kFs = 48000.0;
+    constexpr double kTwoPi = 6.28318530717958647692;
+
+    // 1. Input device classification: explicit TEF/UAC markers always map to UsbUac,
+    // even when firmware reports i2s=0/unknown (STM32 TEF I2S -> USB UAC bridge).
+    check(engine::classifyLocalInputDataPlane("2- TEF668X Audio",
+                                              protocol::TriState::False) ==
+                  engine::DataPlane::UsbUac &&
+              engine::classifyLocalInputDataPlane("2- TEF668X Audio",
+                                                  protocol::TriState::Unknown) ==
+                  engine::DataPlane::UsbUac &&
+              engine::classifyLocalInputDataPlane("TEF668X Audio",
+                                                  protocol::TriState::True) ==
+                  engine::DataPlane::UsbUac &&
+              engine::classifyLocalInputDataPlane("USB Audio Device",
+                                                  protocol::TriState::False) ==
+                  engine::DataPlane::LocalSoundCard &&
+              engine::classifyLocalInputDataPlane("USB Microphone",
+                                                  protocol::TriState::False) ==
+                  engine::DataPlane::LocalSoundCard,
+          "classifyLocalInputDataPlane maps TEF668X Audio UAC microphone to UsbUac");
+
+    // 2. UI / status label helpers for DSP memory IQ stream.
+    check(engine::isDspMemoryIqFormat(protocol::SignalFormat::ComplexIq, "mem") &&
+              !engine::isDspMemoryIqFormat(protocol::SignalFormat::ComplexIq, "zero_if") &&
+              !engine::isDspMemoryIqFormat(protocol::SignalFormat::RealIf, "mem"),
+          "isDspMemoryIqFormat detects @SIG,iq,mem complex IQ");
+    check(engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
+                                           engine::SignalMode::Iq40k, true, false) ==
+                  "USB UAC · IQ (DSP Memory I2S)" &&
+              engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
+                                               engine::SignalMode::Iq40k, true, true)
+                      .find("DSP 内存 I2S") != std::string::npos &&
+              engine::formatDataPlaneSlotLabel(engine::DataPlane::UsbUac,
+                                               engine::SignalMode::Iq40k, false, false) ==
+                  "USB UAC · 40 kHz IQ",
+          "formatDataPlaneSlotLabel renders USB UAC · IQ (DSP Memory I2S) and draft label");
+
+    // 3. STM32 @SIG,iq,mem echo auto-routes to Iq40k without any @IQ command.
+    {
+        engine::ConsoleEngine eng;
+        auto transport = std::make_unique<LoopbackTransport>();
+        LoopbackTransport* raw = transport.get();
+        eng.radio().setTransport(std::move(transport));
+        check(eng.radio().connect("COM13", 115200), "DSP memory IQ ConsoleEngine connects");
+        raw->queueRx("OK");
+        raw->queueRx("@CAP,proto=1,fw=auto-full,board=stm32");
+        raw->queueRx("@CAP,sig,paths=af|iq,iq_modes=mem,sig_bw=40");
+        raw->queueRx("@CAP,END");
+        check(waitUntil([&]() { return eng.radio().isExtendedMode(); }),
+              "DSP memory IQ ConsoleEngine enters Extended mode");
+        raw->queueRx("@INFO,band=SW,mode=am,freq=15000000,bw=6000,sig=iq,fmt=complex_iq,draft=1");
+        raw->queueRx("@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(waitUntil([&]() {
+                  const auto st = eng.radio().snapshot();
+                  return st.iq_mode == "mem" &&
+                         st.sig_format == protocol::SignalFormat::ComplexIq;
+              }),
+              "DSP memory IQ controller receives @SIG,iq,mem");
+        eng.poll();
+        auto rs = eng.radio().snapshot();
+        check(rs.raw_mode == protocol::RawMode::IQ &&
+                  rs.sig_format == protocol::SignalFormat::ComplexIq &&
+                  rs.sig_fs_hz == 48000 && rs.sig_center_hz == 0 &&
+                  rs.sig_bw_hz == 40000 && rs.sig_draft && rs.iq_draft &&
+                  rs.iq_mode == "mem" && rs.iq_bw_khz == 40,
+              "RadioState parses STM32 @SIG,iq,mem fs/center/bw/draft fields");
+        check(eng.signalMode() == engine::SignalMode::Iq40k &&
+                  eng.iqDemodulator().enabled() &&
+                  !eng.iqDemodulator().config().dc_remove,
+              "@SIG,iq,mem auto-routes ConsoleEngine to Iq40k with dc_remove off");
+
+        // A subsequent @INFO must keep mem mode and complex IQ format.
+        raw->queueRx("@INFO,band=SW,mode=am,freq=15000000,bw=6000,sig=iq,fmt=complex_iq,draft=1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        rs = eng.radio().snapshot();
+        check(rs.iq_mode == "mem" &&
+                  rs.sig_format == protocol::SignalFormat::ComplexIq &&
+                  rs.sig_bw_hz == 40000 && rs.sig_draft,
+              "@INFO after @SIG,iq,mem preserves mem IQ format/bw/draft state");
+
+        // 4. Feed synthetic 48 kHz stereo int16-quantized IQ frames: AM carrier at
+        // -70 Hz with 1 kHz modulation -> carrier/sidebands + waterfall rows.
+        const size_t frames = 8192;
+        std::vector<float> iq(frames * 2U, 0.0f);
+        for (size_t n = 0; n < frames; ++n) {
+            const double t = static_cast<double>(n) / kFs;
+            const double env = 0.35 * (1.0 + 0.5 * std::cos(kTwoPi * 1000.0 * t));
+            const double ph = kTwoPi * (-70.0) * t + 0.4;
+            const int16_t qi = static_cast<int16_t>(
+                std::lround(env * std::cos(ph) * 20000.0));
+            const int16_t qq = static_cast<int16_t>(
+                std::lround(env * std::sin(ph) * 20000.0));
+            iq[n * 2U] = static_cast<float>(qi) / 32768.0f;
+            iq[n * 2U + 1U] = static_cast<float>(qq) / 32768.0f;
+        }
+        eng.audio().pushExternalCapturedFrames(iq.data(), frames);
+        eng.poll();
+        const auto spec = eng.spectrum().snapshot();
+        check(spec.iq_mode && spec.frequencies_hz.size() == spec.bins_db.size() &&
+                  spec.frequencies_hz.size() >= 2048 &&
+                  spec.frequencies_hz.front() <= -23900.0f &&
+                  spec.frequencies_hz.back() >= 23900.0f &&
+                  spec.min_freq_hz <= -23900.0f && spec.max_freq_hz >= 23900.0f,
+              "Iq40k complex spectrum at 48 kHz spans full +/-24 kHz axis",
+              "min=" + std::to_string(spec.min_freq_hz) +
+                  " max=" + std::to_string(spec.max_freq_hz));
+        check(spec.waterfall_rows > 0 &&
+                  spec.waterfall_cols == static_cast<int>(spec.bins_db.size()) &&
+                  spec.waterfall_db.size() ==
+                      static_cast<size_t>(spec.waterfall_rows) *
+                          static_cast<size_t>(spec.waterfall_cols) &&
+                  spec.frames_analyzed >=
+                      static_cast<uint64_t>(spec.waterfall_rows),
+              "Iq40k complex IQ feeds live waterfall rows from UAC frames");
+        std::vector<float> sorted_bins = spec.bins_db;
+        std::sort(sorted_bins.begin(), sorted_bins.end());
+        const float median_db = sorted_bins[sorted_bins.size() / 2];
+        auto binNear = [&](float target_hz) -> float {
+            float best_db = -1000.0f;
+            for (size_t i = 0; i < spec.bins_db.size(); ++i) {
+                if (std::fabs(spec.frequencies_hz[i] - target_hz) <= 35.0f) {
+                    best_db = std::max(best_db, spec.bins_db[i]);
+                }
+            }
+            return best_db;
+        };
+        const float carrier_db = binNear(-70.0f);
+        const float usb_db = binNear(930.0f);
+        const float lsb_db = binNear(-1070.0f);
+        check(carrier_db > median_db + 18.0f &&
+                  std::fabs(spec.peak_freq_hz - (-70.0f)) < 40.0f,
+              "Iq40k waterfall/spectrum shows -70 Hz AM carrier peak",
+              "carrier=" + std::to_string(carrier_db) + " med=" +
+                  std::to_string(median_db) + " peakf=" +
+                  std::to_string(spec.peak_freq_hz));
+        check(usb_db > median_db + 8.0f && lsb_db > median_db + 8.0f,
+              "Iq40k AM sidebands near +930 Hz and -1070 Hz visible",
+              "usb=" + std::to_string(usb_db) + " lsb=" + std::to_string(lsb_db));
+        eng.radio().disconnect();
+    }
+
+    // 5. dc_remove default/behavior: default OFF keeps 0 Hz / near-DC carrier visible;
+    // enabling it subtracts the window mean (removes 0 Hz only, not -70 Hz).
+    check(!dsp::IqDemodConfig {}.dc_remove,
+          "IqDemodConfig dc_remove defaults to false for near-DC memory IQ carriers");
+    {
+        dsp::SpectrumConfig sc;
+        sc.fft_size = 2048;
+        sc.sample_rate = 48000.0f;
+        sc.waterfall_rows = 4;
+        sc.min_db = -120.0f;
+        sc.max_db = 0.0f;
+        dsp::SpectrumAnalyzer dc_spec(sc);
+        std::vector<float> dc_only(4096U * 2U, 0.0f);
+        for (size_t n = 0; n < 4096U; ++n) {
+            dc_only[n * 2U] = 0.5f;
+            dc_only[n * 2U + 1U] = 0.0f;
+        }
+        dc_spec.processComplexIq(dc_only.data(), 4096U, false, true);
+        const auto with_dc_remove = dc_spec.snapshot();
+        dc_spec.clear();
+        dc_spec.processComplexIq(dc_only.data(), 4096U); // default 3-arg path
+        const auto default_no_remove = dc_spec.snapshot();
+        auto zeroBinDb = [](const dsp::SpectrumSnapshot& snap) {
+            float best = -1000.0f;
+            for (size_t i = 0; i < snap.bins_db.size() && i < snap.frequencies_hz.size(); ++i) {
+                if (std::fabs(snap.frequencies_hz[i]) <= 12.0f) {
+                    best = std::max(best, snap.bins_db[i]);
+                }
+            }
+            return best;
+        };
+        check(default_no_remove.iq_mode &&
+                  zeroBinDb(default_no_remove) > zeroBinDb(with_dc_remove) + 40.0f,
+              "SpectrumAnalyzer processComplexIq default keeps 0 Hz DC instead of notching it",
+              "default=" + std::to_string(zeroBinDb(default_no_remove)) +
+                  " removed=" + std::to_string(zeroBinDb(with_dc_remove)));
+
+        // Near-DC -70 Hz carrier survives even when dc_remove is explicitly enabled.
+        dc_spec.clear();
+        std::vector<float> near_dc(4096U * 2U, 0.0f);
+        for (size_t n = 0; n < 4096U; ++n) {
+            const double ph = kTwoPi * (-70.0) * static_cast<double>(n) / kFs;
+            near_dc[n * 2U] = 0.5f + static_cast<float>(0.25 * std::cos(ph));
+            near_dc[n * 2U + 1U] = static_cast<float>(0.25 * std::sin(ph));
+        }
+        dc_spec.processComplexIq(near_dc.data(), 4096U, false, true);
+        const auto near_dc_on = dc_spec.snapshot();
+        dc_spec.clear();
+        dc_spec.processComplexIq(near_dc.data(), 4096U, false, false);
+        const auto near_dc_off = dc_spec.snapshot();
+        auto near70Db = [](const dsp::SpectrumSnapshot& snap) {
+            float best = -1000.0f;
+            for (size_t i = 0; i < snap.bins_db.size() && i < snap.frequencies_hz.size(); ++i) {
+                if (std::fabs(snap.frequencies_hz[i] - (-70.0f)) <= 30.0f) {
+                    best = std::max(best, snap.bins_db[i]);
+                }
+            }
+            return best;
+        };
+        check(std::fabs(near70Db(near_dc_on) - near70Db(near_dc_off)) < 3.0f &&
+                  near70Db(near_dc_on) > -30.0f,
+              "dc_remove only removes 0 Hz spike and preserves near-DC -70 Hz carrier",
+              "on=" + std::to_string(near70Db(near_dc_on)) +
+                  " off=" + std::to_string(near70Db(near_dc_off)));
+    }
+}
+
 void testNetAudioReceiverAndProfiles()
 {
     // 1. Safe HTTP URL validation (CRLF injection, bad scheme, port bounds).
@@ -5634,7 +6520,7 @@ void testDualPlaneSignalRoutingAndPresets()
           "SignalMode parses audio/iq40k/disc_if and rejects unknown");
 
     {
-        ConsoleEngine eng;
+        engine::ConsoleEngine eng;
         eng.setSignalMode(SignalMode::DiscIf);
         check(eng.signalMode() == SignalMode::DiscIf && eng.isDiscIfPassthrough() &&
                   !eng.iqDemodulator().enabled(),
@@ -6160,7 +7046,7 @@ void testExtendedXdrProtocolUpgrades()
 
     // 6. P0-3: Baseband fmt=real_if vs fmt=complex_iq auto-routing in ConsoleEngine.
     {
-        ConsoleEngine eng;
+        engine::ConsoleEngine eng;
         auto transport = std::make_unique<LoopbackTransport>();
         LoopbackTransport* raw = transport.get();
         eng.radio().setTransport(std::move(transport));
@@ -6629,12 +7515,202 @@ void testWinDualBoardQaRegressions()
     controller.disconnect();
 }
 
+void testSigTapCompatibilityAndUnifiedIqSource()
+{
+    using namespace tefconsole;
+
+    // 1. 显式携带 tap=i2s_mem 的 @SIG,iq,mem 行解析
+    {
+        const auto evs = protocol::parseLine(
+            "@SIG,iq,mem,tap=i2s_mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(evs.size() == 1 && evs[0].type == protocol::WireEvent::Type::ExtSig &&
+                  evs[0].raw_mode == protocol::RawMode::IQ &&
+                  evs[0].text2 == "mem" &&
+                  evs[0].sig_tap == "i2s_mem" &&
+                  evs[0].signal_format == protocol::SignalFormat::ComplexIq &&
+                  evs[0].sample_rate_hz == 48000 &&
+                  evs[0].center_hz == 0 &&
+                  evs[0].bw_hz == 40000 &&
+                  evs[0].flag2,
+              "parseLine parses explicit tap=i2s_mem on @SIG,iq,mem");
+    }
+
+    // 2. 老固件省略 tap= 时，@SIG,iq,mem 自动兜底推断为 i2s_mem
+    {
+        const auto evs = protocol::parseLine(
+            "@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(evs.size() == 1 && evs[0].type == protocol::WireEvent::Type::ExtSig &&
+                  evs[0].raw_mode == protocol::RawMode::IQ &&
+                  evs[0].text2 == "mem" &&
+                  evs[0].sig_tap == "i2s_mem" &&
+                  evs[0].signal_format == protocol::SignalFormat::ComplexIq &&
+                  evs[0].sample_rate_hz == 48000 &&
+                  evs[0].bw_hz == 40000 &&
+                  evs[0].flag2,
+              "parseLine infers tap=i2s_mem when older firmware omits tap= on @SIG,iq,mem");
+    }
+
+    // 3. 显式自定义 tap= 原样保留；非 mem 的 @SIG,if 不触发 i2s_mem 兜底
+    {
+        const auto ev_custom = protocol::parseLine(
+            "@SIG,iq,mem,tap=custom_tap,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(ev_custom.size() == 1 && ev_custom[0].sig_tap == "custom_tap",
+              "parseLine preserves explicit non-default tap= value");
+
+        const auto ev_if = protocol::parseLine(
+            "@SIG,if,12,fmt=real_if,fs=48000,center=12000,bw=12000,draft=0");
+        check(ev_if.size() == 1 && ev_if[0].sig_tap.empty(),
+              "parseLine leaves sig_tap empty for @SIG,if without tap=");
+    }
+
+    // 4. RadioController 状态机：@SIG 显式/缺省 tap、后续 @INFO 保留不丢、@SIG,off/@MODE/@INFO off 正确复位
+    {
+        engine::RadioController ctrl;
+        auto transport = std::make_shared<LoopbackTransport>();
+        ctrl.setSharedTransport(transport);
+        check(ctrl.connect("COM13", 115200), "sig_tap loopback controller connects");
+        transport->queueRx("OK");
+        transport->queueRx("@CAP,proto=1,fw=auto-full,board=stm32");
+        transport->queueRx("@CAP,sig,paths=af|iq,iq_modes=mem,sig_bw=40");
+        transport->queueRx("@CAP,END");
+        check(waitUntil([&]() { return ctrl.isExtendedMode(); }),
+              "sig_tap loopback controller enters Extended mode");
+
+        // 4a. 显式 tap=i2s_mem + 后续 @INFO 保留 sig_tap
+        transport->queueRx(
+            "@SIG,iq,mem,tap=i2s_mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.iq_mode == "mem" && s.sig_tap == "i2s_mem";
+              }),
+              "RadioState stores explicit sig_tap=i2s_mem");
+
+        transport->queueRx(
+            "@INFO,band=SW,mode=am,freq=15000000,bw=6000,sig=iq,fmt=complex_iq,draft=1");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.has_info && s.freq_hz == 15000000U;
+              }),
+              "RadioState processes @INFO after explicit @SIG,iq,mem");
+        {
+            const auto s = ctrl.snapshot();
+            check(s.sig_tap == "i2s_mem" && s.iq_mode == "mem" &&
+                      s.sig_format == protocol::SignalFormat::ComplexIq &&
+                      s.sig_bw_hz == 40000 && s.sig_draft,
+                  "@INFO without tap= preserves sig_tap=i2s_mem and mem IQ metadata");
+        }
+
+        // 4b. @SIG,off 正确复位 sig_tap
+        transport->queueRx("@SIG,off,fmt=off");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.raw_mode == protocol::RawMode::Off && s.sig_tap.empty();
+              }),
+              "@SIG,off clears sig_tap");
+
+        // 4c. 缺省 tap= 的老固件 @SIG,iq,mem 兜底推断为 i2s_mem，且经 @INFO 后不丢，经 @MODE 复位
+        transport->queueRx(
+            "@SIG,iq,mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.raw_mode == protocol::RawMode::IQ && s.sig_tap == "i2s_mem";
+              }),
+              "RadioState infers sig_tap=i2s_mem when legacy @SIG,iq,mem omits tap=");
+
+        transport->queueRx(
+            "@INFO,band=SW,mode=am,freq=9655000,bw=6000,sig=iq,fmt=complex_iq,draft=1");
+        check(waitUntil([&]() { return ctrl.snapshot().freq_hz == 9655000U; }),
+              "RadioState receives follow-up @INFO after legacy @SIG,iq,mem");
+        check(ctrl.snapshot().sig_tap == "i2s_mem",
+              "Follow-up @INFO keeps inferred sig_tap=i2s_mem intact");
+
+        transport->queueRx("@MODE,am");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.raw_mode == protocol::RawMode::Off && s.sig_tap.empty();
+              }),
+              "@MODE,am clears sig_tap when leaving IQ mode");
+
+        // 4d. 经 @INFO,sig=off 也能正确复位 sig_tap
+        transport->queueRx(
+            "@SIG,iq,mem,tap=i2s_mem,fmt=complex_iq,fs=48000,center=0,bw=40000,draft=1");
+        check(waitUntil([&]() { return ctrl.snapshot().sig_tap == "i2s_mem"; }),
+              "Re-enters @SIG,iq,mem with sig_tap=i2s_mem");
+        transport->queueRx("@INFO,band=FM,mode=wfm,freq=87500000,bw=72000,sig=off,fmt=off,draft=0");
+        check(waitUntil([&]() {
+                  auto s = ctrl.snapshot();
+                  return s.raw_mode == protocol::RawMode::Off && s.sig_tap.empty();
+              }),
+              "@INFO with sig=off clears sig_tap");
+
+        ctrl.disconnect();
+    }
+
+    // 5. 统一 IQ 源切换与核心 helper 判定逻辑
+    {
+        using engine::IqSourceKind;
+        using engine::SignalMode;
+        check(std::string(engine::iqSourceKindKey(IqSourceKind::None)) == "none" &&
+                  std::string(engine::iqSourceKindKey(IqSourceKind::UsbUacMem)) == "usb_uac_mem" &&
+                  std::string(engine::iqSourceKindKey(IqSourceKind::XdrDspRing)) == "xdr_dsp_ring",
+              "iqSourceKindKey returns stable keys");
+
+        check(engine::resolveActiveIqSource(SignalMode::Audio, false) == IqSourceKind::None &&
+                  engine::resolveActiveIqSource(SignalMode::DiscIf, false) == IqSourceKind::None &&
+                  engine::resolveActiveIqSource(SignalMode::Iq40k, false) ==
+                      IqSourceKind::UsbUacMem &&
+                  engine::resolveActiveIqSource(SignalMode::Audio, true) ==
+                      IqSourceKind::XdrDspRing &&
+                  engine::resolveActiveIqSource(SignalMode::Iq40k, true) ==
+                      IqSourceKind::XdrDspRing,
+              "resolveActiveIqSource distinguishes None / UsbUacMem / XdrDspRing");
+
+        check(engine::resolveEffectiveSigTap(protocol::RawMode::IQ,
+                                             protocol::SignalFormat::ComplexIq, "mem", "") ==
+                      "i2s_mem" &&
+                  engine::resolveEffectiveSigTap(protocol::RawMode::IQ,
+                                                 protocol::SignalFormat::ComplexIq, "mem",
+                                                 "i2s_mem") == "i2s_mem" &&
+                  engine::resolveEffectiveSigTap(protocol::RawMode::IQ,
+                                                 protocol::SignalFormat::ComplexIq, "zero_if",
+                                                 "custom") == "custom" &&
+                  engine::resolveEffectiveSigTap(protocol::RawMode::Off,
+                                                 protocol::SignalFormat::RealAf, "off", "")
+                      .empty(),
+              "resolveEffectiveSigTap returns explicit tap or i2s_mem fallback for mem IQ");
+
+        check(engine::isDspMemoryIqFormat(protocol::SignalFormat::ComplexIq, "iq", "i2s_mem") &&
+                  engine::isDspMemoryIqFormat(protocol::SignalFormat::ComplexIq, "mem", "") &&
+                  !engine::isDspMemoryIqFormat(protocol::SignalFormat::RealIf, "mem", "i2s_mem"),
+              "isDspMemoryIqFormat recognizes both iq_mode=mem and sig_tap=i2s_mem");
+
+        engine::RadioState st;
+        check(!engine::canRequestDspMemoryIq(st),
+              "canRequestDspMemoryIq returns false when disconnected");
+        st.connected = true;
+        st.session_ready = true;
+        st.protocol_mode = protocol::ProtocolMode::Extended;
+        st.cap_iq_complex_supported = true;
+        st.cap_iq_modes_list = {"zero_if"};
+        check(!engine::canRequestDspMemoryIq(st),
+              "canRequestDspMemoryIq returns false when iq_modes lacks mem");
+        st.cap_iq_modes_list = {"mem"};
+        check(engine::canRequestDspMemoryIq(st),
+              "canRequestDspMemoryIq returns true for Extended owner advertising mem");
+        st.auth_role = engine::AuthRole::Guest;
+        check(!engine::canRequestDspMemoryIq(st),
+              "canRequestDspMemoryIq blocks Guest read-only sessions");
+    }
+}
+
 } // namespace
 
 int main()
 {
     testProtocolEncoding();
     testProtocolParsing();
+    testDspRingIqProtocolAndReassembly();
+    testDspRingIqSpectrum();
     testSha1AndXdrTcpProtocol();
     testUtf8Sanitization();
     testUpdateChecker();
@@ -6654,6 +7730,8 @@ int main()
     testOscilloscopeAutoScaleAndScanZoom();
     testSpectrum();
     testComplexIqEngine();
+    testDspMemoryIqUacPipeline();
+    testSigTapCompatibilityAndUnifiedIqSource();
     testCwDecoder();
     testRttyDecoder();
     testPsk31Decoder();

@@ -900,6 +900,7 @@ void RadioController::resetCapabilitiesLocked()
     state_.cap_net_rtp_port = 0;
     state_.cap_net_rtp_fmt.clear();
     state_.sig_format = protocol::SignalFormat::Unknown;
+    state_.sig_tap.clear();
     state_.sig_fs_hz = 0;
     state_.sig_center_hz = 0;
     state_.sig_bw_hz = 0;
@@ -947,6 +948,7 @@ void RadioController::resetSessionStateLocked()
     state_.iq_bw_khz = 0;
     state_.iq_draft = false;
     state_.sig_format = protocol::SignalFormat::Unknown;
+    state_.sig_tap.clear();
     state_.sig_fs_hz = 0;
     state_.sig_center_hz = 0;
     state_.sig_bw_hz = 0;
@@ -962,6 +964,7 @@ void RadioController::resetSessionStateLocked()
     rds_decoder_.reset();
     state_.rds = RdsState {};
     clearScanStateLocked();
+    iq_assembler_.reset();
 }
 
 void RadioController::checkCapProbeTimeoutLocked(uint64_t now_ms, bool* notify_needed)
@@ -1231,6 +1234,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
     }
     bool scan_only = true;
     bool decoder_text_only = true;
+    bool iq_block_only = true;
     for (const auto& ev : events) {
         if (ev.type != protocol::WireEvent::Type::ScanPoint) {
             scan_only = false;
@@ -1238,8 +1242,13 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
         if (ev.type != protocol::WireEvent::Type::ExtDecoderText) {
             decoder_text_only = false;
         }
+        if (ev.type != protocol::WireEvent::Type::ExtIqMeta &&
+            ev.type != protocol::WireEvent::Type::ExtIqData &&
+            ev.type != protocol::WireEvent::Type::ExtIqEnd) {
+            iq_block_only = false;
+        }
     }
-    if (*notify_log_rx && !scan_only && !decoder_text_only) {
+    if (*notify_log_rx && !scan_only && !decoder_text_only && !iq_block_only) {
         pushLogLocked(LogEntry::Kind::Rx, line);
     }
 
@@ -1306,6 +1315,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             state_.mode = ev.mode;
             state_.raw_mode = protocol::RawMode::Off;
             state_.sig_format = protocol::SignalFormat::RealAf;
+            state_.sig_tap.clear();
             state_.iq_mode = "off";
             state_.disc_profile = protocol::DiscProfile::Off;
             state_.iq_offset_hz = 0;
@@ -1492,6 +1502,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             if (has_sig && ev.raw_mode == protocol::RawMode::Off) {
                 state_.iq_mode = "off";
                 state_.disc_profile = protocol::DiscProfile::Off;
+                state_.sig_tap.clear();
                 state_.sig_fs_hz = 0;
                 state_.sig_center_hz = 0;
                 state_.sig_bw_hz = 0;
@@ -1500,10 +1511,13 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                 state_.iq_draft = false;
             } else if (has_sig && ev.raw_mode == protocol::RawMode::DISC) {
                 state_.iq_mode = "off";
+                state_.sig_tap.clear();
                 if (ev.disc_profile != protocol::DiscProfile::Off) {
                     state_.disc_profile = ev.disc_profile;
                 }
-                if (has_bw && ev.bw_hz > 0) {
+                // @INFO bw= is the receiver demod bandwidth; only seed sig_bw_hz
+                // when no @SIG echo has populated it yet.
+                if (has_bw && ev.bw_hz > 0 && state_.sig_bw_hz <= 0) {
                     state_.sig_bw_hz = ev.bw_hz;
                 }
             } else if (has_sig && ev.raw_mode == protocol::RawMode::IQ) {
@@ -1512,7 +1526,15 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                     state_.iq_mode =
                         (ev.signal_format == protocol::SignalFormat::RealIf) ? "if" : "iq";
                 }
-                if (has_bw && ev.bw_hz > 0) {
+                // @INFO 显式携带 tap= 时更新，未携带时保留已由 @SIG 解析的 sig_tap（不清空、不污染）
+                if (!ev.sig_tap.empty()) {
+                    state_.sig_tap = ev.sig_tap;
+                } else if (ev.signal_format == protocol::SignalFormat::RealIf) {
+                    state_.sig_tap.clear();
+                }
+                // Keep @SIG,iq,mem sig_bw_hz (e.g. 40000) intact when @INFO reports
+                // a narrow receiver demod bandwidth such as bw=6000.
+                if (has_bw && ev.bw_hz > 0 && state_.sig_bw_hz <= 0) {
                     state_.sig_bw_hz = ev.bw_hz;
                     state_.iq_bw_khz = (ev.bw_hz + 500) / 1000;
                 }
@@ -1551,6 +1573,7 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             }
             state_.raw_mode = protocol::RawMode::Off;
             state_.sig_format = protocol::SignalFormat::RealAf;
+            state_.sig_tap.clear();
             state_.iq_mode = "off";
             state_.disc_profile = protocol::DiscProfile::Off;
             state_.iq_offset_hz = 0;
@@ -1676,9 +1699,11 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
             if (ev.raw_mode == protocol::RawMode::Off) {
                 state_.iq_mode = "off";
                 state_.disc_profile = protocol::DiscProfile::Off;
+                state_.sig_tap.clear();
                 state_.iq_offset_hz = 0;
                 state_.iq_draft = false;
             } else if (ev.raw_mode == protocol::RawMode::DISC) {
+                state_.sig_tap.clear();
                 if (ev.disc_profile != protocol::DiscProfile::Off) {
                     state_.disc_profile = ev.disc_profile;
                 }
@@ -1686,12 +1711,63 @@ void RadioController::handleLineLocked(const std::string& line, bool* notify_log
                 state_.iq_mode = ev.text2.empty() ? ev.text : ev.text2;
                 state_.iq_offset_hz = ev.offset_hz;
                 state_.iq_draft = ev.flag2;
+                // 保存显式回显的 tap=；若为 @SIG,iq,mem 且未携带 tap=，兜底推断为 i2s_mem
+                if (!ev.sig_tap.empty()) {
+                    state_.sig_tap = ev.sig_tap;
+                } else {
+                    std::string mode_lower = state_.iq_mode;
+                    for (char& ch : mode_lower) {
+                        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    }
+                    if (mode_lower == "mem" &&
+                        state_.sig_format == protocol::SignalFormat::ComplexIq) {
+                        state_.sig_tap = "i2s_mem";
+                    } else {
+                        state_.sig_tap.clear();
+                    }
+                }
                 if (ev.bw_khz > 0) {
                     state_.iq_bw_khz = ev.bw_khz;
                 }
             }
             break;
+        case protocol::WireEvent::Type::ExtIqMeta: {
+            dsp::DspRingIqMeta meta;
+            meta.seq = ev.iq_seq;
+            meta.tap = ev.iq_tap;
+            meta.mode = ev.iq_mode;
+            meta.stream = ev.iq_stream;
+            meta.block = ev.iq_block;
+            meta.blocks = ev.iq_blocks;
+            meta.t_ms = ev.iq_t_ms;
+            meta.pairs = ev.iq_pairs;
+            meta.fs_hz = ev.iq_fs_hz;
+            meta.center_hz = ev.iq_center_hz;
+            meta.inverted = ev.iq_inverted;
+            iq_assembler_.onMeta(meta, nowMillis());
+            break;
+        }
+        case protocol::WireEvent::Type::ExtIqData:
+            iq_assembler_.onData(ev.iq_seq, ev.iq_chunk, ev.iq_hex, nowMillis());
+            break;
+        case protocol::WireEvent::Type::ExtIqEnd:
+            iq_assembler_.onEnd(ev.iq_seq, nowMillis());
+            break;
+        case protocol::WireEvent::Type::ExtIqStreamEnd: {
+            dsp::DspRingIqStreamSummary summary;
+            summary.valid = true;
+            summary.ok = ev.iq_ok;
+            summary.failed = ev.iq_failed;
+            summary.elapsed_ms = ev.iq_elapsed_ms;
+            summary.avg_block_ms = ev.iq_avg_block_ms;
+            summary.blocks = ev.iq_blocks;
+            iq_assembler_.onStreamEnd(summary, nowMillis());
+            break;
+        }
         case protocol::WireEvent::Type::ExtError:
+            if (iq_assembler_.requestPending()) {
+                iq_assembler_.onError(ev.error, ev.text, nowMillis());
+            }
             state_.last_error_code = ev.error;
             state_.last_error_detail = ev.text;
             last_error_ = ev.text.empty() ? ev.error : (ev.error + "," + ev.text);
@@ -2551,6 +2627,61 @@ bool RadioController::enterSigIf(std::optional<int> bw_khz)
 bool RadioController::enterSigIq(const std::string& submode, std::optional<int> bw_khz)
 {
     return sendExtCommand(protocol::commandExtSigIq(submode, bw_khz));
+}
+
+bool RadioController::requestExtIqRead(std::optional<int> pairs)
+{
+    const std::string cmd = protocol::commandExtIqRead(pairs);
+    if (cmd.empty()) {
+        return false;
+    }
+    const int req_pairs = pairs.value_or(dsp::kDspRingIqDefaultPairs);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        iq_assembler_.beginRequest(false, req_pairs, 0, nowMillis());
+    }
+    if (!sendExtCommand(cmd)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        iq_assembler_.cancelRequest();
+        return false;
+    }
+    return true;
+}
+
+bool RadioController::requestExtIqStream(std::optional<int> blocks)
+{
+    const std::string cmd = protocol::commandExtIqStream(blocks);
+    if (cmd.empty()) {
+        return false;
+    }
+    const int req_blocks = blocks.value_or(dsp::kDspRingIqDefaultStreamBlocks);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        iq_assembler_.beginRequest(true, dsp::kDspRingIqDefaultPairs, req_blocks, nowMillis());
+    }
+    if (!sendExtCommand(cmd)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        iq_assembler_.cancelRequest();
+        return false;
+    }
+    return true;
+}
+
+bool RadioController::requestExtIqStop()
+{
+    return sendExtCommand(protocol::commandExtIqStop());
+}
+
+std::vector<dsp::DspRingIqBlock> RadioController::takeDspRingIqBlocks()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return iq_assembler_.takeBlocks();
+}
+
+dsp::DspRingIqStatus RadioController::dspRingIqStatus() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return iq_assembler_.status();
 }
 
 bool RadioController::requestCapabilities()

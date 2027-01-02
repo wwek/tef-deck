@@ -214,8 +214,9 @@ void SpectrumAnalyzer::rebuildFrequenciesLocked()
         return;
     }
 
-    // Complex FFTShift spanning +/-20 kHz (or +/-Nyquist if sample_rate < 40 kHz).
-    const float span_half = std::min(20000.0f, config_.sample_rate * 0.5f);
+    // Complex FFTShift spanning the full complex Nyquist range +/-Fs/2
+    // (e.g. +/-24 kHz at 48 kHz; +/-20 kHz for the legacy 40 kHz stream).
+    const float span_half = config_.sample_rate * 0.5f;
     const float df = config_.sample_rate / static_cast<float>(n);
     frequencies_.clear();
     for (int k = -n / 2; k < n / 2; ++k) {
@@ -398,7 +399,7 @@ void SpectrumAnalyzer::analyzeCurrentIqWindow(bool dc_remove)
     // Hann coherent gain = 0.5 -> normalize complex FFT by 2 / N.
     const float norm = 2.0f / static_cast<float>(n);
     const int half = config_.fft_size / 2;
-    const float span_half = std::min(20000.0f, config_.sample_rate * 0.5f);
+    const float span_half = config_.sample_rate * 0.5f;
     const float df = config_.sample_rate / static_cast<float>(n);
 
     latest_bins_.clear();

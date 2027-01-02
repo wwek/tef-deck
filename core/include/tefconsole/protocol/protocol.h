@@ -148,6 +148,10 @@ struct WireEvent {
         ExtDecoder,
         ExtDecoderText,
         ExtSig,
+        ExtIqMeta,
+        ExtIqData,
+        ExtIqEnd,
+        ExtIqStreamEnd,
         ExtError,
         TcpAuthFailed,
         TcpGuestMode,
@@ -162,6 +166,7 @@ struct WireEvent {
     RawMode raw_mode = RawMode::Off;
     DiscProfile disc_profile = DiscProfile::Off;
     SignalFormat signal_format = SignalFormat::Unknown;
+    std::string sig_tap; // @SIG 可选采样点标识（如 i2s_mem）
     int sample_rate_hz = 0;
     int center_hz = 0;
     int bw_hz = 0;
@@ -188,6 +193,24 @@ struct WireEvent {
     std::string text;
     std::string text2;
     std::string error;
+    // @IQ,meta / @IQ,data / @IQ,END / @IQ,stream,end frame fields.
+    uint32_t iq_seq = 0;
+    int iq_block = -1;
+    int iq_blocks = -1;
+    int iq_chunk = -1;
+    int iq_t_ms = 0;
+    int iq_pairs = 0;
+    int iq_fs_hz = 0;
+    int iq_center_hz = 0;
+    bool iq_inverted = false;
+    bool iq_stream = false;
+    int iq_ok = 0;
+    int iq_failed = 0;
+    int iq_elapsed_ms = 0;
+    double iq_avg_block_ms = 0.0;
+    std::string iq_tap;
+    std::string iq_mode;
+    std::string iq_hex;
     std::vector<ScanPoint> points;
     std::vector<std::pair<std::string, std::string>> fields;
 };
@@ -265,6 +288,10 @@ std::string commandExtSigDisc(DiscProfile profile);
 std::string commandExtSigIf(std::optional<int> bw_khz = std::nullopt);
 std::string commandExtSigIq(const std::string& submode,
                             std::optional<int> bw_khz = std::nullopt);
+// DSP Ring IQ direct-read commands (ESP32 @IQ,read / @IQ,stream / @IQ,stop).
+std::string commandExtIqRead(std::optional<int> pairs = std::nullopt);
+std::string commandExtIqStream(std::optional<int> blocks = std::nullopt);
+std::string commandExtIqStop();
 std::string commandExtOpt(const std::string& key,
                           std::optional<std::string> value = std::nullopt);
 std::string commandExtDecoder(const std::string& mode, int rtty_mode = 0,

@@ -127,6 +127,17 @@ SignalMode ConsoleEngine::signalMode() const
 
 void ConsoleEngine::poll()
 {
+    // Drain completed DSP Ring IQ blocks from the XDR reader into the independent
+    // 128-point complex spectrum/waterfall pipeline.
+    {
+        std::vector<dsp::DspRingIqBlock> iq_blocks = radio_.takeDspRingIqBlocks();
+        const uint64_t now_ms = nowUtcMs();
+        for (const auto& block : iq_blocks) {
+            dsp_ring_iq_spectrum_.processBlock(
+                block, block.arrival_ms > 0 ? block.arrival_ms : now_ms);
+        }
+    }
+
     // Auto-route SignalMode when firmware explicitly reports a new baseband fmt
     // (fmt=real_if / real_disc -> DiscIf, fmt=complex_iq -> Iq40k, fmt=real_af -> Audio).
     const RadioState rs = radio_.snapshot();

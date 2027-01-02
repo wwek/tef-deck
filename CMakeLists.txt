@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(tef_console VERSION 0.1.0 LANGUAGES C CXX)
 
+# MSVC 默认沿用系统代码页（中文 Windows 下为 GBK/CP936），统一启用 /utf-8 防止无 BOM 的 UTF-8 中文注释被误读吞换行
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -66,6 +71,7 @@ add_library(tef_console_core STATIC
     core/src/engine/wefax_scheduler.cpp
     core/src/dsp/iq_demodulator.cpp
     core/src/dsp/spectrum.cpp
+    core/src/dsp/dsp_ring_iq.cpp
     core/src/audio/audio_engine.cpp
     core/src/audio/audio_pipeline.cpp
     core/src/audio/audio_prefs.cpp
@@ -186,6 +192,7 @@ if(TEF_CONSOLE_BUILD_TESTS)
     enable_testing()
     add_executable(tef_console_tests tests/test_main.cpp)
     target_include_directories(tef_console_tests PRIVATE third_party/ft8_lib)
+    target_compile_definitions(tef_console_tests PRIVATE TEF_DECK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(tef_console_tests PRIVATE tef_console_core)
     add_test(NAME tef_console_core_tests COMMAND tef_console_tests)
     add_test(NAME tef_console_cli_help COMMAND tef_console_cli --help)

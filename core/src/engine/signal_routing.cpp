@@ -499,20 +499,116 @@ DataPlane classifyLocalInputDataPlane(const std::string& active_input_name,
     if (active_input_name == "Network Audio") {
         return DataPlane::None;
     }
-    if (cap_has_i2s == protocol::TriState::False) {
-        return DataPlane::LocalSoundCard;
-    }
     const std::string lower = toLowerAscii(active_input_name);
     const bool explicit_tef_uac = lower.find("tef") != std::string::npos ||
                                 lower.find("uac") != std::string::npos ||
                                 lower.find("esp32") != std::string::npos ||
                                 lower.find("fmdx") != std::string::npos;
-    if (explicit_tef_uac ||
-        (cap_has_i2s == protocol::TriState::True &&
-         lower.find("usb") != std::string::npos)) {
+    if (explicit_tef_uac) {
+        return DataPlane::UsbUac;
+    }
+    if (cap_has_i2s == protocol::TriState::False) {
+        return DataPlane::LocalSoundCard;
+    }
+    if (cap_has_i2s == protocol::TriState::True &&
+        lower.find("usb") != std::string::npos) {
         return DataPlane::UsbUac;
     }
     return DataPlane::LocalSoundCard;
+}
+
+const char* iqSourceKindKey(IqSourceKind kind)
+{
+    switch (kind) {
+    case IqSourceKind::UsbUacMem:
+        return "usb_uac_mem";
+    case IqSourceKind::XdrDspRing:
+        return "xdr_dsp_ring";
+    case IqSourceKind::None:
+    default:
+        return "none";
+    }
+}
+
+IqSourceKind resolveActiveIqSource(SignalMode signal_mode, bool dsp_ring_iq_view)
+{
+    if (dsp_ring_iq_view) {
+        return IqSourceKind::XdrDspRing;
+    }
+    if (signal_mode == SignalMode::Iq40k) {
+        return IqSourceKind::UsbUacMem;
+    }
+    return IqSourceKind::None;
+}
+
+bool isDspMemoryIqFormat(protocol::SignalFormat sig_format, const std::string& iq_mode,
+                         const std::string& sig_tap)
+{
+    if (sig_format != protocol::SignalFormat::ComplexIq) {
+        return false;
+    }
+    return toLowerAscii(iq_mode) == "mem" || toLowerAscii(sig_tap) == "i2s_mem";
+}
+
+std::string resolveEffectiveSigTap(protocol::RawMode raw_mode,
+                                   protocol::SignalFormat sig_format,
+                                   const std::string& iq_mode,
+                                   const std::string& sig_tap)
+{
+    if (!sig_tap.empty()) {
+        return sig_tap;
+    }
+    if (raw_mode == protocol::RawMode::IQ &&
+        sig_format == protocol::SignalFormat::ComplexIq &&
+        toLowerAscii(iq_mode) == "mem") {
+        return "i2s_mem";
+    }
+    return {};
+}
+
+bool canRequestDspMemoryIq(const RadioState& state)
+{
+    if (!state.connected || !state.session_ready ||
+        state.auth_role == AuthRole::Guest ||
+        state.protocol_mode != protocol::ProtocolMode::Extended) {
+        return false;
+    }
+    if (isDspMemoryIqFormat(state.sig_format, state.iq_mode, state.sig_tap)) {
+        return true;
+    }
+    if (!state.cap_iq_complex_supported) {
+        return false;
+    }
+    for (const auto& mode : state.cap_iq_modes_list) {
+        if (toLowerAscii(mode) == "mem") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string formatDataPlaneSlotLabel(DataPlane plane, SignalMode mode,
+                                     bool dsp_memory_iq, bool chinese)
+{
+    const std::string mode_lbl =
+        chinese ? signalModeDisplayZh(mode) : signalModeDisplayEn(mode);
+    switch (plane) {
+    case DataPlane::UsbUac:
+        if (mode == SignalMode::Iq40k && dsp_memory_iq) {
+            return chinese ? "USB UAC · IQ (DSP 内存 I2S)"
+                           : "USB UAC · IQ (DSP Memory I2S)";
+        }
+        return "USB UAC · " + mode_lbl;
+    case DataPlane::HttpPull:
+        return (chinese ? "HTTP 网络音频 · " : "HTTP Audio · ") + mode_lbl;
+    case DataPlane::RtpPush:
+        return (chinese ? "RTP 网络音频 · " : "RTP Audio · ") + mode_lbl;
+    case DataPlane::LocalSoundCard:
+        return (chinese ? "声卡输入 · " : "Sound Card · ") + mode_lbl;
+    case DataPlane::None:
+    default:
+        return chinese ? "未接入音频 (仅控台)" : "No Audio (Control only)";
+    }
 }
 
 std::string formatRawSignalLabel(protocol::RawMode raw_mode,

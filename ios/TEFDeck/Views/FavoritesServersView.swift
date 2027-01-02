@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FavoritesServersView: View {
     @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
     @Binding var selectedTab: Int
     @State private var segment = 0
     @State private var searchText = ""
@@ -10,15 +11,60 @@ struct FavoritesServersView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("页面", selection: $segment) {
-                    Text("主机").tag(0)
-                    Text("收藏夹").tag(1)
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    CompactSegmented(items: [loc.t("seg_hosts"), loc.t("seg_favorites")],
+                                     selected: segment == 0 ? loc.t("seg_hosts") : loc.t("seg_favorites"),
+                                     tint: Theme.accent) { value in
+                        segment = value == loc.t("seg_favorites") ? 1 : 0
+                    }
+                    Button {
+                        if segment == 0 {
+                            showNewServer = true
+                        } else {
+                            vm.addCurrentFavorite()
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 36, height: 36)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.surface))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(loc.t("action_add"))
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+
+                if segment == 1 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                        TextField(loc.t("fav_search_prompt"), text: $searchText)
+                            .font(.system(size: 12, design: .rounded))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .foregroundStyle(Theme.textPrimary)
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+                    .padding(.horizontal, 14)
+                }
 
                 if segment == 0 {
                     serversList
@@ -27,26 +73,7 @@ struct FavoritesServersView: View {
                 }
             }
             .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("收藏与主机")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.bg, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    if segment == 0 {
-                        Button {
-                            showNewServer = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                    } else {
-                        Button {
-                            vm.addCurrentFavorite()
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $editingServer) { profile in
                 ServerEditorSheet(profile: profile)
             }
@@ -69,24 +96,30 @@ struct FavoritesServersView: View {
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Theme.surface)
+                    .listRowInsets(EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14))
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             vm.removeServer(id: profile.id)
                         } label: {
-                            Label("删除", systemImage: "trash")
+                            Label(loc.t("server_delete"), systemImage: "trash")
                         }
                         Button {
                             editingServer = profile
                         } label: {
-                            Label("编辑", systemImage: "pencil")
+                            Label(loc.t("server_edit"), systemImage: "pencil")
                         }
                         .tint(Theme.accent)
                     }
                 }
             } header: {
-                Text("点按主机即刻连接 · 左滑编辑或删除")
+                Text(loc.t("servers_header"))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .textCase(nil)
             } footer: {
-                Text("默认预置本地 10.8.8.56 模板；XDR 控制走 TCP（默认 7373），音频支持 HTTP Pull（/audio）或 RTP Push。")
+                Text(loc.t("servers_footer"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.muted)
             }
         }
         .listStyle(.insetGrouped)
@@ -95,56 +128,64 @@ struct FavoritesServersView: View {
     }
 
     private func serverRow(_ profile: ServerProfile) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(profile.name.isEmpty ? "\(profile.host):\(profile.port)" : profile.name)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.primary)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text(verbatim: profile.name.isEmpty ? "\(profile.host):\(profile.port)" : profile.name)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 if vm.snap.activeProfileId == profile.id {
-                    InfoPill(text: vm.snap.isReady ? "已连接" : "当前",
-                             color: vm.snap.isReady ? Theme.green : Theme.amber)
+                    InfoPill(text: vm.snap.isReady ? loc.t("server_connected") : loc.t("server_current"),
+                             color: vm.snap.isReady ? Theme.green : Theme.amber,
+                             filled: vm.snap.isReady)
                 }
                 if profile.guestOnly {
-                    InfoPill(text: "访客", color: Theme.muted)
+                    InfoPill(text: loc.t("server_guest"), color: Theme.muted)
+                }
+                if !profile.password.isEmpty {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.green)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.muted)
             }
-            Text("\(profile.host):\(profile.port)")
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                .foregroundStyle(Theme.muted)
             HStack(spacing: 6) {
+                Text(verbatim: "\(profile.host):\(profile.port)")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 InfoPill(text: audioLabel(profile.audioMode),
                          color: profile.audioMode == "none" ? Theme.muted : Theme.accent)
-                if profile.audioMode == "http_pull", !profile.audioStreamURL.isEmpty {
-                    Text(profile.audioStreamURL)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                } else if profile.audioMode == "rtp_push" {
-                    Text("UDP \(profile.rtpPort)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                }
             }
-            if !profile.note.isEmpty {
-                Text(profile.note)
-                    .font(.system(size: 11, design: .rounded))
+            if let extra = serverExtraLine(profile) {
+                Text(extra)
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private func serverExtraLine(_ profile: ServerProfile) -> String? {
+        if profile.audioMode == "http_pull", !profile.audioStreamURL.isEmpty {
+            return profile.audioStreamURL
+        }
+        if profile.audioMode == "rtp_push" {
+            return "UDP \(profile.rtpPort)"
+        }
+        return profile.note.isEmpty ? nil : profile.note
     }
 
     private func audioLabel(_ mode: String) -> String {
         switch mode {
-        case "http_pull": return "HTTP Pull"
-        case "rtp_push": return "RTP Push"
-        default: return "无音频"
+        case "http_pull": return loc.t("host_audio_http")
+        case "rtp_push": return loc.t("host_audio_rtp")
+        default: return loc.t("server_no_audio")
         }
     }
 
@@ -164,10 +205,8 @@ struct FavoritesServersView: View {
         List {
             if filteredFavorites.isEmpty {
                 EmptyHint(icon: "star",
-                          title: searchText.isEmpty ? "还没有收藏电台" : "没有匹配的收藏",
-                          subtitle: searchText.isEmpty
-                              ? "在调谐页点按星标，或点右上角 + 收藏当前频率"
-                              : "换个关键词试试")
+                          title: searchText.isEmpty ? loc.t("fav_empty_title") : loc.t("fav_no_match_title"),
+                          subtitle: searchText.isEmpty ? loc.t("fav_empty_sub") : loc.t("fav_no_match_sub"))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             } else {
@@ -180,11 +219,12 @@ struct FavoritesServersView: View {
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Theme.surface)
+                    .listRowInsets(EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14))
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(role: .destructive) {
                             vm.removeFavorite(id: fav.id)
                         } label: {
-                            Label("删除", systemImage: "trash")
+                            Label(loc.t("fav_delete"), systemImage: "trash")
                         }
                     }
                 }
@@ -193,33 +233,33 @@ struct FavoritesServersView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: "搜索名称 / 频率 / 模式")
     }
 
     private func favoriteRow(_ fav: FavoriteItem) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(fav.name.isEmpty ? "未命名收藏" : fav.name)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.primary)
+                Text(fav.name.isEmpty ? loc.t("fav_unnamed") : fav.name)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 Text(favoriteSubtitle(fav))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             Image(systemName: "play.circle.fill")
-                .font(.system(size: 22))
+                .font(.system(size: 20))
                 .foregroundStyle(Theme.accent)
         }
-        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 
     private func favoriteSubtitle(_ fav: FavoriteItem) -> String {
         let freq: String
-        if fav.freqKhz >= 64000 {
+        if fav.freqKhz >= 1000 && fav.freqKhz < 30000 {
+            freq = String(format: "%.3f MHz", Double(fav.freqKhz) / 1000.0)
+        } else if fav.freqKhz >= 64000 {
             freq = String(format: "%.3f MHz", Double(fav.freqKhz) / 1000.0)
         } else {
             freq = "\(fav.freqKhz) kHz"
@@ -236,6 +276,7 @@ struct FavoritesServersView: View {
 
 struct ServerEditorSheet: View {
     @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
     @Environment(\.dismiss) private var dismiss
     let profile: ServerProfile?
 
@@ -252,24 +293,26 @@ struct ServerEditorSheet: View {
     @State private var showDeleteConfirm = false
     @State private var loaded = false
 
-    private let audioModes: [(String, String)] = [
-        ("none", "无音频"),
-        ("http_pull", "HTTP Pull（/audio）"),
-        ("rtp_push", "RTP Push（UDP）"),
-    ]
+    private var audioModes: [(String, String)] {
+        [
+            ("none", loc.t("server_audio_none_option")),
+            ("http_pull", loc.t("server_audio_http_option")),
+            ("rtp_push", loc.t("server_audio_rtp_option")),
+        ]
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("基本信息") {
+                Section(loc.t("server_basic_section")) {
                     HStack {
-                        Text("名称")
+                        Text(loc.t("server_name"))
                         Spacer()
-                        TextField("ESP32 本地", text: $name)
+                        TextField(loc.t("server_name_placeholder"), text: $name)
                             .multilineTextAlignment(.trailing)
                     }
                     HStack {
-                        Text("Host / IP")
+                        Text(loc.t("server_host"))
                         Spacer()
                         TextField("10.8.8.56", text: $host)
                             .textInputAutocapitalization(.never)
@@ -278,39 +321,41 @@ struct ServerEditorSheet: View {
                             .keyboardType(.URL)
                     }
                     HStack {
-                        Text("XDR TCP 端口")
+                        Text(loc.t("server_port"))
                         Spacer()
                         TextField("7373", text: $port)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
-                            .frame(width: 90)
+                            .frame(width: 80)
                     }
                     HStack {
-                        Text("认证密码（可选）")
+                        Text(loc.t("server_password"))
                         Spacer()
-                        SecureField("留空表示无密码", text: $password)
+                        SecureField(loc.t("server_password_placeholder"), text: $password)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .multilineTextAlignment(.trailing)
                     }
                 }
+                .listRowBackground(Theme.surface)
 
-                Section("会话选项") {
-                    Toggle("仅访客只读", isOn: $guestOnly)
-                    Toggle("断线自动重连", isOn: $autoReconnect)
-                    TextField("备注", text: $note)
+                Section(loc.t("server_session_section")) {
+                    Toggle(loc.t("server_guest_only"), isOn: $guestOnly)
+                    Toggle(loc.t("server_autoreconnect"), isOn: $autoReconnect)
+                    TextField(loc.t("server_note"), text: $note)
                 }
+                .listRowBackground(Theme.surface)
 
-                Section("网络音频") {
-                    Picker("音频模式", selection: $audioMode) {
+                Section(loc.t("server_audio_section")) {
+                    Picker(loc.t("server_audio_mode"), selection: $audioMode) {
                         ForEach(audioModes, id: \.0) { item in
                             Text(item.1).tag(item.0)
                         }
                     }
                     if audioMode == "http_pull" {
                         HStack {
-                            Text("音频 URL")
+                            Text(loc.t("server_audio_url"))
                             Spacer()
                             TextField("http://10.8.8.56/audio", text: $audioURL)
                                 .textInputAutocapitalization(.never)
@@ -321,38 +366,42 @@ struct ServerEditorSheet: View {
                     }
                     if audioMode == "rtp_push" {
                         HStack {
-                            Text("RTP UDP 端口")
+                            Text(loc.t("server_rtp_port"))
                             Spacer()
                             TextField("5004", text: $rtpPort)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .monospacedDigit()
-                                .frame(width: 90)
+                                .frame(width: 80)
                         }
                     }
                     Text(audioHint)
-                        .font(.system(size: 12))
+                        .font(.system(size: 11))
                         .foregroundStyle(Theme.muted)
                 }
+                .listRowBackground(Theme.surface)
 
                 if profile != nil {
                     Section {
                         Button(role: .destructive) {
                             showDeleteConfirm = true
                         } label: {
-                            Label("删除该主机", systemImage: "trash")
+                            Label(loc.t("server_delete_button"), systemImage: "trash")
                         }
                     }
+                    .listRowBackground(Theme.surface)
                 }
             }
-            .navigationTitle(profile == nil ? "新增主机" : "编辑主机")
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
+            .navigationTitle(profile == nil ? loc.t("server_add_title") : loc.t("server_edit_title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(loc.t("action_cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }
+                    Button(loc.t("action_save")) { save() }
                 }
             }
             .onAppear {
@@ -360,14 +409,14 @@ struct ServerEditorSheet: View {
                 loaded = true
                 load()
             }
-            .confirmationDialog("删除该主机？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
+            .confirmationDialog(loc.t("server_delete_confirm"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button(loc.t("server_delete"), role: .destructive) {
                     if let p = profile {
                         vm.removeServer(id: p.id)
                     }
                     dismiss()
                 }
-                Button("取消", role: .cancel) {}
+                Button(loc.t("action_cancel"), role: .cancel) {}
             }
         }
     }
@@ -375,11 +424,11 @@ struct ServerEditorSheet: View {
     private var audioHint: String {
         switch audioMode {
         case "http_pull":
-            return "HTTP Pull 地址留空时默认使用 http://<host>/audio（48 kHz 立体声 PCM16 WAV 流）。"
+            return loc.t("server_audio_hint_http")
         case "rtp_push":
-            return "由主机向本机 UDP 端口推送 48 kHz L16 RTP 音频。"
+            return loc.t("server_audio_hint_rtp")
         default:
-            return "仅控制调谐与频谱，不播放网络音频。"
+            return loc.t("server_audio_hint_none")
         }
     }
 
@@ -403,17 +452,17 @@ struct ServerEditorSheet: View {
     private func save() {
         let tcpPort = Int(port) ?? 0
         guard tcpPort >= 1 && tcpPort <= 65535 else {
-            vm.showToast("TCP 端口范围 1..65535")
+            vm.showToast(loc.t("toast_port_range"))
             return
         }
         let rtp = Int(rtpPort) ?? 5004
         guard rtp >= 1 && rtp <= 65535 else {
-            vm.showToast("RTP 端口范围 1..65535")
+            vm.showToast(loc.t("toast_rtp_range"))
             return
         }
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty else {
-            vm.showToast("Host/IP 不能为空")
+            vm.showToast(loc.t("toast_host_empty"))
             return
         }
         var url = audioURL.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -77,7 +77,7 @@ struct IosSession {
     IosSession()
     {
         tefdeck::dsp::DspRingIqSpectrumConfig cfg;
-        cfg.waterfall_rows = 72;
+        cfg.waterfall_rows = 216;
         cfg.min_db = -110.0f;
         cfg.max_db = 0.0f;
         iq_spectrum.configure(cfg);
@@ -125,18 +125,36 @@ struct IosSession {
     if (_session.servers.profiles().empty()) {
         tefdeck::engine::ServerProfile profile;
         profile.id = "srv_default_esp32";
-        profile.name = "ESP32 本地 · 10.8.8.56";
+        profile.name = "ESP32 · 10.8.8.56";
         profile.host = "10.8.8.56";
         profile.port = 7373;
-        profile.password.clear();
+        profile.password = "tef6686";
         profile.guest_only = false;
         profile.auto_reconnect = true;
-        profile.note = "本地 ESP32 TEF6686（XDR TCP 7373 / HTTP 音频 /audio）";
+        profile.note = "TEF6686 · XDR TCP 7373 · HTTP /audio";
         profile.audio_mode = "http_pull";
         profile.audio_stream_url = "http://10.8.8.56/audio";
         profile.rtp_port = 5004;
         _session.servers.addProfile(profile, nullptr);
         if (!_session.storage_dir.empty()) {
+            _session.servers.save(_session.storage_dir + "/tefdeck-servers.json", true);
+        }
+    } else if (auto* preset = _session.servers.findProfile("srv_default_esp32")) {
+        // 平滑升级旧预置：补齐默认密码并移除旧版中文默认名称/备注，避免英文界面残留中文
+        bool changed = false;
+        if (preset->password.empty()) {
+            preset->password = "tef6686";
+            changed = true;
+        }
+        if (preset->name == "ESP32 本地 · 10.8.8.56") {
+            preset->name = "ESP32 · 10.8.8.56";
+            changed = true;
+        }
+        if (preset->note == "本地 ESP32 TEF6686（XDR TCP 7373 / HTTP 音频 /audio）") {
+            preset->note = "TEF6686 · XDR TCP 7373 · HTTP /audio";
+            changed = true;
+        }
+        if (changed && !_session.storage_dir.empty()) {
             _session.servers.save(_session.storage_dir + "/tefdeck-servers.json", true);
         }
     }

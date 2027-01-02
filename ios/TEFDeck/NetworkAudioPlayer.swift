@@ -34,7 +34,7 @@ final class NetworkAudioPlayer: ObservableObject {
     func start() -> Bool {
         desiredRunning = true
         guard configureSession() else {
-            lastError = "无法激活音频会话"
+            lastError = LocalizationManager.shared.t("audio_session_failed")
             engineRunning = false
             return false
         }
@@ -46,7 +46,7 @@ final class NetworkAudioPlayer: ObservableObject {
             do {
                 try engine.start()
             } catch {
-                lastError = "音频引擎启动失败：\(error.localizedDescription)"
+                lastError = String(format: LocalizationManager.shared.t("audio_engine_failed_fmt"), error.localizedDescription)
                 engineRunning = false
                 return false
             }
@@ -86,7 +86,7 @@ final class NetworkAudioPlayer: ObservableObject {
             try session.setActive(true)
             return true
         } catch {
-            lastError = "音频会话配置失败：\(error.localizedDescription)"
+            lastError = String(format: LocalizationManager.shared.t("audio_session_config_failed"), error.localizedDescription)
             return false
         }
     }
@@ -96,7 +96,7 @@ final class NetworkAudioPlayer: ObservableObject {
                                          sampleRate: 48000,
                                          channels: 2,
                                          interleaved: false) else {
-            lastError = "无法创建 48 kHz 立体声音频格式"
+            lastError = LocalizationManager.shared.t("audio_format_failed")
             return
         }
         let bridgeRef = bridge
@@ -192,7 +192,7 @@ final class NetworkAudioPlayer: ObservableObject {
             }
             engineRunning = engine.isRunning
         } catch {
-            lastError = "中断恢复失败：\(error.localizedDescription)"
+            lastError = String(format: LocalizationManager.shared.t("audio_interruption_failed"), error.localizedDescription)
             engineRunning = false
         }
     }

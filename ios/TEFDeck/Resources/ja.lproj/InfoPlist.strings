@@ -1,0 +1,2 @@
+/* TEFDeck iOS InfoPlist {lang} */
+"NSLocalNetworkUsageDescription" = "TEFDeck は TEF6686 ラジオホストに接続し、XDR 同調制御、バンドスキャン、DSP Ring IQ スペクトラム読み取り、ネットワークオーディオ再生を行うためにローカルネットワークへのアクセスが必要です。";

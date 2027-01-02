@@ -1,74 +1,119 @@
 import SwiftUI
 import UIKit
 
+// MARK: - 语义设计令牌（暗色 / 亮色双主题）
+
+extension UIColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: alpha
+        )
+    }
+}
+
 enum Theme {
-    static let bg = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.027, green: 0.043, blue: 0.063, alpha: 1)
-            : UIColor(red: 0.945, green: 0.957, blue: 0.972, alpha: 1)
-    })
+    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { trait in
+            trait.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light)
+        })
+    }
 
-    static let surface = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.055, green: 0.082, blue: 0.122, alpha: 1)
-            : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)
-    })
+    // 背景与表面
+    static let bg = dynamic(light: 0xF3F5F8, dark: 0x0B0E14)
+    static let surface = dynamic(light: 0xFFFFFF, dark: 0x131924)
+    static let surface2 = dynamic(light: 0xE9EEF5, dark: 0x1A2232)
+    static let surface3 = dynamic(light: 0xF7F9FC, dark: 0x0E141F)
 
-    static let surface2 = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.082, green: 0.122, blue: 0.176, alpha: 1)
-            : UIColor(red: 0.925, green: 0.941, blue: 0.961, alpha: 1)
-    })
-
-    static let surface3 = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.035, green: 0.055, blue: 0.082, alpha: 1)
-            : UIColor(red: 0.90, green: 0.92, blue: 0.945, alpha: 1)
-    })
-
+    // 描边
     static let stroke = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor(white: 1.0, alpha: 0.10)
             : UIColor(white: 0.0, alpha: 0.08)
     })
-
     static let strokeStrong = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
             ? UIColor(white: 1.0, alpha: 0.20)
             : UIColor(white: 0.0, alpha: 0.16)
     })
 
-    static let accent = Color(red: 0.22, green: 0.74, blue: 0.97)
-    static let green = Color(red: 0.20, green: 0.83, blue: 0.60)
-    static let amber = Color(red: 0.98, green: 0.75, blue: 0.14)
-    static let red = Color(red: 0.97, green: 0.44, blue: 0.44)
-    static let purple = Color(red: 0.65, green: 0.55, blue: 0.98)
-    static let muted = Color(uiColor: UIColor { trait in
+    // 文字
+    static let textPrimary = dynamic(light: 0x0F172A, dark: 0xE8EEF7)
+    static let textSecondary = dynamic(light: 0x334155, dark: 0xB6C2D4)
+    static let muted = dynamic(light: 0x5B6B80, dark: 0x8B9AB0)
+
+    // 强调与状态色（亮色采用高对比深色，避免白底荧光浅字）
+    static let accent = dynamic(light: 0x0A6FC2, dark: 0x3CC8FF)
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x07121B)
+    static let green = dynamic(light: 0x047857, dark: 0x34D399)
+    static let amber = dynamic(light: 0xB45309, dark: 0xFBBF24)
+    static let red = dynamic(light: 0xDC2626, dark: 0xF87171)
+    static let purple = dynamic(light: 0x6D28D9, dark: 0xA78BFA)
+
+    // 刻度与图表
+    static let tick = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor(red: 0.56, green: 0.63, blue: 0.72, alpha: 1)
-            : UIColor(red: 0.36, green: 0.42, blue: 0.50, alpha: 1)
+            ? UIColor(white: 1.0, alpha: 0.16)
+            : UIColor(white: 0.0, alpha: 0.16)
     })
+    static let tickStrong = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(white: 1.0, alpha: 0.42)
+            : UIColor(white: 0.0, alpha: 0.42)
+    })
+    static let spectrumGrid = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(white: 1.0, alpha: 0.08)
+            : UIColor(white: 0.0, alpha: 0.07)
+    })
+
+    // 瀑布图双套色带（t 为归一化强度 0...1）
+    static func waterfallStops(dark: Bool) -> [(Float, Float, Float, Float)] {
+        if dark {
+            return [
+                (0.00, 3, 7, 14),
+                (0.22, 10, 30, 78),
+                (0.42, 18, 92, 150),
+                (0.60, 34, 180, 205),
+                (0.76, 86, 230, 170),
+                (0.90, 250, 205, 70),
+                (1.00, 255, 255, 240),
+            ]
+        }
+        return [
+            (0.00, 240, 244, 249),
+            (0.24, 196, 216, 241),
+            (0.44, 120, 174, 232),
+            (0.62, 38, 132, 214),
+            (0.78, 20, 184, 166),
+            (0.90, 239, 166, 36),
+            (1.00, 210, 52, 46),
+        ]
+    }
 }
 
 struct CardModifier: ViewModifier {
-    var padding: CGFloat = 14
+    var padding: CGFloat = 12
+    var radius: CGFloat = 14
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(Theme.surface)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Theme.stroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Theme.stroke, lineWidth: 0.8)
             )
     }
 }
 
 extension View {
-    func card(padding: CGFloat = 14) -> some View {
-        modifier(CardModifier(padding: padding))
+    func card(padding: CGFloat = 12, radius: CGFloat = 14) -> some View {
+        modifier(CardModifier(padding: padding, radius: radius))
     }
 }

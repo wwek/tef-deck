@@ -407,7 +407,7 @@ struct NetAudioState {
         switch mode {
         case "http_pull": return "HTTP Pull"
         case "rtp_push": return "RTP Push"
-        default: return "网络音频"
+        default: return "—"
         }
     }
 
@@ -542,6 +542,10 @@ struct Snapshot {
             if hz % 1000 == 0 { return String(hz / 1000) }
             return Self.trimmed(Double(hz) / 1000.0, digits: 1)
         default:
+            // 短波在高频段以 MHz 显示，读数更符合接收机惯例（如 14.074 MHz）
+            if hz >= 1_000_000 {
+                return String(format: "%.3f", Double(hz) / 1_000_000.0)
+            }
             if hz % 1000 == 0 { return String(hz / 1000) }
             return Self.trimmed(Double(hz) / 1000.0, digits: 3)
         }
@@ -550,7 +554,8 @@ struct Snapshot {
     var frequencyUnit: String {
         switch band.uppercased() {
         case "FM", "OIRT", "AIR": return "MHz"
-        default: return "kHz"
+        case "LW", "MW": return "kHz"
+        default: return effectiveFreqHz >= 1_000_000 ? "MHz" : "kHz"
         }
     }
 
@@ -558,7 +563,8 @@ struct Snapshot {
         let hz = effectiveFreqHz
         if hz <= 0 { return "--" }
         let mhz = Double(hz) / 1_000_000.0
-        if band.uppercased() == "FM" || band.uppercased() == "OIRT" || band.uppercased() == "AIR" {
+        if band.uppercased() == "FM" || band.uppercased() == "OIRT" || band.uppercased() == "AIR" ||
+            hz >= 1_000_000 {
             return String(format: "%.3f MHz", mhz)
         }
         if hz % 1000 == 0 { return "\(hz / 1000) kHz" }

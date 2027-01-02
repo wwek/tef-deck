@@ -2,46 +2,56 @@ import SwiftUI
 
 struct SpectrumView: View {
     @EnvironmentObject var vm: RadioViewModel
-    @State private var mode = 0
+    @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var mode = LaunchConfig.spectrumMode
     @State private var showScanSettings = false
+    @State private var showIqDetails = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 12) {
-                    Picker("频谱视图", selection: $mode) {
-                        Text("扫频频谱").tag(0)
-                        Text("DSP Ring IQ").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-
-                    if mode == 0 {
-                        scanSection
-                    } else {
-                        iqSection
-                    }
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "wifi")
-                        Text("iOS 为纯网络模式（无需 USB 串口 / USB 音频）")
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                    }
-                    .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 2)
+            VStack(spacing: 8) {
+                CompactSegmented(items: [loc.t("seg_scan"), loc.t("seg_iq")],
+                                 selected: mode == 0 ? loc.t("seg_scan") : loc.t("seg_iq"),
+                                 tint: Theme.accent) { value in
+                    mode = value == loc.t("seg_iq") ? 1 : 0
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+
+                ScrollView {
+                    VStack(spacing: 8) {
+                        if mode == 0 {
+                            scanSection
+                        } else {
+                            iqSection
+                        }
+                        HStack(spacing: 5) {
+                            Image(systemName: "wifi")
+                            Text(loc.t("net_only_hint"))
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+                }
             }
             .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("频谱")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.bg, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $showScanSettings) {
             ScanSettingsSheet()
-                .presentationDetents([.height(430)])
+                .presentationDetents([.height(440)])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showIqDetails) {
+            IqDetailsSheet()
+                .presentationDetents([.height(460)])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -61,92 +71,77 @@ struct SpectrumView: View {
     }
 
     private var scanSection: some View {
-        VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    InfoPill(text: vm.snap.scan.active ? "扫描中" : "就绪",
-                             color: vm.snap.scan.active ? Theme.green : Theme.muted)
-                    if vm.snap.scan.totalPoints > 0 {
-                        Text("\(vm.snap.scan.roundPoints)/\(vm.snap.scan.totalPoints)")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                    } else if !vm.snap.scan.points.isEmpty {
-                        Text("\(vm.snap.scan.points.count) 点")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    Button {
-                        showScanSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 34, height: 34)
-                            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.surface2))
-                    }
-                    .buttonStyle(.plain)
-
-                    if vm.snap.scan.active {
-                        Button {
-                            vm.stopScan()
-                        } label: {
-                            Label("停止", systemImage: "stop.fill")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Theme.red)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.red.opacity(0.14)))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.red.opacity(0.4), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            vm.startScan()
-                        } label: {
-                            Label("开始扫描", systemImage: "play.fill")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.black.opacity(0.85))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.accent))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!vm.snap.canControl)
-                        .opacity(vm.snap.canControl ? 1 : 0.45)
-                    }
-                }
-
-                Text("\(scanFromKhz) – \(scanToKhz) kHz · 步进 \(scanStepKhz) kHz\(vm.scanRepeat ? " · 循环" : "")\(vm.scanMaxHold ? " · Max Hold" : "")")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Theme.muted)
-
-                if vm.snap.scan.active && vm.snap.scan.totalPoints > 0 {
-                    ProgressView(value: min(Double(vm.snap.scan.roundPoints),
-                                            Double(vm.snap.scan.totalPoints)),
-                                 total: Double(vm.snap.scan.totalPoints))
-                        .tint(Theme.accent)
-                }
-
-                if !vm.snap.canControl {
-                    Text("连接支持扫描的主机后可触发网络扫频")
-                        .font(.system(size: 12, design: .rounded))
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                InfoPill(text: vm.snap.scan.active ? loc.t("scan_status_scanning") : loc.t("scan_status_ready"),
+                         color: vm.snap.scan.active ? Theme.green : Theme.muted)
+                if vm.snap.scan.totalPoints > 0 {
+                    Text(verbatim: "\(vm.snap.scan.roundPoints)/\(vm.snap.scan.totalPoints)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                } else if !vm.snap.scan.points.isEmpty {
+                    Text(loc.f("scan_points_fmt", vm.snap.scan.points.count))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Theme.muted)
                 }
-            }
-            .card()
+                Spacer(minLength: 2)
+                Button {
+                    showScanSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 34, height: 32)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 10) {
+                if vm.snap.scan.active {
+                    scanActionButton(title: loc.t("scan_stop"), icon: "stop.fill", tint: Theme.red) {
+                        vm.stopScan()
+                    }
+                } else {
+                    scanActionButton(title: loc.t("scan_start"), icon: "play.fill", tint: Theme.accent) {
+                        vm.startScan()
+                    }
+                    .disabled(!vm.snap.canControl)
+                    .opacity(vm.snap.canControl ? 1 : 0.45)
+                }
+            }
+
+            Text(scanRangeSummary)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if vm.snap.scan.active && vm.snap.scan.totalPoints > 0 {
+                ProgressView(value: min(Double(vm.snap.scan.roundPoints),
+                                        Double(vm.snap.scan.totalPoints)),
+                             total: Double(vm.snap.scan.totalPoints))
+                    .tint(Theme.accent)
+            }
+
+            if !vm.snap.canControl {
+                Text(loc.t("scan_need_host"))
+                    .font(.system(size: 11, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            VStack(spacing: 8) {
                 HStack {
-                    SectionLabel("扫频曲线")
+                    SectionLabel(loc.t("scan_chart_title"))
                     Spacer()
                     if vm.snap.scan.hasPeak {
-                        Text("峰值 \(formatScanFreq(vm.snap.scan.peakFreqKhz)) · \(String(format: "%.1f", vm.snap.scan.peakLevel)) dBf")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        Text(loc.f("scan_peak_fmt", formatScanFreq(vm.snap.scan.peakFreqKhz), vm.snap.scan.peakLevel))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Theme.amber)
+                            .lineLimit(1)
                     }
                 }
-
                 ZStack {
                     GeometryReader { geo in
                         Canvas { context, size in
@@ -166,49 +161,85 @@ struct SpectrumView: View {
                                 }
                         )
                     }
-                    .frame(height: 230)
+                    .frame(height: 310)
 
                     if vm.snap.scan.points.count < 2 {
-                        Text(vm.snap.canControl ? "尚无扫频数据\n点按「开始扫描」获取网络扫频曲线" : "连接主机后触发扫频")
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                        Text(vm.snap.canControl ? loc.t("scan_empty") : loc.t("scan_empty_connect"))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(Theme.muted)
                             .multilineTextAlignment(.center)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface3))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
+                )
 
-                Text("点按频谱任意位置即可调谐到对应频率")
-                    .font(.system(size: 11, design: .rounded))
+                Text(loc.t("scan_tap_hint"))
+                    .font(.system(size: 10, design: .rounded))
                     .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .card()
+            .card(padding: 10, radius: 14)
         }
     }
 
+    private var scanRangeSummary: String {
+        var text = loc.f("scan_range_fmt", scanFromKhz, scanToKhz, scanStepKhz)
+        if vm.scanRepeat { text += loc.t("scan_flags_repeat_fmt") }
+        if vm.scanMaxHold { text += loc.t("scan_flags_maxhold_fmt") }
+        return text
+    }
+
+    private func scanActionButton(title: String, icon: String, tint: Color,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .bold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.13)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.4), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func drawScanChart(context: inout GraphicsContext, size: CGSize) {
-        let inset: CGFloat = 6
-        let plot = CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2 - 16)
+        let insetLeft: CGFloat = 8
+        let insetRight: CGFloat = 8
+        let insetTop: CGFloat = 10
+        let insetBottom: CGFloat = 20
+        let plot = CGRect(x: insetLeft, y: insetTop,
+                          width: size.width - insetLeft - insetRight,
+                          height: size.height - insetTop - insetBottom)
         let from = Double(scanFromKhz)
         let to = Double(max(scanToKhz, scanFromKhz + 1))
 
-        // 网格
         for i in 0...4 {
             let y = plot.minY + plot.height * CGFloat(i) / 4.0
             var path = Path()
             path.move(to: CGPoint(x: plot.minX, y: y))
             path.addLine(to: CGPoint(x: plot.maxX, y: y))
-            context.stroke(path, with: .color(Theme.stroke), lineWidth: 1)
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
         }
         for i in 0...4 {
             let x = plot.minX + plot.width * CGFloat(i) / 4.0
             var path = Path()
             path.move(to: CGPoint(x: x, y: plot.minY))
             path.addLine(to: CGPoint(x: x, y: plot.maxY))
-            context.stroke(path, with: .color(Theme.stroke.opacity(0.6)), lineWidth: 1)
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
             let freq = from + (to - from) * Double(i) / 4.0
             let label = formatScanFreq(Int(freq.rounded()))
             context.draw(Text(label)
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                             .foregroundColor(Theme.muted),
                          at: CGPoint(x: x, y: plot.maxY + 10),
                          anchor: i == 0 ? .leading : (i == 4 ? .trailing : .center))
@@ -251,7 +282,7 @@ struct SpectrumView: View {
             }
 
             context.fill(area, with: .linearGradient(
-                Gradient(colors: [Theme.accent.opacity(0.38), Theme.accent.opacity(0.02)]),
+                Gradient(colors: [Theme.accent.opacity(0.36), Theme.accent.opacity(0.02)]),
                 startPoint: CGPoint(x: 0, y: plot.minY),
                 endPoint: CGPoint(x: 0, y: plot.maxY)))
             context.stroke(line, with: .color(Theme.accent), lineWidth: 1.8)
@@ -263,14 +294,13 @@ struct SpectrumView: View {
             }
         }
 
-        // 当前调谐频率标记
         let tunedKhz = Double(vm.snap.effectiveFreqHz) / 1000.0
         if tunedKhz >= from && tunedKhz <= to {
             let x = plot.minX + plot.width * CGFloat((tunedKhz - from) / (to - from))
             var path = Path()
             path.move(to: CGPoint(x: x, y: plot.minY))
             path.addLine(to: CGPoint(x: x, y: plot.maxY))
-            context.stroke(path, with: .color(Theme.green.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            context.stroke(path, with: .color(Theme.green.opacity(0.9)), style: StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
         }
     }
 
@@ -283,123 +313,6 @@ struct SpectrumView: View {
     }
 
     // MARK: - DSP Ring IQ
-
-    private var iqSection: some View {
-        VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    InfoPill(text: "tap=\(dspRingTap)",
-                             color: Theme.accent)
-                    if vm.snap.dsp.streamActive {
-                        InfoPill(text: "流式", color: Theme.green)
-                    } else if vm.snap.dsp.requestPending {
-                        InfoPill(text: "请求中", color: Theme.amber)
-                    } else {
-                        InfoPill(text: "空闲", color: Theme.muted)
-                    }
-                    Spacer()
-                    Text("\(vm.snap.dspSpec.blocksAnalyzed) 块")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                }
-
-                HStack(spacing: 8) {
-                    iqActionButton(title: "读取 128 对", icon: "waveform.path", tint: Theme.accent) {
-                        vm.requestIqRead()
-                    }
-                    iqActionButton(title: "流式 16 块", icon: "square.stack.3d.up", tint: Theme.green) {
-                        vm.requestIqStream()
-                    }
-                    iqActionButton(title: "停止", icon: "stop.fill", tint: Theme.red) {
-                        vm.requestIqStop()
-                    }
-                }
-
-                if !vm.snap.canControl {
-                    Text("连接支持 @IQ 的 Extended 固件后可读取 DSP Ring IQ")
-                        .font(.system(size: 12, design: .rounded))
-                        .foregroundStyle(Theme.muted)
-                } else if vm.snap.demod == "WFM" {
-                    Text("DSP Ring IQ 需要非 WFM 解调（可切到 AM / USB 等），并保持 @SIG,off")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(Theme.amber)
-                }
-            }
-            .card()
-
-            if !iqErrorText.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Theme.red)
-                    Text(iqErrorText)
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.red.opacity(0.12)))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.red.opacity(0.35), lineWidth: 1))
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    SectionLabel("DSP Ring 频谱（128 点复数 FFT）")
-                    Spacer()
-                    if vm.snap.dspSpec.hasFrame {
-                        Text(String(format: "峰值 %.1f dB @ %.0f Hz", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Theme.amber)
-                    }
-                }
-
-                ZStack {
-                    Canvas { context, size in
-                        drawDspSpectrum(context: &context, size: size)
-                    }
-                    .frame(height: 150)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface3))
-
-                    if !vm.snap.dspSpec.hasFrame {
-                        Text("等待 DSP Ring IQ 数据…")
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-
-                HStack {
-                    SectionLabel("瀑布图")
-                    Spacer()
-                    Text("数据行 \(vm.snap.dspSpec.dataRows) · gap 行 \(vm.snap.dspSpec.gapRows)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.muted)
-                }
-
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10).fill(Theme.surface3)
-                    if let image = vm.waterfallImage {
-                        Image(decorative: image, scale: 1)
-                            .resizable()
-                            .interpolation(.low)
-                            .aspectRatio(contentMode: .fill)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    } else {
-                        Text("尚无瀑布数据")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                .frame(height: 250)
-                .clipped()
-
-                Text("块间 gap 以暗色行/时间统计呈现，不将不连续块拼接为连续采样")
-                    .font(.system(size: 11, design: .rounded))
-                    .foregroundStyle(Theme.muted)
-            }
-            .card()
-
-            dspStatsCard
-        }
-    }
 
     private var dspRingTap: String {
         let tap = vm.snap.dsp.hasMeta ? vm.snap.dsp.lastMeta.tap : vm.snap.dspSpec.meta.tap
@@ -414,22 +327,195 @@ struct SpectrumView: View {
         return detail
     }
 
+    private var iqStatusText: String {
+        if vm.snap.dsp.streamActive { return loc.t("iq_status_streaming") }
+        if vm.snap.dsp.requestPending { return loc.t("iq_status_pending") }
+        return loc.t("iq_status_idle")
+    }
+
+    private var iqStatusColor: Color {
+        if vm.snap.dsp.streamActive { return Theme.green }
+        if vm.snap.dsp.requestPending { return Theme.amber }
+        return Theme.muted
+    }
+
+    private var iqSection: some View {
+        VStack(spacing: 8) {
+            // 单行工具条：读取 / 流式 / 停止 / 详情设置
+            HStack(spacing: 5) {
+                iqActionButton(title: loc.f("iq_read_fmt", 128), icon: "waveform.path", tint: Theme.accent) {
+                    vm.requestIqRead()
+                }
+                iqActionButton(title: loc.f("iq_stream_fmt", 16), icon: "square.stack.3d.up", tint: Theme.green) {
+                    vm.requestIqStream()
+                }
+                iqActionButton(title: loc.t("iq_stop"), icon: "stop.fill", tint: Theme.red) {
+                    vm.requestIqStop()
+                }
+                Button {
+                    showIqDetails = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 36, height: 32)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 单行数据条
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(iqStatusColor)
+                        .frame(width: 5, height: 5)
+                    Text(iqStatusText)
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(iqStatusColor)
+                }
+                Text(loc.f("iq_data_bar_fmt", dspRingTap,
+                           vm.snap.dspSpec.avgPeriodMs,
+                           vm.snap.dspSpec.avgGapMs,
+                           vm.snap.dspSpec.blocksAnalyzed))
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6))
+
+            if !iqErrorText.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.red)
+                    Text(iqErrorText)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.red.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.red.opacity(0.32), lineWidth: 0.8))
+            }
+
+            if !vm.snap.canControl {
+                Text(loc.t("iq_need_ext"))
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if vm.snap.demod == "WFM" {
+                Text(loc.t("iq_need_nonwfm"))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.amber)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            // 频谱图
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    SectionLabel(loc.t("iq_spectrum_title"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 2)
+                    if vm.snap.dspSpec.hasFrame {
+                        Text(loc.f("iq_peak_fmt", vm.snap.dspSpec.peakDb, vm.snap.dspSpec.peakFreqHz))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Theme.amber)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                }
+                ZStack {
+                    Canvas { context, size in
+                        drawDspSpectrum(context: &context, size: size)
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
+                    )
+                    if !vm.snap.dspSpec.hasFrame {
+                        Text(loc.t("iq_empty"))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .frame(height: 176)
+            }
+            .card(padding: 10, radius: 14)
+
+            // 瀑布图
+            VStack(spacing: 6) {
+                HStack {
+                    SectionLabel(loc.t("iq_waterfall_title"))
+                    Spacer()
+                    Text(loc.f("iq_rows_fmt", vm.snap.dspSpec.dataRows, vm.snap.dspSpec.gapRows))
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface3)
+                    if let image = colorScheme == .dark ? vm.waterfallImageDark : vm.waterfallImageLight {
+                        GeometryReader { geo in
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .interpolation(.low)
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: 250, alignment: .top)
+                                .clipped()
+                        }
+                        .frame(height: 250)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        Text(loc.t("iq_no_waterfall"))
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .frame(height: 250)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 0.6)
+                )
+
+                Text(loc.t("iq_gap_note"))
+                    .font(.system(size: 9.5, design: .rounded))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .card(padding: 10, radius: 14)
+        }
+    }
+
     private func iqActionButton(title: String, icon: String, tint: Color,
                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 10, weight: .bold))
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.7)
             }
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.35), lineWidth: 1))
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.36), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
         .disabled(!vm.snap.canControl)
@@ -437,23 +523,55 @@ struct SpectrumView: View {
     }
 
     private func drawDspSpectrum(context: inout GraphicsContext, size: CGSize) {
-        let inset: CGFloat = 8
-        let plot = CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2)
+        let insetLeft: CGFloat = 8
+        let insetRight: CGFloat = 8
+        let insetTop: CGFloat = 10
+        let insetBottom: CGFloat = 18
+        let plot = CGRect(x: insetLeft, y: insetTop,
+                          width: size.width - insetLeft - insetRight,
+                          height: size.height - insetTop - insetBottom)
 
         for i in 0...3 {
             let y = plot.minY + plot.height * CGFloat(i) / 3.0
             var path = Path()
             path.move(to: CGPoint(x: plot.minX, y: y))
             path.addLine(to: CGPoint(x: plot.maxX, y: y))
-            context.stroke(path, with: .color(Theme.stroke), lineWidth: 1)
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
         }
         for i in 0...4 {
             let x = plot.minX + plot.width * CGFloat(i) / 4.0
             var path = Path()
             path.move(to: CGPoint(x: x, y: plot.minY))
             path.addLine(to: CGPoint(x: x, y: plot.maxY))
-            context.stroke(path, with: .color(Theme.stroke.opacity(0.6)), lineWidth: 1)
+            context.stroke(path, with: .color(Theme.spectrumGrid), lineWidth: 0.8)
         }
+
+        // 频率轴标注：-Fs/2、0、+Fs/2（中心频）
+        let fs = vm.snap.dspSpec.sampleRate > 0 ? vm.snap.dspSpec.sampleRate : Double(vm.snap.dspSpec.meta.fsHz)
+        let labels: [String]
+        if fs > 0 {
+            let half = fs / 2000.0
+            if half >= 10 {
+                labels = [String(format: "-%.0fk", half), "0", String(format: "+%.0fk", half)]
+            } else {
+                labels = [String(format: "-%.1fk", half), "0", String(format: "+%.1fk", half)]
+            }
+        } else {
+            labels = ["-Fs/2", "0", "+Fs/2"]
+        }
+        context.draw(Text(labels[0]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: plot.minX, y: plot.maxY + 9), anchor: .leading)
+        context.draw(Text(labels[1]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: plot.midX, y: plot.maxY + 9), anchor: .center)
+        context.draw(Text(labels[2]).font(.system(size: 8.5, weight: .medium, design: .monospaced)).foregroundColor(Theme.muted),
+                     at: CGPoint(x: plot.maxX, y: plot.maxY + 9), anchor: .trailing)
+
+        // 中心频竖线
+        var centerLine = Path()
+        centerLine.move(to: CGPoint(x: plot.midX, y: plot.minY))
+        centerLine.addLine(to: CGPoint(x: plot.midX, y: plot.maxY))
+        context.stroke(centerLine, with: .color(Theme.accent.opacity(0.55)),
+                       style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let bins = vm.snap.dspSpec.bins
         guard bins.count >= 2 else { return }
@@ -463,11 +581,17 @@ struct SpectrumView: View {
 
         var line = Path()
         var area = Path()
+        var peakIndex = 0
+        var peakValue = -Double.greatestFiniteMagnitude
         for (index, value) in bins.enumerated() {
             let x = plot.minX + plot.width * CGFloat(index) / CGFloat(bins.count - 1)
             let ratio = CGFloat(min(max((value - minDb) / span, 0), 1))
             let y = plot.maxY - plot.height * ratio
             let p = CGPoint(x: x, y: y)
+            if value > peakValue {
+                peakValue = value
+                peakIndex = index
+            }
             if index == 0 {
                 line.move(to: p)
                 area.move(to: CGPoint(x: x, y: plot.maxY))
@@ -480,47 +604,146 @@ struct SpectrumView: View {
         area.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
         area.closeSubpath()
         context.fill(area, with: .linearGradient(
-            Gradient(colors: [Theme.accent.opacity(0.35), Theme.accent.opacity(0.02)]),
+            Gradient(colors: [Theme.accent.opacity(0.34), Theme.accent.opacity(0.02)]),
             startPoint: CGPoint(x: 0, y: plot.minY),
             endPoint: CGPoint(x: 0, y: plot.maxY)))
         context.stroke(line, with: .color(Theme.accent), lineWidth: 1.6)
-    }
 
-    private var dspStatsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("DSP Ring 统计")
-            VStack(spacing: 8) {
-                HStack(spacing: 12) {
-                    statItem("tap", dspRingTap)
-                    statItem("块大小", "\(vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs) 对")
+        // 峰值标注点
+        let px = plot.minX + plot.width * CGFloat(peakIndex) / CGFloat(bins.count - 1)
+        let pr = CGFloat(min(max((peakValue - minDb) / span, 0), 1))
+        let py = plot.maxY - plot.height * pr
+        let dot = Path(ellipseIn: CGRect(x: px - 2.5, y: py - 2.5, width: 5, height: 5))
+        context.fill(dot, with: .color(Theme.amber))
+    }
+}
+
+// MARK: - 扫频设置弹窗
+
+struct ScanSettingsSheet: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(loc.t("scan_range_section")) {
+                    HStack {
+                        Text(loc.t("scan_start_khz"))
+                        Spacer()
+                        TextField("87500", text: $vm.scanFromText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 120)
+                    }
+                    HStack {
+                        Text(loc.t("scan_end_khz"))
+                        Spacer()
+                        TextField("108000", text: $vm.scanToText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 120)
+                    }
+                    HStack {
+                        Text(loc.t("scan_step_khz"))
+                        Spacer()
+                        TextField("100", text: $vm.scanStepText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 120)
+                    }
                 }
-                HStack(spacing: 12) {
-                    statItem("采样率", "\(vm.snap.dsp.lastMeta.fsHz > 0 ? vm.snap.dsp.lastMeta.fsHz : Int(vm.snap.dspSpec.sampleRate)) Hz")
-                    statItem("块率 avg", String(format: "%.1f ms", vm.snap.dspSpec.avgPeriodMs))
+                Section(loc.t("scan_options_section")) {
+                    Toggle(loc.t("scan_repeat"), isOn: $vm.scanRepeat)
+                    Toggle(loc.t("scan_maxhold"), isOn: $vm.scanMaxHold)
                 }
-                HStack(spacing: 12) {
-                    statItem("gap avg", String(format: "%.1f ms", vm.snap.dspSpec.avgGapMs))
-                    statItem("gap last", String(format: "%.1f ms", vm.snap.dspSpec.lastGapMs))
-                }
-                HStack(spacing: 12) {
-                    statItem("完成块", "\(vm.snap.dsp.stats.blocksCompleted)")
-                    statItem("跳过块", "\(vm.snap.dspSpec.blocksSkipped)")
-                }
-                HStack(spacing: 12) {
-                    statItem("seq gaps", "\(vm.snap.dsp.stats.seqGaps)")
-                    statItem("畸形行", "\(vm.snap.dsp.stats.malformedLines)")
+                Section {
+                    Text(loc.t("scan_tip"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
                 }
             }
-            if vm.snap.dsp.hasSummary {
-                Text(String(format: "最近流式汇总：ok=%d failed=%d blocks=%d elapsed=%d ms avg=%.1f ms",
-                            vm.snap.dsp.lastSummary.ok, vm.snap.dsp.lastSummary.failed,
-                            vm.snap.dsp.lastSummary.blocks, vm.snap.dsp.lastSummary.elapsedMs,
-                            vm.snap.dsp.lastSummary.avgBlockMs))
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Theme.muted)
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
+            .navigationTitle(loc.t("scan_settings_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(loc.t("action_done")) { dismiss() }
+                }
             }
         }
-        .card()
+    }
+}
+
+// MARK: - DSP Ring IQ 详情弹窗
+
+struct IqDetailsSheet: View {
+    @EnvironmentObject var vm: RadioViewModel
+    @EnvironmentObject var loc: LocalizationManager
+    @Environment(\.dismiss) private var dismiss
+
+    private var dspRingTap: String {
+        let tap = vm.snap.dsp.hasMeta ? vm.snap.dsp.lastMeta.tap : vm.snap.dspSpec.meta.tap
+        return tap.isEmpty ? "dsp_ring" : tap
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 8) {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_tap"), dspRingTap)
+                            statItem(loc.t("iq_stat_pairs"),
+                                     loc.f("iq_stat_pairs_fmt",
+                                           vm.snap.dsp.lastMeta.pairs > 0 ? vm.snap.dsp.lastMeta.pairs : vm.snap.dsp.requestedPairs))
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_fs"),
+                                     loc.f("iq_stat_fs_fmt",
+                                           vm.snap.dsp.lastMeta.fsHz > 0 ? vm.snap.dsp.lastMeta.fsHz : Int(vm.snap.dspSpec.sampleRate)))
+                            statItem(loc.t("iq_stat_period"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgPeriodMs))
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_gap_avg"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.avgGapMs))
+                            statItem(loc.t("iq_stat_gap_last"), loc.f("iq_stat_ms_fmt", vm.snap.dspSpec.lastGapMs))
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_blocks"), "\(vm.snap.dsp.stats.blocksCompleted)")
+                            statItem(loc.t("iq_stat_skipped"), "\(vm.snap.dspSpec.blocksSkipped)")
+                        }
+                        HStack(spacing: 12) {
+                            statItem(loc.t("iq_stat_seq_gaps"), "\(vm.snap.dsp.stats.seqGaps)")
+                            statItem(loc.t("iq_stat_malformed"), "\(vm.snap.dsp.stats.malformedLines)")
+                        }
+                    }
+                    .card(padding: 12, radius: 14)
+
+                    if vm.snap.dsp.hasSummary {
+                        let s = vm.snap.dsp.lastSummary
+                        Text(loc.f("iq_summary_fmt", s.ok, s.failed, s.blocks, s.elapsedMs, s.avgBlockMs))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(14)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle(loc.t("iq_details_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(loc.t("action_done")) { dismiss() }
+                }
+            }
+        }
     }
 
     private func statItem(_ label: String, _ value: String) -> some View {
@@ -531,68 +754,10 @@ struct SpectrumView: View {
             Spacer(minLength: 0)
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-// MARK: - 扫频设置
-
-struct ScanSettingsSheet: View {
-    @EnvironmentObject var vm: RadioViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("频率范围（kHz）") {
-                    HStack {
-                        Text("起始")
-                        Spacer()
-                        TextField("87500", text: $vm.scanFromText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .frame(width: 120)
-                    }
-                    HStack {
-                        Text("终止")
-                        Spacer()
-                        TextField("108000", text: $vm.scanToText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .frame(width: 120)
-                    }
-                    HStack {
-                        Text("步进")
-                        Spacer()
-                        TextField("100", text: $vm.scanStepText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .frame(width: 120)
-                    }
-                }
-                Section("扫描选项") {
-                    Toggle("循环扫描", isOn: $vm.scanRepeat)
-                    Toggle("Max Hold（保留峰值）", isOn: $vm.scanMaxHold)
-                }
-                Section {
-                    Text("提示：FM 常用 87500–108000 / 100 kHz；MW 520–1710 / 9 kHz；SW 2300–26100 / 5 kHz。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
-                }
-            }
-            .navigationTitle("扫频设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
     }
 }

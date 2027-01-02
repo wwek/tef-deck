@@ -1,0 +1,2 @@
+/* TEFDeck iOS InfoPlist {lang} */
+"NSLocalNetworkUsageDescription" = "TEFDeck 需要访问局域网以连接 TEF6686 收音机主机，进行 XDR 调谐控制、扫频、DSP Ring IQ 频谱读取以及网络音频流播放。";
